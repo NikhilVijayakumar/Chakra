@@ -21,6 +21,8 @@ cd backend && python -m venv .venv && .venv/bin/pip install -e .[dev] && .venv/b
 cd frontend && npm install && npm test && npm run dev
 ```
 
+The backend CLI uses the published `nikhi-adhara-sutra` framework (`>=1.0.0,<2`). `backend/build_cli.py` verifies the installed framework before building, bundles it into the standalone executable, and records the resolved version in `backend/dist/chakra.framework.json`; release builds also include it in `build.json`.
+
 End-to-end check of the reference consumer against the built CLI (Linux, needs `xvfb-run`):
 ```bash
 cd backend && .venv/bin/python build_cli.py --onefile && .venv/bin/python tests/seed_demo.py /tmp/chakra-e2e
