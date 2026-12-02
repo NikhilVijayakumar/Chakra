@@ -1,38 +1,66 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { Box, Typography } from '@mui/material'
+import { bavansLogoSvg } from './bavansLogo'
 
 export interface SplashLetter {
   letter: string
   caption?: string
 }
 
+export interface SplashProps {
+  brand: string
+  tagline: string
+  letters?: SplashLetter[]
+  onDone: () => void
+}
+
 const reducedMotion = (): boolean =>
-  typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  typeof window !== 'undefined' &&
+  typeof window.matchMedia === 'function' &&
+  window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
-/** Highlights each letter in turn, then calls onDone. Reduced motion shortens the steps. */
-export const Splash = ({ brand, tagline, letters, onDone }: { brand: string; tagline: string; letters?: SplashLetter[]; onDone: () => void }) => {
-  const items: SplashLetter[] = letters ?? [...brand.toUpperCase()].map((letter) => ({ letter }))
-  const [active, setActive] = useState(-1)
-  const step = reducedMotion() ? 120 : 600
+/** Time the BAVANS reveal (520ms + 400ms stagger), or a short pause when motion is reduced. */
+const revealDuration = (): number => (reducedMotion() ? 180 : 1080)
 
+const revealStyles = `
+.chakra-splash-bavans svg { display: block; width: 100%; height: auto; }
+.chakra-splash-bavans #letter-v { animation: chakra-bavans-in 520ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both; }
+.chakra-splash-bavans #letter-b { animation: chakra-bavans-in 520ms cubic-bezier(0.22, 1, 0.36, 1) 240ms both; }
+.chakra-splash-bavans #letter-a1,
+.chakra-splash-bavans #letter-a2,
+.chakra-splash-bavans #letter-n,
+.chakra-splash-bavans #letter-s { animation: chakra-bavans-in 520ms cubic-bezier(0.22, 1, 0.36, 1) 400ms both; }
+@keyframes chakra-bavans-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chakra-splash-bavans g { animation: none !important; }
+}
+`
+
+/** Shows the BAVANS wordmark with Drishti's staggered reveal, then calls onDone. */
+export const Splash = ({ tagline, onDone }: SplashProps) => {
   useEffect(() => {
-    if (active >= items.length) return onDone()
-    const t = setTimeout(() => setActive((i) => i + 1), active < 0 ? step : step)
+    const t = setTimeout(onDone, revealDuration())
     return () => clearTimeout(t)
-  }, [active, items.length, onDone, step])
+  }, [onDone])
 
   return (
-    <Box sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', textAlign: 'center' }} data-testid="splash">
+    <Box
+      sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', textAlign: 'center' }}
+      data-testid="splash"
+    >
+      <style>{revealStyles}</style>
       <Box>
-        <Box sx={{ display: 'flex', gap: 2, justifyContent: 'center' }}>
-          {items.map((it, i) => (
-            <Box key={i} sx={{ transition: reducedMotion() ? 'none' : 'all 300ms', opacity: i <= active ? 1 : 0.25, transform: i === active && !reducedMotion() ? 'scale(1.25)' : 'none' }}>
-              <Typography variant="h2" component="span">{it.letter}</Typography>
-              {it.caption && <Typography variant="caption" display="block">{it.caption}</Typography>}
-            </Box>
-          ))}
-        </Box>
-        <Typography sx={{ mt: 3 }} color="text.secondary">{tagline}</Typography>
+        <Box
+          className="chakra-splash-bavans"
+          sx={{ width: 'min(360px, 72vw)', mx: 'auto', color: 'primary.main' }}
+          dangerouslySetInnerHTML={{ __html: bavansLogoSvg }}
+        />
+        <Typography sx={{ mt: 3 }} color="text.secondary">
+          {tagline}
+        </Typography>
       </Box>
     </Box>
   )
