@@ -61,8 +61,8 @@
 ## 7. Review, Merge, and Archive
 
 - [x] 7.1 Review the diff and confirm all in-scope requirements are addressed.
-- [ ] 7.2 Merge into `develop` only after required review and verification.
-- [ ] 7.3 Confirm integration before archiving the OpenSpec artifacts.
+- [x] 7.2 Merge into `develop` only after required review and verification. (merge commit `3458cc2`)
+- [x] 7.3 Confirm integration before archiving the OpenSpec artifacts.
 - [ ] 7.4 Archive the change and preserve traceability.
 
 ---
