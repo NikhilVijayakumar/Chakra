@@ -156,13 +156,26 @@ def versions() -> tuple[str, str]:
     return backend, frontend
 
 
+def framework_info() -> dict | None:
+    """The framework version recorded by the CLI build, when that build wrote one."""
+    path = ROOT / "backend" / "dist" / "chakra.framework.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
 def build_info(version: str) -> dict:
     try:
         commit = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], text=True).strip()
     except Exception:
         commit = None
-    return {"version": version, "built_at": datetime.now().isoformat(timespec="seconds"),
+    info = {"version": version, "built_at": datetime.now().isoformat(timespec="seconds"),
             "commit": commit, "python": sys.version.split()[0]}
+    framework = framework_info()
+    if framework:
+        info["framework"] = framework
+    return info
 
 
 def npm_install() -> str:

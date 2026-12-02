@@ -1,5 +1,9 @@
 # Knowledge log
 
+## 2026-12-01
+
+Added the CLI framework adapter concept: framework-owned workflow behind the unchanged Chakra CLI contract.
+
 ## 2026-11-02
 
 Created the bundle.

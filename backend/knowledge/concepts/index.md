@@ -1,3 +1,4 @@
 - [Chakra CLI contract](cli-contract.md) - JSON envelope, content registry, sync rules.
+- [CLI framework adapter](cli-framework-adapter.md) - framework-owned dispatch behind the unchanged caller protocol.
 - [Write path and two-way sync](write-path.md) - dirty rows, push then pull, durability.
 - [Quarantine](quarantine.md) - rejected and conflicting rows.
