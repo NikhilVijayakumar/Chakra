@@ -1,9 +1,10 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { IPC, MAX_TABS, TAB_BAR_HEIGHT } from '../shared/contract'
+import { HOSTED_MAIN_FLAG, IPC, MAX_TABS, TAB_BAR_HEIGHT } from '../shared/contract'
 import type { AppSession, Envelope, LaunchableApp, TabsState, User } from '../shared/contract'
 import { runCli } from './cliClient'
+import { AppMain } from './appMain'
 import { ChakraConnection } from './connection'
 import type { IpcLike } from './register'
 
@@ -27,6 +28,8 @@ export interface InstalledApp {
   dir: string
   /** The app's own backend (`cli: { path, args }` in the manifest): the file inside `dir` and its arguments. Absent for an app that only uses Chakra's CLI. */
   cli?: { command: string; args: string[] }
+  /** The app's own main-process logic (`main: { path, export }`): a module inside `dir` exporting `(channel, ...args) => result`, run by the host in a separate Node process. */
+  main?: { module: string; exportName: string }
 }
 
 const fail = (code: string, message: string): Envelope<never> => ({ ok: false, error: { code, message } })
@@ -73,6 +76,13 @@ export const readManifest = (dir: string): InstalledApp | null => {
       const command = c && typeof c.path === 'string' ? resolveAsset(app, '/' + c.path) : null
       if (!command || args.length > 20 || !args.every((a) => typeof a === 'string')) return null
       app.cli = { command, args: args as string[] }
+    }
+    if (m.main !== undefined) {
+      const c = m.main as { path?: unknown; export?: unknown }
+      const exportName = c && c.export !== undefined ? c.export : 'invoke'
+      const module = c && typeof c.path === 'string' ? resolveAsset(app, '/' + c.path) : null
+      if (!module || typeof exportName !== 'string' || !/^[A-Za-z_$][\w$]{0,40}$/.test(exportName)) return null
+      app.main = { module, exportName }
     }
     return app
   } catch {
@@ -124,7 +134,10 @@ export interface AppHostOptions {
 
 /** One app's backend session. It starts on first use and ends with the tab. */
 export interface AppConn {
+  /** A command on the app's own adhara-sutra CLI (manifest `cli`). */
   call(group: string, command: string, payload: Record<string, unknown>): Promise<Envelope<unknown>>
+  /** A channel of the app's own main module (manifest `main`). */
+  invoke(channel: string, args: unknown[]): Promise<Envelope<unknown>>
   close(): Promise<void>
 }
 
@@ -168,7 +181,7 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
   return {
     add: (app) => {
       if (!ready) init()
-      const view: View = new WebContentsView({ webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } })
+      const view: View = new WebContentsView({ webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, additionalArguments: app.main ? [HOSTED_MAIN_FLAG] : [] } })
       const origin = `${SCHEME}://${app.slug}/`
       view.webContents.on('will-navigate', (e: { preventDefault(): void }, to: string) => { if (!to.startsWith(origin)) e.preventDefault() })
       view.webContents.setWindowOpenHandler(({ url }) => {
@@ -203,7 +216,17 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const sessions = new Map<number, AppSession>() // webContents id -> app session (empty for the shell itself)
   const views = opts.views ?? electronViews(opts.appsDir, opts.preload ?? '', opts.window ?? (() => null))
   const conns = new Map<number, AppConn>() // webContents id -> that app's own CLI session
-  const connect = opts.connect ?? ((app, env) => new ChakraConnection(app.cli!.command, { command: app.cli!.command, args: app.cli!.args, env, plain: true }))
+  const connect =
+    opts.connect ??
+    ((app, env): AppConn => {
+      const cli = app.cli && new ChakraConnection(app.cli.command, { command: app.cli.command, args: app.cli.args, env, plain: true })
+      const main = app.main && new AppMain(app.main.module, app.main.exportName, env)
+      return {
+        call: async (g, c, p) => (cli ? cli.call(g, c, p) : fail('no_app_cli', 'This app has no backend of its own.')),
+        invoke: async (channel, args) => (main ? main.invoke(channel, args) : fail('no_app_main', 'This app has no main module.')),
+        close: async () => { await cli?.close(); await main?.close() }
+      }
+    })
   const tabs: { id: string; name: string; wc: number }[] = []
   let active: string | null = null
   const state = (): TabsState => ({ tabs: tabs.map(({ id, name }) => ({ id, name })), active })
@@ -261,7 +284,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (!tabs.some((t) => t.id === appId)) {
       if (tabs.length >= MAX_TABS) return fail('too_many_tabs', `Close a tab first: at most ${MAX_TABS} apps can be open.`)
       let conn: AppConn | undefined
-      if (app.cli) {
+      if (app.cli || app.main) {
         if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
         const common = join(opts.dataRoot, 'common')
         const own = join(opts.dataRoot, app.slug)
@@ -287,6 +310,15 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     const payload = r.payload === undefined ? {} : r.payload
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('invalid_request', 'payload must be an object')
     return conn.call(r.group, r.command, payload as Record<string, unknown>)
+  })
+  opts.ipc.handle(IPC.appInvoke, async (e, req: unknown) => {
+    const conn = conns.get((e as { sender?: { id?: number } })?.sender?.id ?? -1)
+    if (!conn) return fail('no_app_main', 'This app has no main module.')
+    const r = req as { channel?: unknown; args?: unknown }
+    if (!r || typeof r.channel !== 'string' || !/^[a-z][a-z0-9-]{0,60}$/i.test(r.channel)) return fail('invalid_request', 'channel must be a name')
+    const args = r.args === undefined ? [] : r.args
+    if (!Array.isArray(args) || args.length > 20) return fail('invalid_request', 'args must be a short list')
+    return conn.invoke(r.channel, args)
   })
   opts.ipc.handle(IPC.tabsState, (e) => shellOnly(e) ?? state())
   opts.ipc.handle(IPC.tabsActivate, (e, id: unknown) => {

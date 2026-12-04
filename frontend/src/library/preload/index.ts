@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC } from '../shared/contract'
+import { HOSTED_MAIN_FLAG, IPC } from '../shared/contract'
 import type { ChakraApi } from '../shared/contract'
 
 export const chakraApi: ChakraApi = {
@@ -11,7 +11,10 @@ export const chakraApi: ChakraApi = {
     choose: () => ipcRenderer.invoke(IPC.cliChoose)
   },
   call: (op, payload) => ipcRenderer.invoke(IPC.call, { op, payload }),
-  app: { call: (group, command, payload) => ipcRenderer.invoke(IPC.appCall, { group, command, payload }) },
+  app: {
+    call: (group, command, payload) => ipcRenderer.invoke(IPC.appCall, { group, command, payload }),
+    invoke: (channel, ...args) => ipcRenderer.invoke(IPC.appInvoke, { channel, args })
+  },
   apps: {
     list: (userId) => ipcRenderer.invoke(IPC.appsList, userId),
     open: (appId, user) => ipcRenderer.invoke(IPC.appsOpen, appId, user)
@@ -53,8 +56,20 @@ export const electronApi = {
   receive: (): (() => void) => () => undefined
 }
 
+/** `invoke(channel, ...args)` as the app's own preload offered it: the data, or a rejection carrying the host's message. */
+export const hostedMainApi = {
+  invoke: async (channel: string, ...args: unknown[]): Promise<unknown> => {
+    const r = (await ipcRenderer.invoke(IPC.appInvoke, { channel, args })) as { ok: boolean; data?: unknown; error?: { code: string; message: string } }
+    if (r.ok) return r.data
+    throw Object.assign(new Error(r.error?.message ?? 'Request failed'), { code: r.error?.code ?? 'internal' })
+  },
+  send: (): void => undefined,
+  receive: (): (() => void) => () => undefined
+}
+
 /** Call from the app's preload script. Exposes `window.chakra` and the astra-compatible `window.electronAPI`. */
 export const exposeChakra = (): void => {
   contextBridge.exposeInMainWorld('chakra', chakraApi)
-  contextBridge.exposeInMainWorld('electronAPI', electronApi)
+  // An app with its own main module keeps the transport it was written for: electronAPI.invoke(channel, ...args) -> that module.
+  contextBridge.exposeInMainWorld('electronAPI', process.argv.includes(HOSTED_MAIN_FLAG) ? hostedMainApi : electronApi)
 }

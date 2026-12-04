@@ -177,7 +177,7 @@ describe('apps with their own CLI', () => {
     registerAppHost({
       ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli, dataRoot,
       views: { add: () => next++, show: () => undefined, remove: () => undefined, publish: () => undefined },
-      connect: (app, env): AppConn => { started.push({ name: app.name, env }); return { call: async (...a) => { calls.push(a); return { ok: true, data: { echoed: a[2] } } }, close: async () => { closed.push(app.name) } } }
+      connect: (app, env): AppConn => { started.push({ name: app.name, env }); return { invoke: async () => ({ ok: true, data: null }), call: async (...a) => { calls.push(a); return { ok: true, data: { echoed: a[2] } } }, close: async () => { closed.push(app.name) } } }
     })
     return { h, started, calls, closed, dataRoot }
   }
@@ -213,5 +213,46 @@ describe('apps with their own CLI', () => {
     await h[IPC.tabsCloseAll]({})
     expect(closed).toEqual(['Vani', 'Vani'])
     expect((await h[IPC.appCall]({ sender: { id: 71 } }, { group: 'a', command: 'b' })).error.code).toBe('no_app_cli')
+  })
+})
+
+describe('apps with their own main module', () => {
+  it('reads main from the manifest (default export name invoke) and refuses an unusable one', () => {
+    install('has-main', { name: 'HasMain', main: { path: 'm.cjs' } }, { 'index.html': 'x', 'm.cjs': 'x' })
+    install('named-main', { name: 'NamedMain', main: { path: 'm.cjs', export: 'invokeChannel' } }, { 'index.html': 'x', 'm.cjs': 'x' })
+    install('escape-main', { name: 'EscapeMain', main: { path: '../secret.txt' } })
+    install('bad-export', { name: 'BadExport', main: { path: 'index.html', export: 'a b;c' } })
+    const apps = discoverApps(root)
+    expect(apps.find((a) => a.name === 'HasMain')?.main).toEqual({ module: join(root, 'has-main', 'm.cjs'), exportName: 'invoke' })
+    expect(apps.find((a) => a.name === 'NamedMain')?.main?.exportName).toBe('invokeChannel')
+    for (const n of ['EscapeMain', 'BadExport']) expect(apps.find((a) => a.name === n)).toBeUndefined()
+  })
+
+  it('runs the real module for the tab, answers only that tab and ends with it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chakra-hostmain-'))
+    const cli = writeCli(dir, 'cli', `if(q.action==='app.list')return ok({apps:[{id:'APP30',name:'Voice'},{id:'APP31',name:'Plain'}]});ok({})`)
+    const appsDir = join(dir, 'apps')
+    for (const n of ['voice', 'plain']) { mkdirSync(join(appsDir, n), { recursive: true }); writeFileSync(join(appsDir, n, 'index.html'), '<html/>') }
+    writeFileSync(join(appsDir, 'voice', 'm.cjs'), "exports.invoke = async (c, ...a) => ({ c, a, actor: process.env.CHAKRA_ACTOR, data: process.env.CHAKRA_APP_DATA, pid: process.pid })")
+    writeFileSync(join(appsDir, 'voice', 'chakra-app.json'), JSON.stringify({ name: 'Voice', main: { path: 'm.cjs' } }))
+    writeFileSync(join(appsDir, 'plain', 'chakra-app.json'), JSON.stringify({ name: 'Plain' }))
+    const h: Record<string, (e: unknown, ...a: any[]) => any> = {}
+    let next = 90
+    registerAppHost({
+      ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli, dataRoot: join(dir, 'data'),
+      views: { add: () => next++, show: () => undefined, remove: () => undefined, publish: () => undefined }
+    })
+    const u = { id: 'EMP9', email: 'a@b.c', name: 'A', role: null }
+    await h[IPC.appsOpen]({}, 'APP30', u) // view 90
+    await h[IPC.appsOpen]({}, 'APP31', u) // view 91
+    const r = await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'list-projects', args: ['p1'] })
+    expect(r).toMatchObject({ ok: true, data: { c: 'list-projects', a: ['p1'], actor: 'EMP9', data: join(dir, 'data', 'voice') } })
+    expect((await h[IPC.appInvoke]({ sender: { id: 91 } }, { channel: 'x' })).error.code).toBe('no_app_main')
+    expect((await h[IPC.appInvoke]({ sender: { id: 7 } }, { channel: 'x' })).error.code).toBe('no_app_main')
+    for (const bad of [{ channel: '../x' }, { channel: 5 }, { channel: 'a', args: 'z' }, null]) expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, bad)).error.code).toBe('invalid_request')
+    const pid = r.data.pid as number
+    await h[IPC.tabsClose]({}, 'APP30')
+    await new Promise((res) => setTimeout(res, 600))
+    expect(() => process.kill(pid, 0)).toThrow() // the module's process ended with the tab
   })
 })
