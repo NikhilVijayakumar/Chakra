@@ -72,7 +72,9 @@ exports.init = async (host) => { emit = host.emit; };
 ipcMain.handle('echo', async (_e, ...a) => ({ a, data: app.getPath('userData'), version: app.getVersion(), packaged: app.isPackaged }));
 ipcMain.handle('pick', async () => { const r = await dialog.showOpenDialog({ title: 'Pick', properties: ['openFile'] }); return r; });
 ipcMain.handle('tick', async (_e, n) => { emit('run:event', { n }); return 'sent'; });
-ipcMain.handle('boom', async () => { throw new Error('bad'); });`
+ipcMain.handle('boom', async () => { throw new Error('bad'); });
+ipcMain.handle('pdf', async () => { const { BrowserWindow } = require('electron'); const w = new BrowserWindow({ show: false }); await w.loadFile('C:/book.html'); const b = await w.webContents.printToPDF({ printBackground: true }); w.destroy(); return Array.from(b); });
+ipcMain.handle('png', async () => { const { BrowserWindow } = require('electron'); const w = new BrowserWindow({ width: 40, height: 20 }); await w.loadFile('C:/page.html'); const i = await w.webContents.capturePage({ x: 0, y: 0, width: 40, height: 20 }); return Array.from(i.toPNG()); });`
   )
   const make2 = (hooks: ConstructorParameters<typeof AppMain>[3] = {}) =>
     new AppMain(emod, 'invoke', { CHAKRA_APP_DATA: join(dir, 'appdata'), CHAKRA_APP_VERSION: '1.2.3' }, { electron: true, ...hooks })
@@ -92,6 +94,17 @@ ipcMain.handle('boom', async () => { throw new Error('bad'); });`
     expect(events).toEqual([['run:event', { n: 7 }]])
     expect(await m.invoke('pick', [])).toEqual({ ok: true, data: { canceled: false, filePaths: ['C:/x.zip'] } })
     expect(asked).toEqual([['dialog.open', { title: 'Pick', properties: ['openFile'] }]])
+    await m.close()
+  })
+  it('prints and draws a file through the host, with the window size and the options it was given', async () => {
+    const asked: [string, any][] = []
+    const m = make2({ onAsk: async (k, p) => { asked.push([k, p]); return Buffer.from([7, 8, 9]).toString('base64') } })
+    expect(await m.invoke('pdf', [])).toEqual({ ok: true, data: [7, 8, 9] })
+    expect(await m.invoke('png', [])).toEqual({ ok: true, data: [7, 8, 9] })
+    expect(asked).toEqual([
+      ['window.pdf', { file: 'C:/book.html', options: { printBackground: true } }],
+      ['window.png', { file: 'C:/page.html', width: 40, height: 20, rect: { x: 0, y: 0, width: 40, height: 20 } }]
+    ])
     await m.close()
   })
   it('refuses a dialog when the host does not offer one', async () => {

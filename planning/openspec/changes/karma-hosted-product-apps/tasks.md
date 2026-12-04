@@ -15,7 +15,8 @@
 - [x] 3.1 KathaSutra hosted as is: its main logic (`ui/chakra/entry.ts`, 24 handlers unchanged) bundled with esbuild and run by the host with an `electron` shim (`main.electron`), events to the page, host dialogs, dispose on close; renderer and node-pty/ccusage staged by `scripts/chakra-build.py`. KathaSutra has no git repository: files are new, uncommitted.
 - [ ] 3.2 KathaSutra port (route B) and a live check with a built film backend (terminal start, jobs, run events): not run, no backend on this machine.
 ## 4. ChitraKathaSutra
-- [ ] 4.1 Own change: plugin main module in a `UtilityProcess`, bridge generation, `node-pty` plan.
+- [x] 4.1 ChitraKathaSutra hosted as is with the same route as KathaSutra (`ui/chakra/entry.ts`, handlers unchanged, own Node process instead of a UtilityProcess). New host piece: a shim `BrowserWindow` whose printToPDF/capturePage the host renders in a hidden window of its own session (no script, file/data URLs only), so its PDF and page-image export works. Paths `ai-film` and `library` point into the app's data folder.
+- [ ] 4.2 ChitraKathaSutra live check with a built backend (projects, exports, terminal, ComfyUI work) and its port (route B): not run, no backend on this machine.
 
 ## Verification Record
 | Check | Result | Notes |
@@ -25,3 +26,5 @@
 | Frontend tests | pass | 67 |
 | KathaSutra in Karma on scratch data | pass | tile listed; UI renders; app:version, settings get/set (saved under the Karma app-data folder), terminal launchers, runs, jobs answer; film:call says not_configured; unknown channel refused; module process ends with the tab. Not run: terminal start, jobs and run events (need a built film backend); dialogs only in unit tests. |
 | Frontend tests | pass | 72 |
+| ChitraKathaSutra in Karma on scratch data | pass | tile listed; UI renders (ComfyUI online); app:version, settings, launchers answer; katha:call says not_configured; module process ends with the tab; nothing written next to the apps folder. Host PDF and PNG rendering proven with a throwaway app (PDF `%PDF-` 14 KB, PNG header correct, non-html file refused, app tabs unaffected). Not run: the 239 handlers beyond a few, export through its own channels, terminal start. |
+| Frontend tests | pass | 73 |

@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { basename, extname, join, resolve, sep } from 'node:path'
+import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { HOSTED_MAIN_FLAG, IPC, MAX_TABS, TAB_BAR_HEIGHT } from '../shared/contract'
 import type { AppSession, Envelope, LaunchableApp, TabsState, User } from '../shared/contract'
@@ -218,11 +218,42 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
   }
 }
 
-/** The dialogs a module may ask for, shown on the Chakra window. Only plain display options pass; the module never gets the window. */
+/** The page-to-picture work a module may ask for: an HTML file drawn in a hidden window with no script and no network, returned as base64. */
+const RENDER_PARTITION = 'chakra-render'
+const renderFile = async (kind: string, p: Record<string, unknown>): Promise<string> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { BrowserWindow, session } = require('electron')
+  const file = p.file
+  if (typeof file !== 'string' || !isAbsolute(file) || !/\.html?$/i.test(file) || !existsSync(file)) throw new Error('window needs an existing .html file')
+  const int = (v: unknown, lo: number, hi: number): number | undefined => (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : undefined)
+  const width = int(p.width, 1, 8000)
+  const height = int(p.height, 1, 8000)
+  const win = new BrowserWindow({ show: false, ...(width && height ? { width, height, useContentSize: true } : {}), webPreferences: { sandbox: true, javascript: false, webSecurity: true, offscreen: kind === 'window.png', partition: RENDER_PARTITION } })
+  try {
+    // a session of its own: the filter must never touch the app tabs, which share the default one
+    session.fromPartition(RENDER_PARTITION).webRequest.onBeforeRequest((d: { url: string }, cb: (r: { cancel: boolean }) => void) => cb({ cancel: !/^(file|data):/i.test(d.url) }))
+    const painted = new Promise<void>((done) => { win.webContents.once('paint', () => done()) })
+    await win.loadFile(file)
+    if (kind === 'window.pdf') {
+      const o = (p.options && typeof p.options === 'object' ? p.options : {}) as Record<string, unknown>
+      const data = await win.webContents.printToPDF({ preferCSSPageSize: o.preferCSSPageSize === true, printBackground: o.printBackground === true })
+      return Buffer.from(data).toString('base64')
+    }
+    const r = (p.rect && typeof p.rect === 'object' ? p.rect : {}) as Record<string, unknown>
+    const rect = { x: int(r.x, 0, 8000) ?? 0, y: int(r.y, 0, 8000) ?? 0, width: int(r.width, 1, 8000) ?? width ?? 1, height: int(r.height, 1, 8000) ?? height ?? 1 }
+    await Promise.race([painted, new Promise<void>((done) => setTimeout(done, 3000))]) // an offscreen window has nothing to capture before its first paint
+    return win.webContents.capturePage(rect).then((img: { toPNG(): Buffer }) => img.toPNG().toString('base64'))
+  } finally {
+    win.destroy()
+  }
+}
+
+/** What a module may ask the host for: dialogs on the Chakra window and file rendering. Only plain display options pass; the module never gets a window. */
 const electronDialog = (getWindow: () => unknown) => async (kind: string, payload: unknown): Promise<unknown> => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { dialog } = require('electron')
   const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  if (kind === 'window.pdf' || kind === 'window.png') return renderFile(kind, p)
   const opts: Record<string, unknown> = {}
   for (const k of ['title', 'defaultPath', 'filters', 'properties', 'message', 'detail', 'buttons', 'type', 'defaultId', 'cancelId']) if (k in p) opts[k] = p[k]
   const win = getWindow()

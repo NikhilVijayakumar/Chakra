@@ -7,7 +7,8 @@ const fail = (code: string, message: string): Envelope<never> => ({ ok: false, e
 /**
  * Runs inside the child: loads the app's module and answers `{id, channel, args}` messages with `{id, ok, data | error}`.
  * argv: module, export name, "1" when the module was written for Electron's main process. Then `require('electron')` is a
- * small shim (ipcMain.handle collects the handlers, dialog asks the host, app gives paths) so such a module runs unchanged, and
+ * small shim (ipcMain.handle collects the handlers, dialog asks the host, app gives paths, a BrowserWindow can print a file to PDF or
+ * draw it to PNG through the host) so such a module runs unchanged, and
  * a module's `init({ emit, ask })` may push events to the page and ask the host for a dialog.
  */
 const RUNNER = `
@@ -37,7 +38,19 @@ if (electron) {
       getVersion: () => process.env.CHAKRA_APP_VERSION || '0.0.0',
       getAppPath: () => path.dirname(process.argv[1])
     },
-    BrowserWindow: class { constructor() { this.webContents = { send: emit }; } static getAllWindows() { return []; } }
+    BrowserWindow: class {
+      constructor(o) {
+        this.o = o || {}; this.file = null;
+        this.webContents = {
+          send: emit,
+          printToPDF: async (options) => Buffer.from(await ask('window.pdf', { file: this.file, options }), 'base64'),
+          capturePage: async (rect) => { const b64 = await ask('window.png', { file: this.file, width: this.o.width, height: this.o.height, rect }); return { toPNG: () => Buffer.from(b64, 'base64') }; }
+        };
+      }
+      loadFile(f) { this.file = f; return Promise.resolve(); }
+      destroy() {}
+      static getAllWindows() { return []; }
+    }
   };
   Module._load = function (request, ...rest) { return request === 'electron' ? shim : load.call(this, request, ...rest); };
 }
