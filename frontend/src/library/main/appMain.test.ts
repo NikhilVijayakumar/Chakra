@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -59,5 +59,56 @@ describe('AppMain', () => {
     await m.close()
     await new Promise((r) => setTimeout(r, 500))
     expect(alive(pid)).toBe(false)
+  })
+})
+
+describe('AppMain with an Electron-style module', () => {
+  const emod = join(dir, 'electron-main.cjs')
+  writeFileSync(
+    emod,
+    `const { ipcMain, dialog, app } = require('electron');
+let emit;
+exports.init = async (host) => { emit = host.emit; };
+ipcMain.handle('echo', async (_e, ...a) => ({ a, data: app.getPath('userData'), version: app.getVersion(), packaged: app.isPackaged }));
+ipcMain.handle('pick', async () => { const r = await dialog.showOpenDialog({ title: 'Pick', properties: ['openFile'] }); return r; });
+ipcMain.handle('tick', async (_e, n) => { emit('run:event', { n }); return 'sent'; });
+ipcMain.handle('boom', async () => { throw new Error('bad'); });`
+  )
+  const make2 = (hooks: ConstructorParameters<typeof AppMain>[3] = {}) =>
+    new AppMain(emod, 'invoke', { CHAKRA_APP_DATA: join(dir, 'appdata'), CHAKRA_APP_VERSION: '1.2.3' }, { electron: true, ...hooks })
+
+  it('collects ipcMain handlers, gives app paths and reports a throw', async () => {
+    const m = make2()
+    expect(await m.invoke('echo', [1, 'x'])).toEqual({ ok: true, data: { a: [1, 'x'], data: join(dir, 'appdata'), version: '1.2.3', packaged: false } })
+    expect(await m.invoke('boom', [])).toEqual({ ok: false, error: { code: 'app_error', message: 'bad' } })
+    expect(await m.invoke('nope', [])).toMatchObject({ ok: false, error: { code: 'app_error', message: 'unsupported channel nope' } })
+    await m.close()
+  })
+  it('sends events to the host and answers dialog requests through it', async () => {
+    const events: unknown[] = []
+    const asked: unknown[] = []
+    const m = make2({ onEvent: (c, d) => events.push([c, d]), onAsk: async (k, p) => { asked.push([k, p]); return { canceled: false, filePaths: ['C:/x.zip'] } } })
+    expect(await m.invoke('tick', [7])).toEqual({ ok: true, data: 'sent' })
+    expect(events).toEqual([['run:event', { n: 7 }]])
+    expect(await m.invoke('pick', [])).toEqual({ ok: true, data: { canceled: false, filePaths: ['C:/x.zip'] } })
+    expect(asked).toEqual([['dialog.open', { title: 'Pick', properties: ['openFile'] }]])
+    await m.close()
+  })
+  it('refuses a dialog when the host does not offer one', async () => {
+    const m = make2()
+    expect(await m.invoke('pick', [])).toMatchObject({ ok: false, error: { code: 'app_error', message: 'not supported' } })
+    await m.close()
+  })
+})
+
+describe('AppMain dispose', () => {
+  it('lets the module clean up before the process ends', async () => {
+    const marker = join(dir, 'disposed.txt')
+    const dm = join(dir, 'dispose-main.cjs')
+    writeFileSync(dm, `exports.invoke = async () => 1; exports.dispose = async () => { require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'bye'); };`)
+    const m = new AppMain(dm, 'invoke', {})
+    await m.invoke('x', [])
+    await m.close()
+    expect(existsSync(marker)).toBe(true)
   })
 })

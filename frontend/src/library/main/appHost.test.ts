@@ -186,7 +186,7 @@ describe('apps with their own CLI', () => {
   it('starts the app CLI for the tab with the actor and data folders set by the host, and creates the folders', async () => {
     const { h, started, dataRoot } = setup()
     await h[IPC.appsOpen]({}, 'APP20', user)
-    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_DATA: join(dataRoot, 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
+    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
     expect(existsSync(join(dataRoot, 'vani')) && existsSync(join(dataRoot, 'common'))).toBe(true)
     await h[IPC.appsOpen]({}, 'APP21', user)
     expect(started).toHaveLength(1) // an app with no cli starts nothing
@@ -220,11 +220,13 @@ describe('apps with their own main module', () => {
   it('reads main from the manifest (default export name invoke) and refuses an unusable one', () => {
     install('has-main', { name: 'HasMain', main: { path: 'm.cjs' } }, { 'index.html': 'x', 'm.cjs': 'x' })
     install('named-main', { name: 'NamedMain', main: { path: 'm.cjs', export: 'invokeChannel' } }, { 'index.html': 'x', 'm.cjs': 'x' })
+    install('electron-main', { name: 'ElectronMain', main: { path: 'm.cjs', electron: true } }, { 'index.html': 'x', 'm.cjs': 'x' })
     install('escape-main', { name: 'EscapeMain', main: { path: '../secret.txt' } })
     install('bad-export', { name: 'BadExport', main: { path: 'index.html', export: 'a b;c' } })
     const apps = discoverApps(root)
-    expect(apps.find((a) => a.name === 'HasMain')?.main).toEqual({ module: join(root, 'has-main', 'm.cjs'), exportName: 'invoke' })
+    expect(apps.find((a) => a.name === 'HasMain')?.main).toEqual({ module: join(root, 'has-main', 'm.cjs'), exportName: 'invoke', electron: false })
     expect(apps.find((a) => a.name === 'NamedMain')?.main?.exportName).toBe('invokeChannel')
+    expect([apps.find((a) => a.name === 'HasMain')?.main?.electron, apps.find((a) => a.name === 'ElectronMain')?.main?.electron]).toEqual([false, true])
     for (const n of ['EscapeMain', 'BadExport']) expect(apps.find((a) => a.name === n)).toBeUndefined()
   })
 
@@ -254,5 +256,30 @@ describe('apps with their own main module', () => {
     await h[IPC.tabsClose]({}, 'APP30')
     await new Promise((res) => setTimeout(res, 600))
     expect(() => process.kill(pid, 0)).toThrow() // the module's process ended with the tab
+  })
+})
+
+describe('events and dialogs of a main module', () => {
+  it('delivers a module event to its own tab only and runs its dialog request on the host', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chakra-hostev-'))
+    const cli = writeCli(dir, 'cli', `if(q.action==='app.list')return ok({apps:[{id:'APP40',name:'Evt'}]});ok({})`)
+    const appsDir = join(dir, 'apps'); mkdirSync(join(appsDir, 'evt'), { recursive: true })
+    writeFileSync(join(appsDir, 'evt', 'index.html'), '<html/>')
+    writeFileSync(join(appsDir, 'evt', 'm.cjs'), "const { ipcMain, dialog } = require('electron'); let emit; exports.init = async (h) => { emit = h.emit }; ipcMain.handle('go', async () => { emit('run:event', { ok: 1 }); return dialog.showOpenDialog({ title: 'T' }); });")
+    writeFileSync(join(appsDir, 'evt', 'chakra-app.json'), JSON.stringify({ name: 'Evt', main: { path: 'm.cjs', electron: true } }))
+    const h: Record<string, (e: unknown, ...a: any[]) => any> = {}
+    const sent: unknown[][] = []
+    const dialogs: unknown[][] = []
+    registerAppHost({
+      ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli, dataRoot: join(dir, 'data'),
+      views: { add: () => 120, show: () => undefined, remove: () => undefined, publish: () => undefined, send: (id, c, d) => { sent.push([id, c, d]) } },
+      dialog: async (k, p) => { dialogs.push([k, p]); return { canceled: true, filePaths: [] } }
+    })
+    await h[IPC.appsOpen]({}, 'APP40', { id: 'EMP9', email: 'a@b.c', name: 'A', role: null })
+    const r = await h[IPC.appInvoke]({ sender: { id: 120 } }, { channel: 'go', args: [] })
+    expect(r).toEqual({ ok: true, data: { canceled: true, filePaths: [] } })
+    expect(sent).toEqual([[120, 'run:event', { ok: 1 }]])
+    expect(dialogs).toEqual([['dialog.open', { title: 'T' }]])
+    await h[IPC.tabsClose]({}, 'APP40')
   })
 })

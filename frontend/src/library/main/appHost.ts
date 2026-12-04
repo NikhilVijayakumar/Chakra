@@ -29,7 +29,7 @@ export interface InstalledApp {
   /** The app's own backend (`cli: { path, args }` in the manifest): the file inside `dir` and its arguments. Absent for an app that only uses Chakra's CLI. */
   cli?: { command: string; args: string[] }
   /** The app's own main-process logic (`main: { path, export }`): a module inside `dir` exporting `(channel, ...args) => result`, run by the host in a separate Node process. */
-  main?: { module: string; exportName: string }
+  main?: { module: string; exportName: string; electron: boolean }
 }
 
 const fail = (code: string, message: string): Envelope<never> => ({ ok: false, error: { code, message } })
@@ -78,11 +78,11 @@ export const readManifest = (dir: string): InstalledApp | null => {
       app.cli = { command, args: args as string[] }
     }
     if (m.main !== undefined) {
-      const c = m.main as { path?: unknown; export?: unknown }
+      const c = m.main as { path?: unknown; export?: unknown; electron?: unknown }
       const exportName = c && c.export !== undefined ? c.export : 'invoke'
       const module = c && typeof c.path === 'string' ? resolveAsset(app, '/' + c.path) : null
       if (!module || typeof exportName !== 'string' || !/^[A-Za-z_$][\w$]{0,40}$/.test(exportName)) return null
-      app.main = { module, exportName }
+      app.main = { module, exportName, electron: c.electron === true }
     }
     return app
   } catch {
@@ -114,6 +114,8 @@ export interface TabViews {
   remove: (id: number) => void
   /** Tell the shell renderer the tab state changed. */
   publish: (state: TabsState) => void
+  /** Send an event from an app's module to that app's page. */
+  send?: (id: number, channel: string, data: unknown) => void
 }
 
 export interface AppHostOptions {
@@ -128,8 +130,16 @@ export interface AppHostOptions {
   window?: () => unknown
   /** Where app data lives: `<dataRoot>/common` for every app of the variant and `<dataRoot>/<app folder>` for each app. Required for apps with their own CLI. */
   dataRoot?: string
-  /** Test seam: starts an app CLI session (default: a persistent adhara-sutra session of the app's `cli`). */
-  connect?: (app: InstalledApp, env: Record<string, string>) => AppConn
+  /** Test seam: starts an app CLI session (default: a persistent adhara-sutra session of the app's `cli`). `hooks` reach the app's tab. */
+  connect?: (app: InstalledApp, env: Record<string, string>, hooks: ConnHooks) => AppConn
+  /** A dialog the app's module asked for (default: Electron's, on the Chakra window). Returns what the module's dialog call gets back. */
+  dialog?: (kind: string, payload: unknown) => Promise<unknown>
+}
+
+/** What the host gives a module's session: a way to the tab's page and to the host's dialogs. */
+export interface ConnHooks {
+  emit(channel: string, data: unknown): void
+  ask(kind: string, payload: unknown): Promise<unknown>
 }
 
 /** One app's backend session. It starts on first use and ends with the tab. */
@@ -203,8 +213,23 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
       win().contentView.removeChildView(v)
       v.webContents.close() // frees the renderer process and its memory
     },
-    publish: (state) => win().webContents.send(IPC.tabsChanged, state)
+    publish: (state) => win().webContents.send(IPC.tabsChanged, state),
+    send: (id, channel, data) => { (views.get(id)?.webContents as unknown as { send(c: string, p: unknown): void } | undefined)?.send(IPC.appEvent, { channel, data }) }
   }
+}
+
+/** The dialogs a module may ask for, shown on the Chakra window. Only plain display options pass; the module never gets the window. */
+const electronDialog = (getWindow: () => unknown) => async (kind: string, payload: unknown): Promise<unknown> => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { dialog } = require('electron')
+  const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const opts: Record<string, unknown> = {}
+  for (const k of ['title', 'defaultPath', 'filters', 'properties', 'message', 'detail', 'buttons', 'type', 'defaultId', 'cancelId']) if (k in p) opts[k] = p[k]
+  const win = getWindow()
+  if (kind === 'dialog.open') return win ? dialog.showOpenDialog(win, opts) : dialog.showOpenDialog(opts)
+  if (kind === 'dialog.save') return win ? dialog.showSaveDialog(win, opts) : dialog.showSaveDialog(opts)
+  if (kind === 'dialog.message') return win ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts)
+  throw new Error('unsupported request')
 }
 
 /**
@@ -218,9 +243,9 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const conns = new Map<number, AppConn>() // webContents id -> that app's own CLI session
   const connect =
     opts.connect ??
-    ((app, env): AppConn => {
+    ((app, env, hooks): AppConn => {
       const cli = app.cli && new ChakraConnection(app.cli.command, { command: app.cli.command, args: app.cli.args, env, plain: true })
-      const main = app.main && new AppMain(app.main.module, app.main.exportName, env)
+      const main = app.main && new AppMain(app.main.module, app.main.exportName, env, { electron: app.main.electron, onEvent: hooks.emit, onAsk: hooks.ask })
       return {
         call: async (g, c, p) => (cli ? cli.call(g, c, p) : fail('no_app_cli', 'This app has no backend of its own.')),
         invoke: async (channel, args) => (main ? main.invoke(channel, args) : fail('no_app_main', 'This app has no main module.')),
@@ -284,15 +309,18 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (!tabs.some((t) => t.id === appId)) {
       if (tabs.length >= MAX_TABS) return fail('too_many_tabs', `Close a tab first: at most ${MAX_TABS} apps can be open.`)
       let conn: AppConn | undefined
+      let wcId = -1 // the tab's webContents id, known once the view exists; events are for that page only
       if (app.cli || app.main) {
         if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
         const common = join(opts.dataRoot, 'common')
         const own = join(opts.dataRoot, app.slug)
         mkdirSync(common, { recursive: true })
         mkdirSync(own, { recursive: true })
-        conn = connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: common })
+        conn = connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: common },
+          { emit: (channel, data) => views.send?.(wcId, channel, data), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) })
       }
       const wc = views.add(app)
+      wcId = wc
       if (conn) conns.set(wc, conn)
       sessions.set(wc, { appId: grant.id, user: u })
       tabs.push({ id: grant.id, name: grant.name, wc })

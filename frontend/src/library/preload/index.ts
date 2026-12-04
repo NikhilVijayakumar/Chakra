@@ -13,7 +13,8 @@ export const chakraApi: ChakraApi = {
   call: (op, payload) => ipcRenderer.invoke(IPC.call, { op, payload }),
   app: {
     call: (group, command, payload) => ipcRenderer.invoke(IPC.appCall, { group, command, payload }),
-    invoke: (channel, ...args) => ipcRenderer.invoke(IPC.appInvoke, { channel, args })
+    invoke: (channel, ...args) => ipcRenderer.invoke(IPC.appInvoke, { channel, args }),
+    onEvent: (channel, cb) => hostedMainApi.receive(channel, cb as (d: unknown) => void)
   },
   apps: {
     list: (userId) => ipcRenderer.invoke(IPC.appsList, userId),
@@ -64,7 +65,12 @@ export const hostedMainApi = {
     throw Object.assign(new Error(r.error?.message ?? 'Request failed'), { code: r.error?.code ?? 'internal' })
   },
   send: (): void => undefined,
-  receive: (): (() => void) => () => undefined
+  /** Events the app's module pushed (job updates, terminal output) for this page. */
+  receive: (channel: string, callback: (data: unknown) => void): (() => void) => {
+    const h = (_e: unknown, m: { channel: string; data: unknown }): void => { if (m.channel === channel) callback(m.data) }
+    ipcRenderer.on(IPC.appEvent, h)
+    return () => { ipcRenderer.removeListener(IPC.appEvent, h) }
+  }
 }
 
 /** Call from the app's preload script. Exposes `window.chakra` and the astra-compatible `window.electronAPI`. */
