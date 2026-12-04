@@ -1,37 +1,23 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { IPC, LONG_OPS } from '../shared/contract'
 import { registerChakra } from './register'
+import { closeConnection } from './connection'
+import { installNodeLauncher, writeCli } from './testCli'
 
-/* Windows cannot execute extensionless shebang scripts. Run these test fixtures
- * through Node while preserving the exact arguments, stdin and no-shell option. */
-vi.mock('node:child_process', async (load) => {
-  const real = await load<typeof import('node:child_process')>()
-  const fs = await import('node:fs')
-  return {
-    ...real,
-    spawn: (command: string, args: string[], options: Parameters<typeof real.spawn>[2]) => {
-      if (process.platform === 'win32' && fs.existsSync(command)) {
-        if (!options || typeof options === 'string' || options.shell !== false) throw new Error('fixture requires shell: false')
-        return real.spawn(process.execPath, [command, ...args], options)
-      }
-      return real.spawn(command, args, options)
-    }
-  }
-})
+installNodeLauncher()
 
-
-const setup = () => {
+const setup = (extra: Partial<Parameters<typeof registerChakra>[0]> = {}) => {
   const dir = mkdtempSync(join(tmpdir(), 'chakra-reg-'))
-  const cli = join(dir, 'cli')
-  writeFileSync(cli, `#!/usr/bin/env node\nlet i='';process.stdin.on('data',d=>i+=d);process.stdin.on('end',()=>{const a=process.argv.slice(2);if(a[1]==='version')console.log(JSON.stringify({ok:true,data:{version:'1',apiVersion:3}}));else if(a[1]==='doctor')console.log(JSON.stringify({ok:true,data:{checks:[]}}));else console.log(JSON.stringify({ok:true,data:{argv:a,body:JSON.parse(i||'{}')}}))})\n`)
-  chmodSync(cli, 0o755)
+  const cli = writeCli(dir, 'cli')
   const h: Record<string, (e: unknown, ...a: any[]) => any> = {}
-  registerChakra({ appId: 'my-app', configDir: dir, ipc: { handle: (c, f) => { h[c] = f } } })
+  registerChakra({ appId: 'my-app', configDir: dir, ipc: { handle: (c, f) => { h[c] = f } }, ...extra })
   return { h, cli }
 }
+
+afterAll(() => closeConnection())
 
 describe('registerChakra', () => {
   it('has no CLI configured until saved', async () => {
@@ -90,7 +76,33 @@ describe('registerChakra', () => {
     expect(JSON.stringify(r.data.argv)).not.toContain('hunter2')
     expect(r.data.body.record.password).toBe('hunter2')
   })
-  it('uses the long timeout only for sync.run and quarantine.scan', () => {
-    expect([...LONG_OPS].sort()).toEqual(['quarantine.scan', 'sync.run'])
+  it('uses the long timeout only for sync, scan and attendance sync operations', () => {
+    expect([...LONG_OPS].sort()).toEqual(['attendance.initYear', 'attendance.sync', 'quarantine.scan', 'sync.run'])
+  })
+  it('falls back to the bundled CLI when the saved location is gone, and offers a file picker', async () => {
+    const { h, cli } = setup({ chooseFile: async () => '/picked/chakra' })
+    expect(await h[IPC.cliChoose]({})).toBe('/picked/chakra')
+    await h[IPC.cliSave]({}, cli)
+    const dir = mkdtempSync(join(tmpdir(), 'chakra-reg-'))
+    const bundled = writeCli(dir, 'bundled')
+    const other = setup({ configDir: dir, defaultCliPath: bundled })
+    expect((await other.h[IPC.cliGet]({})).cliPath).toBe(bundled) // nothing saved: bundled
+    await other.h[IPC.cliSave]({}, other.cli)
+    expect((await other.h[IPC.cliGet]({})).cliPath).toBe(other.cli) // saved wins while it exists
+    expect((await setup().h[IPC.cliChoose]({}))).toBeNull() // no picker wired: cancelled
+  })
+  it('broadcasts changed preferences to every window and can refuse the change to an app window', async () => {
+    const sent: [string, unknown][] = []
+    const { h, cli } = setup({ broadcast: (c, d) => { sent.push([c, d]) }, allow: (op, sender) => op !== 'prefs.set' || (sender as { id: number }).id === 1 })
+    await h[IPC.cliSave]({}, cli)
+    const denied = await h[IPC.call]({ sender: { id: 42 } }, { op: 'prefs.set', payload: { theme: 'dark' } })
+    expect(denied.error.code).toBe('forbidden')
+    expect(sent).toEqual([])
+    expect((await h[IPC.call]({ sender: { id: 42 } }, { op: 'prefs.get' })).data.argv).toEqual(['prefs', 'get']) // reading is open to apps
+    const ok = await h[IPC.call]({ sender: { id: 1 } }, { op: 'prefs.set', payload: { theme: 'dark' } })
+    expect(ok.data.argv).toEqual(['prefs', 'set'])
+    expect(ok.data.body.appId).toBeUndefined() // prefs are not app scoped
+    expect(sent).toHaveLength(1)
+    expect(sent[0][0]).toBe(IPC.prefsChanged)
   })
 })

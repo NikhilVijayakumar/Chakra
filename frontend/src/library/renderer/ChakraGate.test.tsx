@@ -141,14 +141,16 @@ describe('ChakraGate boot', () => {
   it('CliStatusBadge is red when the CLI is not connected', async () => {
     install({ verify: err('cli_unavailable') })
     render(<CliStatusBadge />)
-    const dot = await screen.findByLabelText(/not connected/)
+    await screen.findByLabelText(/not connected/)
+    const dot = screen.getByTestId('cli-badge')
     expect(dot.getAttribute('data-state')).toBe('error')
   })
 
   it('CliStatusBadge shows connected with the CLI version', async () => {
     install({})
     render(<CliStatusBadge />)
-    const dot = await screen.findByLabelText(/connected v1/)
+    await screen.findByLabelText(/connected v1/)
+    const dot = screen.getByTestId('cli-badge')
     expect(dot.getAttribute('data-state')).toBe('ok')
   })
 })

@@ -391,3 +391,7 @@ __marimo__/
 /config/chakra-494418-bddcc85e4c64.json
 /config/chakra-runtime.json
 /data/cache/
+/dev-build/
+
+# ESLint cache
+.eslintcache

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { AppInfo, SyncStatus, User } from '../shared/contract'
 import { call, getApi } from './api'
+import { ChakraProviders } from './ChakraProviders'
 import { BootScreen } from './BootScreen'
 import type { Stage, StageState } from './BootScreen'
 import { CliConfigScreen } from './CliConfigScreen'
@@ -11,7 +12,8 @@ import { LoginScreen } from './LoginScreen'
 import { Splash } from './Splash'
 import type { SplashLetter } from './Splash'
 import { SyncPanel } from './SyncPanel'
-import { defaultStrings, messageFor } from './strings'
+import { useStrings } from './prefs'
+import { messageFor } from './strings'
 import type { Strings } from './strings'
 
 type Phase = 'splash' | 'boot' | 'cli-config' | 'sync' | 'login' | 'forgot' | 'ready'
@@ -51,8 +53,11 @@ const baseStages = (s: Strings): Stage[] => [
 ]
 
 /** splash -> boot (CLI connected, healthy, synced, app enabled, your own stages) -> login -> children. */
-export const ChakraGate = ({ children, strings: over, splashLetters, skipSplash, screens = {}, extraStages = [] }: ChakraGateProps) => {
-  const strings: Strings = { ...defaultStrings, ...over }
+/** Splash, CLI check, sync, login and access checks; wraps everything in the Prati language context when the app has none. */
+export const ChakraGate = (props: ChakraGateProps) => <ChakraProviders><Gate {...props} /></ChakraProviders>
+
+const Gate = ({ children, strings: over, splashLetters, skipSplash, screens = {}, extraStages = [] }: ChakraGateProps) => {
+  const strings: Strings = useStrings(over)
   const fresh = (): Stage[] => [...baseStages(strings), ...extraStages.map((e) => ({ id: e.id, label: e.label, state: 'pending' as StageState }))]
   const [phase, setPhase] = useState<Phase>(skipSplash ? 'boot' : 'splash')
   const [stages, setStages] = useState<Stage[]>(fresh)
@@ -68,12 +73,12 @@ export const ChakraGate = ({ children, strings: over, splashLetters, skipSplash,
     setError(null); setStages(fresh())
     mark('cli', 'running')
     const cfg = await getApi().cli.get()
-    if (!cfg.cliPath) { mark('cli', 'error', 'not configured'); return setPhase('cli-config') }
+    if (!cfg.cliPath) { mark('cli', 'error', strings.detailNotConfigured); return setPhase('cli-config') }
 
     // "Connected": the saved CLI starts, speaks a supported API version and answers its health check.
     mark('health', 'running')
     const v = await getApi().cli.status()
-    if (!v.ok) { mark('cli', 'error', 'cannot connect'); mark('health', 'pending'); setError(messageFor(v.error.code)); return setPhase('cli-config') }
+    if (!v.ok) { mark('cli', 'error', strings.detailCannotConnect); mark('health', 'pending'); setError(messageFor(v.error.code)); return setPhase('cli-config') }
     mark('cli', 'ok', cfg.cliPath)
     const bad = v.data.checks.filter((c) => !c.ok)
     if (bad.length) {
@@ -89,7 +94,7 @@ export const ChakraGate = ({ children, strings: over, splashLetters, skipSplash,
       c.id === id && typeof c.lastSyncAt === 'number' && c.lastSyncAt > 0)
     const cached = cachedContent('apps') && cachedContent('employees') &&
       (cachedContent('app_employees') || ['app_teams', 'employee_teams', 'teams'].every(cachedContent))
-    if (!st.data.synced && !cached) { mark('sync', 'error', 'not synced'); return setPhase('sync') }
+    if (!st.data.synced && !cached) { mark('sync', 'error', strings.detailNotSynced); return setPhase('sync') }
     mark('sync', 'ok')
 
     mark('app', 'running')

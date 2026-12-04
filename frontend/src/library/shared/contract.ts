@@ -48,6 +48,21 @@ export interface SyncResult {
   pendingLeft: number
   quarantined: number
 }
+/** One attendance cell: an attendance key for an employee on a day. */
+export interface AttendanceCell {
+  employeeId: string
+  year: number
+  month: number
+  day: number
+  key: string
+}
+export interface AttendanceSyncResult {
+  year: number
+  pushed: number
+  months: number
+  errors: { month: number; message: string }[]
+  pendingLeft: number
+}
 /** A content row: column name to text. Hidden columns (such as password hashes) are never present. */
 export type Row = Record<string, string>
 export type QuarantineReason = 'missing_id' | 'missing_required' | 'invalid_relation' | 'type_mismatch' | 'conflict'
@@ -66,6 +81,17 @@ export interface AppInfo {
   appId: string
   enabled: boolean
   features: string[]
+}
+/** An installed app the signed-in user may open. */
+export interface LaunchableApp {
+  id: string
+  name: string
+  version: string
+}
+/** Who an embedded app runs for: its own id in the sheet and the signed-in user (null in the host window). */
+export interface AppSession {
+  appId: string
+  user: User | null
 }
 export interface CliConfig {
   cliPath: string | null
@@ -101,26 +127,79 @@ export const OPS = {
   'quarantine.applyLocal': ['quarantine', 'apply-local'],
   'quarantine.fix': ['quarantine', 'fix'],
   'quarantine.deleteRecord': ['quarantine', 'delete-record'],
-  'quarantine.scan': ['quarantine', 'scan']
+  'quarantine.scan': ['quarantine', 'scan'],
+  'attendance.get': ['attendance', 'get'],
+  'attendance.set': ['attendance', 'set'],
+  'attendance.sync': ['attendance', 'sync'],
+  'attendance.initYear': ['attendance', 'init-year'],
+  'prefs.get': ['prefs', 'get'],
+  'prefs.set': ['prefs', 'set']
 } as const
 export type Op = keyof typeof OPS
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
-  (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.'))
+  (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.'))
 )
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear'])
 
 export interface ChakraApi {
   cli: {
     get(): Promise<CliConfig>
     verify(path: string): Promise<Envelope<VerifyResult>>
     save(path: string): Promise<Envelope<VerifyResult>>
+    /** Open the system file picker; the chosen path, or null when cancelled. */
+    choose(): Promise<string | null>
     /** Verify the saved CLI: is it reachable, compatible and healthy right now? */
     status(): Promise<Envelope<VerifyResult>>
   }
   call<T = unknown>(op: Op, payload?: Record<string, unknown>): Promise<Envelope<T>>
+  /** The launcher: apps this user may open, and opening one in a tab (an app already open is just shown). */
+  apps: {
+    list(userId: string): Promise<Envelope<LaunchableApp[]>>
+    open(appId: string, user: User): Promise<Envelope<{ opened: true }>>
+  }
+  /** The tab strip of the Chakra window. The launcher is always the first tab and cannot be closed. Shell only. */
+  tabs: {
+    state(): Promise<TabsState>
+    /** Show an app's tab, or the launcher with `null`. */
+    activate(appId: string | null): Promise<Envelope<TabsState>>
+    /** Close an app's tab and free its memory; shows the tab to its left, or the launcher. */
+    close(appId: string): Promise<Envelope<TabsState>>
+    closeAll(): Promise<Envelope<TabsState>>
+    /** Called after every change (open, close, switch). Returns the unsubscribe function. */
+    onChange(cb: (state: TabsState) => void): () => void
+  }
+  /** Theme and language. `set` is refused for embedded apps; `onChange` fires in every window after the shell changes them. */
+  prefs: {
+    get(): Promise<Envelope<Prefs>>
+    set(patch: Partial<Prefs>): Promise<Envelope<Prefs>>
+    onChange(cb: (prefs: Prefs) => void): () => void
+  }
+  /** The embedded app's own identity and the signed-in user. */
+  session(): Promise<AppSession>
 }
 
-export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: 'chakra:cli:verify', cliSave: 'chakra:cli:save', cliStatus: 'chakra:cli:status' } as const
+export type Theme = 'light' | 'dark'
+/** Look and feel, kept by the CLI. Only the Chakra window changes it; every app reads it and follows changes live. */
+export interface Prefs { theme: Theme; language: string }
+/** Languages the Chakra window offers. An app without texts for the chosen language falls back to English. Add a language here, then add its texts to the window (renderer/strings.<code>.ts) and to each app. */
+export const LANGUAGES: readonly { code: string; label: string }[] = [
+  { code: 'en', label: 'English' },
+  { code: 'hi', label: 'हिन्दी' },
+  { code: 'ml', label: 'മലയാളം' }
+]
+
+export interface TabInfo { id: string; name: string }
+/** `active` is an app id, or null for the launcher tab. */
+export interface TabsState { tabs: TabInfo[]; active: string | null }
+/** Height in px of the tab strip the shell draws; app views start below it. */
+export const TAB_BAR_HEIGHT = 40
+/** Open apps are kept alive in the background, so the number of tabs is capped. */
+export const MAX_TABS = 8
+
+export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: 'chakra:cli:verify', cliSave: 'chakra:cli:save', cliStatus: 'chakra:cli:status', cliChoose: 'chakra:cli:choose',
+  appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', session: 'chakra:session',
+  tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
+  tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed' } as const
 
 declare global {
   interface Window {

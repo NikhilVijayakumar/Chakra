@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IPC } from '../shared/contract'
 
-const mocked = vi.hoisted(() => ({ verifyCli: vi.fn(), runCli: vi.fn() }))
+const mocked = vi.hoisted(() => ({ verifyCli: vi.fn(), runCli: vi.fn(), validateCliPath: () => null }))
 vi.mock('./cliClient', () => mocked)
 
 import { registerChakra } from './register'

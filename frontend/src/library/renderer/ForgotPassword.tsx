@@ -1,10 +1,11 @@
 import { Alert, Box, Button, Stack, TextField, Typography } from '@mui/material'
 import { useForgotPassword } from './hooks'
-import { defaultStrings } from './strings'
+import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
 /** Default forgot-password flow. Build your own with `useForgotPassword`. */
-export const ForgotPassword = ({ strings = defaultStrings, onBack }: { strings?: Strings; onBack: () => void }) => {
+export const ForgotPassword = ({ strings: stringsProp, onBack }: { strings?: Strings; onBack: () => void }) => {
+  const strings = useStrings(stringsProp)
   const f = useForgotPassword()
   return (
     <Box sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', p: 3 }} data-testid="forgot">

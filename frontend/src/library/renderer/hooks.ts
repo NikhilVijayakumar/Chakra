@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
-import { call, getApi } from './api'
-import { defaultStrings, messageFor } from './strings'
+import type { TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
+import { StateType, useDataState } from '@nikhilvijayakumar/astra'
+import type { ServerResponse } from '@nikhilvijayakumar/astra'
+import { call, callServer, getApi, toServerResponse } from './api'
+import { messageFor } from './strings'
 import type { Strings } from './strings'
 
 // Headless logic behind the default screens. Apps build their own screens on these.
@@ -40,18 +42,26 @@ export const useCliConfig = (onSaved?: () => void) => {
     const r = await getApi().cli.verify(path.trim())
     if (r.ok) { setResult(r.data); setVerifiedPath(path.trim()) } else { setError(messageFor(r.error.code)); setVerifiedPath(null) }
   }
+  const choose = async (): Promise<void> => {
+    const p = await getApi().cli.choose()
+    if (!p) return
+    setPath(p)
+    setError(null); setResult(null); setSaved(false)
+    const r = await getApi().cli.verify(p) // a picked file is checked straight away
+    if (r.ok) { setResult(r.data); setVerifiedPath(p) } else { setError(messageFor(r.error.code)); setVerifiedPath(null) }
+  }
   const save = async (): Promise<void> => {
     const r = await getApi().cli.save(path.trim())
     if (r.ok) { setSaved(true); onSaved?.() } else setError(messageFor(r.error.code))
   }
-  return { path, setPath, result, error, saved, canSave: !!result && verifiedPath === path.trim(), verify, save }
+  return { path, setPath, result, error, saved, canSave: !!result && verifiedPath === path.trim(), verify, choose, save }
 }
 
 const MAX_ATTEMPTS = 3
 const LOCK_SECONDS = 30
 
 /** Login with a UX-only lockout after 3 bad attempts; the CLI stays the authority. */
-export const useLogin = (onLogin: (u: User) => void, strings: Strings = defaultStrings) => {
+export const useLogin = (onLogin: (u: User) => void, strings: Strings) => {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -141,20 +151,24 @@ export const useSync = (onChange?: (s: SyncStatus | null) => void) => {
 /** Validation errors name the field and never a secret (CLI contract), so they are shown as-is; others are mapped. */
 const errText = (e: { code: string; message: string }): string => (e.code === 'validation_failed' ? e.message : messageFor(e.code))
 
-/** Live rows of one content. `reload` after changes made elsewhere. */
+/** astra's `load` is a new function every render; hold the latest in a ref so effects depend only on real inputs. */
+const useStableLoad = <T,>(load: (c: () => Promise<ServerResponse<T>>) => Promise<void>) => {
+  const ref = useRef(load)
+  useEffect(() => { ref.current = load })
+  return useCallback((c: () => Promise<ServerResponse<T>>) => ref.current(c), [])
+}
+
+/** Live rows of one content (state handled by astra's `useDataState`). `reload` after changes made elsewhere. */
 export const useContent = (content: string, where?: Record<string, string>) => {
-  const [rows, setRows] = useState<Row[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [state, rawLoad] = useDataState<Row[]>()
+  const load = useStableLoad(rawLoad)
   const key = JSON.stringify(where ?? null)
-  const reload = useCallback(async () => {
-    setLoading(true)
-    const r = await call<{ rows: Row[] }>('content.get', { content, where: key === 'null' ? undefined : JSON.parse(key) })
-    setLoading(false)
-    if (r.ok) { setRows(r.data.rows); setError(null) } else setError(errText(r.error))
-  }, [content, key])
+  const reload = useCallback(
+    () => load(() => callServer<{ rows: Row[] }, Row[]>('content.get', { content, where: key === 'null' ? undefined : JSON.parse(key) }, (d) => d.rows)),
+    [load, content, key]
+  )
   useEffect(() => { void reload() }, [reload])
-  return { rows, loading, error, reload }
+  return { rows: state.data ?? [], loading: state.state !== StateType.COMPLETED, error: state.isError ? state.statusMessage : null, reload }
 }
 
 export interface MutationResult { ok: boolean; error: string | null; row?: Row }
@@ -173,8 +187,74 @@ export const useContentMutations = (content: string, onChange?: () => void) => {
   return {
     busy,
     create: (record: Row) => run('content.create', { record }),
-    update: (id: string, record: Partial<Row>) => run('content.update', { id, record }),
-    remove: (id: string) => run('content.delete', { id })
+    // contents with a composite key (app_employees, app_teams) are addressed by a key object, others by id
+    update: (id: string | Row, record: Partial<Row>) => run('content.update', typeof id === 'string' ? { id, record } : { key: id, record }),
+    remove: (id: string | Row) => run('content.delete', typeof id === 'string' ? { id } : { key: id })
+  }
+}
+
+/** Attendance cells for one year (optionally one month), with set and sync. Edits stay local until `sync`. */
+export const useAttendance = (year: number, month?: number) => {
+  const [state, rawLoad] = useDataState<{ cells: AttendanceCell[]; dirty: number }>()
+  const load = useStableLoad(rawLoad)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const reload = useCallback(() => load(() => callServer('attendance.get', { year, month })), [load, year, month])
+  useEffect(() => { void reload() }, [reload])
+  const act = async <T,>(op: Op, payload: Record<string, unknown>): Promise<{ ok: boolean; error: string | null; data?: T }> => {
+    setBusy(true)
+    const r = await call<T>(op, payload)
+    setBusy(false)
+    if (!r.ok) { const e = errText(r.error); setActionError(e); return { ok: false, error: e } }
+    setActionError(null)
+    await reload()
+    return { ok: true, error: null, data: r.data }
+  }
+  return {
+    cells: state.data?.cells ?? [], dirty: state.data?.dirty ?? 0, busy, reload,
+    error: actionError ?? (state.isError ? state.statusMessage : null),
+    set: (employeeId: string, date: string, key: string) => act('attendance.set', { employeeId, date, key }),
+    sync: () => act<AttendanceSyncResult>('attendance.sync', { year }),
+    initYear: (spreadsheetId?: string) => act<{ year: number; created: string[] }>('attendance.initYear', { year, spreadsheetId })
+  }
+}
+
+/** Installed apps this user may open, and `open` to start one in its own window (state by astra's `useDataState`). */
+export const useLaunchableApps = (user: User) => {
+  const [state, rawLoad] = useDataState<LaunchableApp[]>()
+  const load = useStableLoad(rawLoad)
+  const [openError, setOpenError] = useState<string | null>(null)
+  const reload = useCallback(
+    async () => load(async () => toServerResponse(await getApi().apps.list(user.id))),
+    [load, user.id]
+  )
+  useEffect(() => { void reload() }, [reload])
+  const open = async (appId: string): Promise<boolean> => {
+    const r = await getApi().apps.open(appId, user)
+    setOpenError(r.ok ? null : messageFor(r.error.code))
+    return r.ok
+  }
+  return {
+    apps: state.data ?? [], loading: state.state !== StateType.COMPLETED,
+    error: openError ?? (state.isError ? state.statusMessage : null), reload, open
+  }
+}
+
+/** The window's tabs (launcher first, then open apps) with switch and close. Updates on every change made in main. */
+export const useTabs = () => {
+  const [state, setState] = useState<TabsState>({ tabs: [], active: null })
+  useEffect(() => {
+    const api = getApi()
+    let live = true
+    void api.tabs.state().then((s) => { if (live && 'tabs' in s) setState(s) })
+    const off = api.tabs.onChange(setState)
+    return () => { live = false; off() }
+  }, [])
+  return {
+    ...state,
+    activate: (id: string | null) => void getApi().tabs.activate(id),
+    close: (id: string) => void getApi().tabs.close(id),
+    closeAll: () => getApi().tabs.closeAll()
   }
 }
 

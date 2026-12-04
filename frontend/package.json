@@ -22,10 +22,14 @@
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
-    "@emotion/react": "^11.14.0",
-    "@emotion/styled": "^11.14.0",
+    "@emotion/react": "^11",
+    "@emotion/styled": "^11",
     "@mui/icons-material": "^7.3.9",
-    "@mui/material": "^7.3.9",
+    "@mui/material": "^7",
+    "@nikhilvijayakumar/adhara-bridge": "^1.0.0",
+    "@nikhilvijayakumar/astra": "^1.1.3",
+    "@nikhilvijayakumar/prati": "^1.0.1",
+    "axios": "^1.22.0",
     "framer-motion": "^11.18.2",
     "react-router-dom": "^7.13.1"
   },
@@ -75,11 +79,11 @@
     "dist-lib"
   ],
   "peerDependencies": {
-    "react": "^19",
-    "react-dom": "^19",
-    "@mui/material": "^7",
     "@emotion/react": "^11",
     "@emotion/styled": "^11",
-    "electron": ">=39"
+    "@mui/material": "^7",
+    "electron": ">=39",
+    "react": "^19",
+    "react-dom": "^19"
   }
 }

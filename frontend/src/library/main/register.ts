@@ -1,6 +1,7 @@
 import { APP_SCOPED, IPC, LONG_OPS, OPS } from '../shared/contract'
-import type { Envelope, Op } from '../shared/contract'
-import { runCli, verifyCli } from './cliClient'
+import type { CliConfig, Envelope, Op } from '../shared/contract'
+import { runCli, validateCliPath, verifyCli } from './cliClient'
+import { closeConnection, connectionFor } from './connection'
 import { createCliConfigStore } from './cliConfigStore'
 
 export interface IpcLike {
@@ -8,38 +9,59 @@ export interface IpcLike {
   handle(channel: string, listener: (event: unknown, ...args: any[]) => unknown): void
 }
 export interface RegisterOptions {
-  /** Identifies the consuming app to the CLI (availability and feature checks). */
-  appId: string
+  /** Identifies the consuming app to the CLI (availability and feature checks). A function picks it per calling window (a host with embedded apps). */
+  appId: string | ((sender: unknown) => string)
   /** Directory for the CLI location file. Defaults to Electron's userData. */
   configDir?: string
   /** Optional bundled CLI, verified when no user selection exists. */
   defaultCliPath?: string
+  /** Opens a file picker for the CLI executable; null when cancelled. Without it the Choose button does nothing. */
+  chooseFile?: () => Promise<string | null>
   ipc?: IpcLike
+  /** Veto an operation for a calling window (for example, only the host window may change preferences). */
+  allow?: (op: string, sender: unknown) => boolean
+  /** Send an event to every window. Defaults to all Electron web contents. */
+  broadcast?: (channel: string, data: unknown) => void
 }
 
 const fail = (code: string, message: string): Envelope<never> => ({ ok: false, error: { code, message } })
 
-export const registerChakra = (opts: RegisterOptions): void => {
+/** What `registerChakra` hands back, for hosts that need the resolved CLI. */
+export interface ChakraHandle {
+  cliPath: () => Promise<string | null>
+}
+
+export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const electron = opts.ipc && opts.configDir ? null : require('electron')
   const ipc: IpcLike = opts.ipc ?? electron.ipcMain
+  const broadcast = opts.broadcast ?? ((channel: string, data: unknown) => electron?.webContents?.getAllWebContents?.().forEach((c: { send(c: string, d: unknown): void }) => c.send(channel, data)))
   const store = createCliConfigStore(opts.configDir ?? electron.app.getPath('userData'))
 
-  const resolvedConfig = async () => {
-    const saved = store.get()
-    if (saved.cliPath || !opts.defaultCliPath) return saved
-    const result = await verifyCli(opts.defaultCliPath)
-    if (!result.ok || !result.data.healthy) return saved
-    return { cliPath: opts.defaultCliPath, version: result.data.version, verifiedAt: Date.now() }
+  // The bundled CLI is checked once per run (it is what a first start and a broken saved location fall back to).
+  let bundled: Promise<CliConfig | null> | undefined
+  const bundledConfig = (): Promise<CliConfig | null> => {
+    const p = opts.defaultCliPath
+    if (!p) return Promise.resolve(null)
+    bundled ??= verifyCli(p).then((r) => (r.ok && r.data.healthy ? { cliPath: p, version: r.data.version, verifiedAt: Date.now() } : null))
+    return bundled
   }
+  const resolvedConfig = async (): Promise<CliConfig> => {
+    const saved = store.get()
+    if (saved.cliPath && validateCliPath(saved.cliPath) === null) return saved
+    return (await bundledConfig()) ?? saved // saved location gone or never set: use the bundled CLI, else show the saved one so it can be fixed
+  }
+
+  electron?.app?.on?.('will-quit', () => { void closeConnection() }) // stop the persistent CLI session with the app
 
   ipc.handle(IPC.cliGet, () => resolvedConfig())
   ipc.handle(IPC.cliVerify, (_e, path: unknown) =>
     typeof path === 'string' ? verifyCli(path) : fail('invalid_request', 'path must be a string')
   )
+  ipc.handle(IPC.cliChoose, async () => (await opts.chooseFile?.()) ?? null)
   ipc.handle(IPC.cliStatus, async () => {
     const p = (await resolvedConfig()).cliPath
-    return p ? verifyCli(p) : fail('cli_unavailable', 'CLI location is not configured')
+    return p ? verifyCli(p, connectionFor(p)) : fail('cli_unavailable', 'CLI location is not configured')
   })
   ipc.handle(IPC.cliSave, async (_e, path: unknown) => {
     if (typeof path !== 'string') return fail('invalid_request', 'path must be a string')
@@ -48,15 +70,19 @@ export const registerChakra = (opts: RegisterOptions): void => {
     if (r.ok) store.set({ cliPath: path, version: r.data.version, verifiedAt: Date.now() })
     return r
   })
-  ipc.handle(IPC.call, async (_e, req: unknown) => {
+  ipc.handle(IPC.call, async (e, req: unknown) => {
     const { op, payload } = (req ?? {}) as { op?: string; payload?: unknown }
     if (typeof op !== 'string' || !(op in OPS)) return fail('invalid_request', 'unknown operation')
+    if (opts.allow && !opts.allow(op, (e as { sender?: unknown })?.sender)) return fail('forbidden', 'This operation is not available to this window.')
     const cliPath = (await resolvedConfig()).cliPath
     if (!cliPath) return fail('cli_unavailable', 'CLI location is not configured')
     const body: Record<string, unknown> =
       payload && typeof payload === 'object' && !Array.isArray(payload) ? { ...(payload as object) } : {}
-    if (APP_SCOPED.has(op as Op)) body.appId = opts.appId // the renderer cannot choose its app identity
+    if (APP_SCOPED.has(op as Op)) body.appId = typeof opts.appId === 'string' ? opts.appId : opts.appId((e as { sender?: unknown })?.sender) // the renderer cannot choose its app identity
     const [group, command] = OPS[op as Op]
-    return runCli(cliPath, group, command, body, LONG_OPS.has(op as Op) ? 180_000 : 30_000)
+    const r = await runCli(cliPath, group, command, body, LONG_OPS.has(op as Op) ? 180_000 : 30_000)
+    if (r.ok && op === 'prefs.set') broadcast(IPC.prefsChanged, r.data) // every open app follows the change
+    return r
   })
+  return { cliPath: async () => (await resolvedConfig()).cliPath }
 }

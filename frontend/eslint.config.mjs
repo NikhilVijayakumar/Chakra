@@ -15,5 +15,7 @@ export default defineConfig(
   {
     rules: { '@typescript-eslint/explicit-function-return-type': 'off' }
   },
+  // Every visible text comes from the strings (library/renderer/strings): no literal text in JSX.
+  { files: ['src/**/*.tsx'], ignores: ['**/*.test.tsx'], rules: { 'react/jsx-no-literals': 'error' } },
   { files: ['**/*.test.{ts,tsx}'], rules: { '@typescript-eslint/no-explicit-any': 'off' } }
 )

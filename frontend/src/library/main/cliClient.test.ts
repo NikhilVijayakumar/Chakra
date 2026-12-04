@@ -1,57 +1,51 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
-import { runCli, validateCliPath, verifyCli } from './cliClient'
+import { afterAll, describe, expect, it } from 'vitest'
+import { validateCliPath, verifyCli } from './cliClient'
+import { ChakraConnection, actionName, closeConnection } from './connection'
+import { installNodeLauncher, writeCli } from './testCli'
 
-/* Windows cannot execute extensionless shebang scripts. Run these test fixtures
- * through Node while preserving the exact arguments, stdin and no-shell option. */
-vi.mock('node:child_process', async (load) => {
-  const real = await load<typeof import('node:child_process')>()
-  const fs = await import('node:fs')
-  return {
-    ...real,
-    spawn: (command: string, args: string[], options: Parameters<typeof real.spawn>[2]) => {
-      if (process.platform === 'win32' && fs.existsSync(command)) {
-        if (!options || typeof options === 'string' || options.shell !== false) throw new Error('fixture requires shell: false')
-        return real.spawn(process.execPath, [command, ...args], options)
-      }
-      return real.spawn(command, args, options)
-    }
-  }
+installNodeLauncher()
+const dir = mkdtempSync(join(tmpdir(), 'chakra-'))
+afterAll(() => closeConnection())
+
+describe('actionName', () => {
+  it('normalizes hyphens to underscores', () => {
+    expect(actionName('quarantine', 'accept-sheets')).toBe('quarantine.accept_sheets')
+  })
 })
 
-
-const dir = mkdtempSync(join(tmpdir(), 'chakra-'))
-/** Stub CLI: a node script. Behavior chosen by the first line of the test's script body. */
-const stub = (name: string, body: string): string => {
-  const p = join(dir, name)
-  writeFileSync(p, `#!/usr/bin/env node\nconst a=process.argv.slice(2);let i='';process.stdin.on('data',d=>i+=d);process.stdin.on('end',()=>{${body}})\n`)
-  chmodSync(p, 0o755)
-  return p
-}
-const ok = (data: string): string => `console.log(JSON.stringify({ok:true,data:${data},apiVersion:3}))`
-
-describe('runCli', () => {
-  it('passes group/command in argv and the payload only on stdin', async () => {
-    const p = stub('echo', ok('{argv:a,stdin:i}'))
-    const r = await runCli(p, 'auth', 'login', { email: 'a@b.c', password: 'hunter2' })
-    expect(r.ok && r.data).toEqual({ argv: ['auth', 'login'], stdin: '{"email":"a@b.c","password":"hunter2"}' })
-    expect(JSON.stringify((r as any).data.argv)).not.toContain('hunter2')
+describe('ChakraConnection', () => {
+  it('serves many calls over one session; the payload is the request body, never argv', async () => {
+    const c = new ChakraConnection(writeCli(dir, 'echo'))
+    const a = await c.call('auth', 'login', { email: 'a@b.c', password: 'hunter2' })
+    const b = await c.call('content', 'get', { content: 'holidays' })
+    expect(a.ok && a.data).toEqual({ argv: ['auth', 'login'], body: { email: 'a@b.c', password: 'hunter2' } })
+    expect(b.ok && (b.data as { argv: string[] }).argv).toEqual(['content', 'get'])
+    await c.close()
   })
-  it('does not use a shell', async () => {
-    const p = stub('noshell', ok('a'))
-    const r = await runCli(p, 'a; echo hi', 'x')
-    expect(r.ok && (r.data as string[])[0]).toBe('a; echo hi')
+  it('passes Chakra domain codes through and maps framework codes', async () => {
+    const body = `if(q.action==='a.domain')return err('invalid_credentials','Invalid credentials');if(q.action==='a.valid')return err('ACTION_VALIDATION_FAILED','Invalid action payload');ok(1)`
+    const c = new ChakraConnection(writeCli(dir, 'errs', body))
+    expect((await c.call('a', 'domain') as any).error).toEqual({ code: 'invalid_credentials', message: 'Invalid credentials' })
+    expect((await c.call('a', 'valid') as any).error.code).toBe('invalid_request')
+    await c.close()
   })
-  it('maps bad JSON, spawn failure, timeout and oversized output', async () => {
-    expect((await runCli(stub('bad', 'console.log("nope")'), 'a', 'b') as any).error.code).toBe('internal')
-    expect((await runCli(join(dir, 'missing'), 'a', 'b') as any).error.code).toBe('cli_unavailable')
-    expect((await runCli(stub('hang', 'setTimeout(()=>{},5000)'), 'a', 'b', {}, 150) as any).error.code).toBe('cli_timeout')
-    expect((await runCli(stub('big', 'console.log("x".repeat(6000000))'), 'a', 'b') as any).error.code).toBe('internal')
+  it('maps spawn failure, timeout and a CLI that does not speak the protocol', async () => {
+    expect((await new ChakraConnection(join(dir, 'missing'), { command: join(dir, 'missing'), args: [] }).call('a', 'b') as any).error.code).toBe('cli_unavailable')
+    const hang = new ChakraConnection(writeCli(dir, 'hang', 'setTimeout(()=>{},5000)'))
+    expect((await hang.call('a', 'b', {}, 150) as any).error.code).toBe('cli_timeout')
+    await hang.close()
+    const old = new ChakraConnection(writeCli(dir, 'old'), { command: process.execPath, args: ['-e', 'console.log("legacy")'] })
+    expect((await old.call('a', 'b') as any).error.code).toBe('cli_unavailable')
   })
-  it('rejects an envelope without the required shape', async () => {
-    expect((await runCli(stub('shape', 'console.log(JSON.stringify({ok:false}))'), 'a', 'b') as any).error.code).toBe('internal')
+  it('restarts the session after the CLI exits', async () => {
+    const c = new ChakraConnection(writeCli(dir, 'dies', `if(q.action==='a.die'){process.exit(1)}ok('alive')`))
+    expect((await c.call('a', 'ping') as any).data).toBe('alive')
+    expect((await c.call('a', 'die') as any).ok).toBe(false)
+    expect((await c.call('a', 'ping') as any).data).toBe('alive')
+    await c.close()
   })
 })
 
@@ -61,16 +55,12 @@ describe('validateCliPath / verifyCli', () => {
     expect(validateCliPath(dir)).toBeTruthy()
   })
   it('accepts a compatible CLI and reports doctor results', async () => {
-    const p = stub('good', `console.log(JSON.stringify(a[1]==='version'?{ok:true,data:{version:'1.2.3',apiVersion:3}}:{ok:true,data:{checks:[{id:'sqlite',ok:true,message:'x'},{id:'email',ok:false,message:'y'}]}}))`)
+    const p = writeCli(dir, 'good', `if(q.action==='meta.version')return ok({version:'1.2.3',apiVersion:3});ok({checks:[{id:'sqlite',ok:true,message:'x'},{id:'email',ok:false,message:'y'}]})`)
     const r = await verifyCli(p)
     expect(r.ok && r.data).toMatchObject({ version: '1.2.3', apiVersion: 3, healthy: false })
   })
-  it('rejects version 2 CLIs that do not enforce app-aware login', async () => {
-    const p = stub('version2', `console.log(JSON.stringify({ok:true,data:{version:'0.3.0',apiVersion:2}}))`)
-    expect((await verifyCli(p) as any).error.code).toBe('cli_incompatible')
-  })
   it('rejects an incompatible apiVersion', async () => {
-    const p = stub('old', `console.log(JSON.stringify({ok:true,data:{version:'0.2.0',apiVersion:1}}))`)
+    const p = writeCli(dir, 'old3', `ok({version:'0.2.0',apiVersion:2})`)
     expect((await verifyCli(p) as any).error.code).toBe('cli_incompatible')
   })
 })

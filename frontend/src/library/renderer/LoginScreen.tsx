@@ -1,11 +1,12 @@
 import { Alert, Box, Button, Link, Stack, TextField, Typography } from '@mui/material'
 import type { User } from '../shared/contract'
 import { useLogin } from './hooks'
-import { defaultStrings } from './strings'
+import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
 /** Default login screen. Build your own with `useLogin`. */
-export const LoginScreen = ({ strings = defaultStrings, onLogin, onForgot }: { strings?: Strings; onLogin: (u: User) => void; onForgot: () => void }) => {
+export const LoginScreen = ({ strings: stringsProp, onLogin, onForgot }: { strings?: Strings; onLogin: (u: User) => void; onForgot: () => void }) => {
+  const strings = useStrings(stringsProp)
   const l = useLogin(onLogin, strings)
   if (l.accessDenied) return (
     <Box sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', p: 3 }}>

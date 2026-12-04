@@ -7,10 +7,53 @@ export const chakraApi: ChakraApi = {
     get: () => ipcRenderer.invoke(IPC.cliGet),
     verify: (p) => ipcRenderer.invoke(IPC.cliVerify, p),
     save: (p) => ipcRenderer.invoke(IPC.cliSave, p),
-    status: () => ipcRenderer.invoke(IPC.cliStatus)
+    status: () => ipcRenderer.invoke(IPC.cliStatus),
+    choose: () => ipcRenderer.invoke(IPC.cliChoose)
   },
-  call: (op, payload) => ipcRenderer.invoke(IPC.call, { op, payload })
+  call: (op, payload) => ipcRenderer.invoke(IPC.call, { op, payload }),
+  apps: {
+    list: (userId) => ipcRenderer.invoke(IPC.appsList, userId),
+    open: (appId, user) => ipcRenderer.invoke(IPC.appsOpen, appId, user)
+  },
+  tabs: {
+    state: () => ipcRenderer.invoke(IPC.tabsState),
+    activate: (id) => ipcRenderer.invoke(IPC.tabsActivate, id),
+    close: (id) => ipcRenderer.invoke(IPC.tabsClose, id),
+    closeAll: () => ipcRenderer.invoke(IPC.tabsCloseAll),
+    onChange: (cb) => {
+      const h = (_e: unknown, s: Parameters<typeof cb>[0]): void => cb(s)
+      ipcRenderer.on(IPC.tabsChanged, h)
+      return () => { ipcRenderer.removeListener(IPC.tabsChanged, h) }
+    }
+  },
+  prefs: {
+    get: () => ipcRenderer.invoke(IPC.call, { op: 'prefs.get' }),
+    set: (patch) => ipcRenderer.invoke(IPC.call, { op: 'prefs.set', payload: patch }),
+    onChange: (cb) => {
+      const h = (_e: unknown, p: Parameters<typeof cb>[0]): void => cb(p)
+      ipcRenderer.on(IPC.prefsChanged, h)
+      return () => { ipcRenderer.removeListener(IPC.prefsChanged, h) }
+    }
+  },
+  session: () => ipcRenderer.invoke(IPC.session)
 }
 
-/** Call from the app's preload script. */
-export const exposeChakra = (): void => contextBridge.exposeInMainWorld('chakra', chakraApi)
+/**
+ * The transport shape astra's `IpcService` expects. `invoke(op, payload)` runs an allowlisted Chakra operation:
+ * it resolves the data, or rejects with an Error whose message is safe to show and whose `code` is the CLI code.
+ */
+export const electronApi = {
+  invoke: async (op: string, payload?: Record<string, unknown>): Promise<unknown> => {
+    const r = (await ipcRenderer.invoke(IPC.call, { op, payload })) as { ok: boolean; data?: unknown; error?: { code: string; message: string } }
+    if (r.ok) return r.data
+    throw Object.assign(new Error(r.error?.message ?? 'Request failed'), { code: r.error?.code ?? 'internal' })
+  },
+  send: (): void => undefined,
+  receive: (): (() => void) => () => undefined
+}
+
+/** Call from the app's preload script. Exposes `window.chakra` and the astra-compatible `window.electronAPI`. */
+export const exposeChakra = (): void => {
+  contextBridge.exposeInMainWorld('chakra', chakraApi)
+  contextBridge.exposeInMainWorld('electronAPI', electronApi)
+}
