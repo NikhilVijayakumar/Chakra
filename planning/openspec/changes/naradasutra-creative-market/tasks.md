@@ -1,9 +1,10 @@
 # Implementation Tasks: naradasutra-creative-market
 
-- **Status:** Plan drafted, awaiting go-ahead on step 1
+- **Status:** Step 1.1 done, 1.2 next
 
 ## 1. Backend
-- [ ] 1.1 Naradasutra repo skeleton: package, adhara-sutra CLI entry, tests, `scripts/chakra-build.py`, data folder from `CHAKRA_APP_DATA` and `CHAKRA_COMMON_DATA`
+- [x] 1.1 Naradasutra CLI skeleton (`backend/`: adhara-sutra application, `meta version|status`, data folder from `NARADASUTRA_HOME` or `CHAKRA_COMMON_DATA/naradasutra`, 5 tests pass), uncommitted in the Naradasutra repo
+- [ ] 1.1b `scripts/chakra-build.py` for the app (frozen CLI + manifest `cli`), added to `variants/karma/apps.json` in place of the placeholder only once there is a UI
 - [ ] 1.2 Copy `genres`, `paths`, `stepversions` (trimmed) and the core: creative, direction, brief; golden tests against KathaSutra output
 - [ ] 1.3 Market modules (market, marketproject, marketcontext, marketplan, marketwork, marketrelease, domainprompts, domainreports, ipstrategy, pitchopts) with each story-side call resolved as in Seams 3
 - [ ] 1.4 `import-from-kathasutra` command
