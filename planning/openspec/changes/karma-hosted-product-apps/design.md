@@ -3,7 +3,7 @@
 ## What the apps are today (measured 2026-12-04)
 | App | Electron main process | Backend | Embeds like a Dharma app? |
 |---|---|---|---|
-| Vani | 3 files, 0 IPC handlers | Python CLI (`backend`), started by `cli-process` | Yes, once it has a manifest and a static renderer build |
+| Vani | 3 files, but `cli-process.cjs` (444 lines) registers 66 channels in a loop (an earlier count of 0 missed them) and starts `python -m vani` once per call, with request files, audio file reads and queue process control | Python argparse CLI `vani` (~40 modules), not adhara-sutra | Not as is: renderer is a plain `renderer.js` + `connection.tsx` IIFE on `window.vani` and an old astra from GitHub, no `index.html` build |
 | KathaSutra | 13 files, 24 IPC handlers (agent session, bundled CLI) | Python CLI (`cli/kathasutra`) | After its handlers are placed (below) |
 | ChitraKathaSutra | 39 files, 239 IPC handlers, `node-pty` terminal | Python (`src/chitrakatha`) | Only with the plugin route; a change of its own |
 | Naradasutra | none (README template) | none | Placeholder only |
@@ -25,3 +25,9 @@ Options, chosen when each app is taken up:
 - Apps assume they own `app`, menus, windows and `userData`; the plugin route must provide namespaced equivalents and refuse the rest.
 - A hosted app's CLI is trusted code the owner installs; `CHAKRA_ACTOR` is set by the host, but a standalone run of that CLI has no such boundary (same as Chakra's CLI today).
 - Each app's repo must produce a static renderer build; Vani and the Chitra apps currently build as Electron apps.
+
+## Correction after reading Vani (2026-12-05)
+Vani is not the small first step the table above first suggested. Two ways to host it, to be chosen by the owner:
+- **A. Host as is (bridge):** a manifest `main` module (`cli-process.cjs`) run by the host in a separate Node process, `window.chakra.app.invoke(channel, ...args)`, and a small `window.vani` shim built into a static page. Vani keeps its argparse CLI and renderer. Fast, but the app stays outside adhara-sutra, prati and astra.
+- **B. Port (the stated goal):** Vani's backend moves to a nikhi-adhara-sutra app (about 66 commands), its UI to React with prati and astra, then it uses `cli` from section 1. Largest, and the right end state.
+A then B is possible: A makes Vani usable in Karma now, B replaces its insides later without changing how Karma hosts it.
