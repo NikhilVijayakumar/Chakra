@@ -28,3 +28,4 @@
 | Frontend tests | pass | 72 |
 | ChitraKathaSutra in Karma on scratch data | pass | tile listed; UI renders (ComfyUI online); app:version, settings, launchers answer; katha:call says not_configured; module process ends with the tab; nothing written next to the apps folder. Host PDF and PNG rendering proven with a throwaway app (PDF `%PDF-` 14 KB, PNG header correct, non-html file refused, app tabs unaffected). Not run: the 239 handlers beyond a few, export through its own channels, terminal start. |
 | Frontend tests | pass | 73 |
+| KathaSutra follows Chakra theme and language | pass | published @nikhilvijayakumar/astra and prati replace the local ones (typecheck, 334 tests pass); in Karma, theme light/dark and en/hi/ml switch live from the Chakra window; own theme toggle hidden when hosted. Menu and Settings translated; other texts fall back to English. |
