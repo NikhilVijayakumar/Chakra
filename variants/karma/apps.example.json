@@ -7,10 +7,14 @@
       "script": "E:/Workspace/ProductDevelopmentTools/Vani/scripts/chakra-build.py"
     },
     {
+      "name": "KathaSutra",
+      "script": "E:/Workspace/ProductDevelopmentTools/KathaSutra/scripts/chakra-build.py"
+    },
+    {
       "name": "Naradasutra",
       "script": "E:/Workspace/InternalTools/Chakra/variants/karma/placeholders/naradasutra/chakra-build.py",
       "version": "0.0.0"
     }
   ],
-  "_note": "Product apps join here as they become hostable: Vani first (hosted as is), then KathaSutra, ChitraKathaSutra (see planning/openspec/changes/karma-hosted-product-apps). Naradasutra is a placeholder until it has code."
+  "_note": "Product apps join here as they become hostable: Vani and KathaSutra (hosted as is), then ChitraKathaSutra (see planning/openspec/changes/karma-hosted-product-apps). Naradasutra is a placeholder until it has code."
 }

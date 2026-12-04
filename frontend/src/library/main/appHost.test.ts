@@ -247,11 +247,12 @@ describe('apps with their own main module', () => {
     const u = { id: 'EMP9', email: 'a@b.c', name: 'A', role: null }
     await h[IPC.appsOpen]({}, 'APP30', u) // view 90
     await h[IPC.appsOpen]({}, 'APP31', u) // view 91
+    expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'app:version' })).ok).toBe(true) // colon names are fine
     const r = await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'list-projects', args: ['p1'] })
     expect(r).toMatchObject({ ok: true, data: { c: 'list-projects', a: ['p1'], actor: 'EMP9', data: join(dir, 'data', 'voice') } })
     expect((await h[IPC.appInvoke]({ sender: { id: 91 } }, { channel: 'x' })).error.code).toBe('no_app_main')
     expect((await h[IPC.appInvoke]({ sender: { id: 7 } }, { channel: 'x' })).error.code).toBe('no_app_main')
-    for (const bad of [{ channel: '../x' }, { channel: 5 }, { channel: 'a', args: 'z' }, null]) expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, bad)).error.code).toBe('invalid_request')
+    for (const bad of [{ channel: '../x' }, { channel: 'a..b' }, { channel: 'a b' }, { channel: 5 }, { channel: 'a', args: 'z' }, null]) expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, bad)).error.code).toBe('invalid_request')
     const pid = r.data.pid as number
     await h[IPC.tabsClose]({}, 'APP30')
     await new Promise((res) => setTimeout(res, 600))

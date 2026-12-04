@@ -377,10 +377,11 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
             shutil.rmtree(staging, ignore_errors=True)
         pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), cwd / "package.json")  # the app root
         version = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg.is_file() else "")
-        own = {}  # `cli` / `main` the app's build script declared in its own chakra-app.json; name, version and entry stay with apps.json
+        own = {}  # `cli` / `main` the app's build script declared in its own chakra-app.json; name and entry stay with apps.json
         if (dest / "chakra-app.json").is_file():
             declared = json.loads((dest / "chakra-app.json").read_text("utf-8"))
             own = {k: declared[k] for k in ("cli", "main") if k in declared}
+            version = version or declared.get("version", "")  # an app whose package.json is not beside its build script says its own version
         (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, **own}, indent=2), encoding="utf-8")
         done[folder] = dest
         print(f"installed {name} ({env}) into {dest}")

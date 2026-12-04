@@ -343,7 +343,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     const conn = conns.get((e as { sender?: { id?: number } })?.sender?.id ?? -1)
     if (!conn) return fail('no_app_main', 'This app has no main module.')
     const r = req as { channel?: unknown; args?: unknown }
-    if (!r || typeof r.channel !== 'string' || !/^[a-z][a-z0-9-]{0,60}$/i.test(r.channel)) return fail('invalid_request', 'channel must be a name')
+    if (!r || typeof r.channel !== 'string' || !/^[a-z][a-z0-9:._-]{0,60}$/i.test(r.channel) || r.channel.includes('..')) return fail('invalid_request', 'channel must be a name')
     const args = r.args === undefined ? [] : r.args
     if (!Array.isArray(args) || args.length > 20) return fail('invalid_request', 'args must be a short list')
     return conn.invoke(r.channel, args)
