@@ -52,7 +52,7 @@ const chakra = registerChakra({
   }
 })
 let win: BrowserWindow | null = null
-ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, dataRoot: join(app.getPath('userData'), 'app-data') })
+ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
 
 app.whenReady().then(() => {
   win = new BrowserWindow({

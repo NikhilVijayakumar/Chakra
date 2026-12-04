@@ -9,7 +9,8 @@
 - [x] 1.1 Manifest `cli` ({path, args}, inside the app folder; an unusable cli means the app is not installed); per-tab persistent session; `window.chakra.app.call(group, command, payload)`; host sets CHAKRA_ACTOR, CHAKRA_APP, CHAKRA_APP_NAME, CHAKRA_APP_DATA, CHAKRA_COMMON_DATA; data under `<userData>/app-data/{common,<app>}`; tests.
 - [x] 1.2 Session closes on tab close and close all (sign-out); tests with a fake connection. Orphan check on a real child process: pending with Vani.
 ## 2. Vani
-- [ ] 2.1 Static renderer build and `chakra-app.json`; its CLI as the app CLI; verify standalone behaviour is unchanged.
+- [x] 2.1 Vani hosted as is (route A): `scripts/chakra-build.py` in Vani builds a static page, a `window.vani` shim generated from its preload, its own `cli-process.cjs` as the host-run `main` module and a manifest with `main`; Vani's tracked sources are untouched. Standalone behaviour unchanged by construction (no edits); not re-run.
+- [ ] 2.2 Vani port (route B): backend to nikhi-adhara-sutra, UI to React with prati and astra, then `cli` instead of `main`; theme, language, sign-in and splash from Chakra.
 ## 3. KathaSutra
 - [ ] 3.1 Place its 24 IPC handlers (CLI commands or the plugin route); build and verify.
 ## 4. ChitraKathaSutra
@@ -19,3 +20,5 @@
 | Check | Result | Notes |
 |---|---|---|
 | Karma variant on scratch data | pass | signs in, lists only Naradasutra, opens the placeholder page |
+| Vani in Karma on scratch data | pass | tile listed for the granted user; page loads; `status` true; project created and listed through the hosted module; data in `<app-data>/vani`; one module process while open, none after the tab closes. Needed `pip install -e backend` in Vani's venv (the package was not installed there, so standalone Vani failed the same way). |
+| Frontend tests | pass | 67 |
