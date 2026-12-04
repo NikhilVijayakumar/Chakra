@@ -37,7 +37,7 @@ def declared_dependency() -> Requirement:
 
 def test_pyproject_declares_framework_dependency():
     requirement = declared_dependency()
-    assert requirement.specifier == SpecifierSet(">=1.0.0,<2")
+    assert requirement.specifier == SpecifierSet(">=1.1.0,<2")
 
 
 def test_installed_framework_satisfies_declared_range():
@@ -200,7 +200,7 @@ def test_every_command_dispatches_to_its_handler(monkeypatch):
 def test_build_script_verifies_framework():
     build_cli = load_build_cli()
     assert build_cli.FRAMEWORK == "nikhi-adhara-sutra"
-    assert build_cli.FRAMEWORK_RANGE == ">=1.0.0,<2"
+    assert build_cli.FRAMEWORK_RANGE == ">=1.1.0,<2"
     version = build_cli.verify_framework()
     assert SpecifierSet(build_cli.FRAMEWORK_RANGE).contains(Version(version))
 
@@ -219,7 +219,7 @@ def test_build_script_fails_with_remediation(monkeypatch):
 def test_build_script_rejects_incompatible_framework(monkeypatch):
     build_cli = load_build_cli()
     monkeypatch.setattr(build_cli.importlib.metadata, "version", lambda name: "2.0.0")
-    with pytest.raises(SystemExit, match="2.0.0.*>=1.0.0,<2"):
+    with pytest.raises(SystemExit, match="2.0.0.*>=1.1.0,<2"):
         build_cli.verify_framework()
 
 

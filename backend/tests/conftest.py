@@ -26,7 +26,8 @@ class FakeSheets:
             "Team": [["id", "name", "status", "sync"]],
             "EmployeeTeam": [["id", "employee_id", "team_id", "status", "sync"]],
             "Designation": [["id", "name", "status", "sync"], ["g1", "Dev", "active", "100"]],
-            "App": [["ID", "Name", "Status"], ["app1", "App One", "active"], ["app2", "App Two", "disabled"]],
+            "App": [["ID", "Name", "Clone URL", "Commit Hash", "Status", "sync"], ["app1", "App One", "", "", "active", "100"], ["app2", "App Two", "", "", "disabled", "100"]],
+            "AttendanceKey": [["ID", "Short Key", "Full Description", "sync"], ["k1", "P", "Present", "100"], ["k2", "CL", "Casual Leave", "100"]],
             "Holiday": [["ID", "Date", "Holiday Name", "sync"], ["h1", "2026-01-01", "New Year", "100"]],
             "LeaveType": [["ID", "Leave Type", "Count", "Carry Forward", "Max Forward", "sync"], ["l1", "casual", "12", "TRUE", "5", "100"]],
         }
@@ -58,6 +59,15 @@ class FakeSheets:
         for i in sorted(indexes, reverse=True):
             del self.tabs[tab][i]
         self.writes.append(("delete", tab, list(indexes)))
+
+    def ensure_tab(self, sid, tab, header):
+        if self.offline:
+            raise ChakraError("sheets_unavailable", "offline")
+        if tab in self.tabs:
+            return False
+        self.tabs[tab] = [list(header)]
+        self.writes.append(("tab", tab, list(header)))
+        return True
 
     def cell(self, tab, row_id, column):
         h = [x.strip().lower().replace(" ", "_") for x in self.tabs[tab][0]]

@@ -5,6 +5,7 @@ import json
 import secrets
 
 from . import appfeatures, validate, writes
+from . import db as dbm
 from .errors import ChakraError
 
 
@@ -66,7 +67,7 @@ def accept_sheets(ctx, req: dict) -> dict:
     if r["reason"] != "conflict":  # the sheet row failed validation: force it into the cache as a clean row
         content = ctx.registry.get(r["content"])
         d = json.loads(r["sheets_data"])
-        if not str(d.get("id") or "").strip():
+        if not all(str(d.get(k) or "").strip() for k in content.key):
             raise ChakraError("validation_failed", "the sheet row has no id; use fix instead")
         cols = [*content.columns, "sync", "is_dirty", "is_deleted"]
         vals = [str(d.get(c, "")) for c in content.columns] + [int(d.get("sync") or 0), 0, 0]
@@ -89,7 +90,7 @@ def fix(ctx, req: dict) -> dict:
     r = _get(ctx, req)
     content = ctx.registry.get(r["content"])
     rec = writes._clean(ctx, content, writes._record(req))
-    if not rec.get("id", "").strip():
+    if content.id_prefix and not rec.get("id", "").strip():
         rec["id"] = writes.next_id(ctx.db, content)
     writes._fail(content, rec, ctx.db, ctx.registry)
     writes.store(ctx, content, rec)
@@ -109,8 +110,8 @@ def scan(ctx, req: dict) -> dict:
             bad = validate.check(ctx.db, ctx.registry, content, rec)
             if bad:
                 before = pending_count(ctx.db)
-                record(ctx, content.id, rec.get(content.key[0]), bad[0], bad[1], rec | {"sync": row["sync"]})
+                record(ctx, content.id, dbm.key_of(content, rec), bad[0], bad[1], rec | {"sync": row["sync"]})
                 new += pending_count(ctx.db) - before
-                ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1 WHERE {content.key[0]}=?", (rec[content.key[0]],))
+                ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1 WHERE {dbm.kwhere(content)}", dbm.kvals(content, rec))
     ctx.db.commit()
     return {"newIssues": new}

@@ -80,7 +80,8 @@ def _push(ctx, sid: str, content) -> int:
         raise ChakraError("sheets_unavailable", f"tab '{content.tab}' is empty")
     header = rows[0]
     cidx = dict(zip([*content.columns, "sync"], _index(header, [*content.columns, "sync"])))
-    at = {_cell(r, cidx["id"]): (i, _int(_cell(r, cidx["sync"]))) for i, r in enumerate(rows) if i and _cell(r, cidx["id"])}
+    sheet_key = lambda r: "\x1f".join(_cell(r, cidx[k]) for k in content.key)  # noqa: E731
+    at = {sheet_key(r): (i, _int(_cell(r, cidx["sync"]))) for i, r in enumerate(rows) if i and all(_cell(r, cidx[k]) for k in content.key)}
 
     def build(d, base: list[str]) -> list[str]:
         out = (base + [""] * len(header))[: max(len(header), len(base))]
@@ -91,23 +92,23 @@ def _push(ctx, sid: str, content) -> int:
 
     updates, appends, removes, cleared = {}, [], [], []
     for d in dirty:
-        found = at.get(d["id"])
+        found = at.get(dbm.key_of(content, d))
         if d["is_deleted"]:
             if found:
                 removes.append(found[0])
-            cleared.append(d["id"])
+            cleared.append(dbm.kvals(content, d))
         elif found and d["sync"] and d["sync"] <= found[1]:
             continue  # the sheet row is not older: the pull decides
         elif found:
             updates[found[0]] = build(d, rows[found[0]])
-            cleared.append(d["id"])
+            cleared.append(dbm.kvals(content, d))
         else:
             appends.append(build(d, []))
-            cleared.append(d["id"])
+            cleared.append(dbm.kvals(content, d))
     ctx.sheets.update_rows(sid, content.tab, updates)
     ctx.sheets.append_rows(sid, content.tab, appends)
     ctx.sheets.delete_rows(sid, content.tab, removes)
-    ctx.db.executemany(f"UPDATE c_{content.id} SET is_dirty=0 WHERE id=?", [(i,) for i in cleared])
+    ctx.db.executemany(f"UPDATE c_{content.id} SET is_dirty=0 WHERE {dbm.kwhere(content)}", cleared)
     ctx.db.commit()
     return len(cleared)
 
@@ -121,7 +122,7 @@ def _merge(ctx, sid: str, content) -> int:
     seen_ids: set[str] = set()
     for r in rows[1:]:
         rec = {c: _cell(r, i) for c, i in zip(cols, idx)}
-        rid = rec["id"]
+        rid = dbm.key_of(content, rec) if all(rec[k] for k in content.key) else ""
         problem = validate.check(ctx.db, ctx.registry, content, rec)
         if rid in seen_ids and not problem:
             continue  # first row with an id wins
@@ -130,7 +131,7 @@ def _merge(ctx, sid: str, content) -> int:
         if problem:
             quarantine.record(ctx, content.id, rid or None, problem[0], problem[1], rec)
             continue
-        local = ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE id=?", (rid,)).fetchone()
+        local = ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE {dbm.kwhere(content)}", dbm.kvals(content, rec)).fetchone()
         sheet_sync = _int(rec["sync"])
         vals = [rec[c] for c in content.columns] + [sheet_sync, 0, 0]
         if not local:
@@ -142,9 +143,9 @@ def _merge(ctx, sid: str, content) -> int:
         else:
             continue
         ctx.db.execute(f"INSERT OR REPLACE INTO c_{content.id} ({', '.join([*cols, 'is_dirty', 'is_deleted'])}) VALUES ({', '.join('?' * (len(cols) + 2))})", vals)
-    for (rid,) in ctx.db.execute(f"SELECT id FROM c_{content.id} WHERE is_deleted=0 AND is_dirty=0").fetchall():
-        if rid not in seen_ids:
-            ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1 WHERE id=?", (rid,))
+    for row in ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE is_deleted=0 AND is_dirty=0").fetchall():
+        if dbm.key_of(content, row) not in seen_ids:
+            ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1 WHERE {dbm.kwhere(content)}", dbm.kvals(content, row))
     ctx.db.commit()
     return ctx.db.execute(f"SELECT COUNT(*) FROM c_{content.id} WHERE is_deleted=0").fetchone()[0]
 

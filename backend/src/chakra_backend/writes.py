@@ -6,6 +6,7 @@ import re
 import bcrypt
 
 from . import appfeatures, validate
+from . import db as dbm
 from .errors import ChakraError
 
 
@@ -25,6 +26,23 @@ def _writable(ctx, req: dict):
     if not content.writable:
         raise ChakraError("content_read_only", f"'{content.id}' cannot be changed")
     return content
+
+
+def _key(content, req: dict) -> list[str] | None:
+    """Key values from `id` (single key) or `key` (object, composite key); None when absent or malformed."""
+    if content.key == ["id"]:
+        vals = [req.get("id")]
+    else:
+        k = req.get("key")
+        vals = [k.get(c) for c in content.key] if isinstance(k, dict) else [None]
+    return vals if all(isinstance(v, str) and v for v in vals) else None
+
+
+def _find(ctx, content, req: dict, *, live: bool = True):
+    vals = _key(content, req)
+    if not vals:
+        return None
+    return ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE {dbm.kwhere(content)}" + (" AND is_deleted=0" if live else ""), vals).fetchone()
 
 
 def _record(req: dict) -> dict:
@@ -78,24 +96,24 @@ def create(ctx, req: dict) -> dict:
         if not default:
             raise ChakraError("validation_failed", "password is required (no default_password is configured)")
         rec[pw_col] = hash_password(default)
-    if not rec.get("id", "").strip():
+    if content.id_prefix and not rec.get("id", "").strip():
         rec["id"] = next_id(ctx.db, content)
-    row = ctx.db.execute(f"SELECT is_deleted FROM c_{content.id} WHERE id=?", (rec["id"],)).fetchone()
+    _fail(content, rec, ctx.db, ctx.registry)  # missing key columns are reported first
+    row = ctx.db.execute(f"SELECT is_deleted FROM c_{content.id} WHERE {dbm.kwhere(content)}", dbm.kvals(content, rec)).fetchone()
     if row and not row[0]:
-        raise ChakraError("validation_failed", f"id '{rec['id']}' already exists")
-    _fail(content, rec, ctx.db, ctx.registry)
+        raise ChakraError("validation_failed", f"{'id' if content.key == ['id'] else 'key'} '{dbm.key_of(content, rec).replace(chr(31), '/')}' already exists")
     store(ctx, content, rec)
     return {"row": _public(content, rec)}
 
 
 def update(ctx, req: dict) -> dict:
     content = _writable(ctx, req)
-    rid = req.get("id")
-    cur = ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE id=? AND is_deleted=0", (rid,)).fetchone() if isinstance(rid, str) else None
+    cur = _find(ctx, content, req)
     if not cur:
         raise ChakraError("not_found", f"no '{content.id}' row with that id")
     patch = _clean(ctx, content, _record(req))
-    patch.pop("id", None)
+    for k in content.key:
+        patch.pop(k, None)
     rec = {c: cur[c] for c in content.columns} | patch
     _fail(content, rec, ctx.db, ctx.registry)
     store(ctx, content, rec)
@@ -104,10 +122,10 @@ def update(ctx, req: dict) -> dict:
 
 def delete(ctx, req: dict) -> dict:
     content = _writable(ctx, req)
-    rid = req.get("id")
-    cur = ctx.db.execute(f"SELECT 1 FROM c_{content.id} WHERE id=? AND is_deleted=0", (rid,)).fetchone() if isinstance(rid, str) else None
+    cur = _find(ctx, content, req)
     if not cur:
         raise ChakraError("not_found", f"no '{content.id}' row with that id")
-    ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1, is_dirty=1, sync=? WHERE id=?", (int(ctx.now()), rid))
+    ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1, is_dirty=1, sync=? WHERE {dbm.kwhere(content)}",
+                   [int(ctx.now()), *dbm.kvals(content, cur)])
     ctx.db.commit()
     return {"deleted": True}

@@ -19,3 +19,7 @@ Added write path and quarantine concepts; contract version 2.
 ## 2026-11-08
 
 The CLI release now ships as a folder with a launcher, editable settings and build metadata; a per-user Windows installer is generated from it.
+
+## 2026-12-04
+
+The CLI is a native adhara-sutra application with a persistent session; the library connects through the adhara bridge. Added the persistent session decision.

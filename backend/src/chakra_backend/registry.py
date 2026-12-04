@@ -31,6 +31,7 @@ class Registry:
     auth: dict
     apps: dict
     provisional: bool = False
+    extra_features: tuple[str, ...] = ()
 
     def get(self, content_id: str) -> Content:
         from .errors import ChakraError
@@ -56,15 +57,15 @@ def parse(data: dict) -> Registry:
         if not set(key) | set(extra["required"]) | set(extra["integers"]) | set(extra["hidden"]) | {r[0] for r in rels} <= set(cols):
             raise ValueError(f"content {c['id']}: key/required/integers/hidden/relations must be columns")
         writable = bool(c.get("writable"))
-        if writable and key != ["id"]:
-            raise ValueError(f"content {c['id']}: writable contents need the single key 'id'")
+        if c.get("id_prefix") and key != ["id"]:
+            raise ValueError(f"content {c['id']}: id_prefix needs the single key 'id'")
         contents[_ident(c["id"])] = Content(c["id"], c["tab"], key, cols, c.get("feature"), writable,
                                             c.get("id_prefix"), extra["required"], rels, extra["integers"], extra["hidden"])
     for c in contents.values():
         for _, target in c.relations:
             if target not in contents:
                 raise ValueError(f"content {c.id}: relation to unknown content {target}")
-    return Registry(contents, data.get("auth", {}), data.get("apps", {}), bool(data.get("provisional")))
+    return Registry(contents, data.get("auth", {}), data.get("apps", {}), bool(data.get("provisional")), tuple(data.get("extra_features", ())))
 
 
 def load(path: Path | None = None) -> Registry:

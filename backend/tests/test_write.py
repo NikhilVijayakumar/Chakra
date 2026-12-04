@@ -8,6 +8,8 @@ def w(env, cmd, **kw):
 
 
 def test_read_only_content(synced):
+    import dataclasses
+    synced.registry.contents["apps"] = dataclasses.replace(synced.registry.contents["apps"], writable=False)
     assert w(synced, "create", content="apps", record={"name": "x"})["error"]["code"] == "content_read_only"
 
 

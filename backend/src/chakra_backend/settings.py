@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 SECRET_KEYS = {"agentmail_api_key", "default_password"}
-KEYS = {"spreadsheet_id", "service_account_path", "agentmail_api_key", "agentmail_inbox_id", "otp_ttl_seconds", "default_password"}
+KEYS = {"spreadsheet_id", "service_account_path", "agentmail_api_key", "agentmail_inbox_id", "otp_ttl_seconds", "default_password", "attendance_sheets"}
 
 
 def _foreign_abs(v: str) -> bool:

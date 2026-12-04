@@ -12,6 +12,7 @@ class SheetsClient(Protocol):
     def update_rows(self, spreadsheet_id: str, tab: str, rows: dict[int, list[str]]) -> None: ...  # row index (0 = header) -> full row
     def append_rows(self, spreadsheet_id: str, tab: str, rows: list[list[str]]) -> None: ...
     def delete_rows(self, spreadsheet_id: str, tab: str, indexes: list[int]) -> None: ...
+    def ensure_tab(self, spreadsheet_id: str, tab: str, header: list[str]) -> bool: ...  # True when the tab was created
 
 
 def _a1(col: int) -> str:  # 0-based -> A, B, ... AA
@@ -42,7 +43,7 @@ class GoogleSheets:
 
     def read(self, spreadsheet_id: str, tab: str) -> list[list[str]]:
         try:
-            r = self._service().values().get(spreadsheetId=spreadsheet_id, range=f"{tab}!A:Z").execute()
+            r = self._service().values().get(spreadsheetId=spreadsheet_id, range=f"{tab}!A:AZ").execute()
         except ChakraError:
             raise
         except Exception as e:
@@ -66,6 +67,17 @@ class GoogleSheets:
         if rows:
             self._do(tab, "append to", lambda s: s.values().append(
                 spreadsheetId=spreadsheet_id, range=f"{tab}!A:A", valueInputOption="RAW", insertDataOption="INSERT_ROWS", body={"values": rows}).execute())
+
+    def ensure_tab(self, spreadsheet_id: str, tab: str, header: list[str]) -> bool:
+        def go(s):
+            meta = s.get(spreadsheetId=spreadsheet_id, fields="sheets.properties.title").execute()
+            if any(x["properties"]["title"] == tab for x in meta.get("sheets", [])):
+                return False
+            s.batchUpdate(spreadsheetId=spreadsheet_id, body={"requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute()
+            s.values().update(spreadsheetId=spreadsheet_id, range=f"{tab}!A1", valueInputOption="RAW", body={"values": [header]}).execute()
+            return True
+
+        return self._do(tab, "create", go)
 
     def delete_rows(self, spreadsheet_id: str, tab: str, indexes: list[int]) -> None:
         if not indexes:

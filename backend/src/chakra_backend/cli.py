@@ -13,7 +13,7 @@ from uuid import uuid4
 from nikhi.adhara_sutra import PROTOCOL_VERSION, configure_logging
 
 from . import db as dbm
-from .adhara_app import ERROR_MARKER, action_name, create_application
+from .adhara_app import action_name, create_application
 from .commands import API_VERSION, COMMANDS
 from .errors import ChakraError
 from .mailer import AgentMailer, Mailer
@@ -80,13 +80,15 @@ def run(argv: list[str], stdin_text: str, ctx_factory=default_context) -> tuple[
         response = asyncio.run(_dispatch(argv[0], argv[1], req, ctx_factory))
         if not response["success"]:
             error = response["error"] or {}
-            if error.get("code") == "ACTION_NOT_FOUND":
+            code = error.get("code") or "runtime_error"
+            if code == "ACTION_NOT_FOUND":
                 raise ChakraError("invalid_request", "usage: chakra <group> <command>")
-            raise RuntimeError(error.get("code") or "runtime_error")
+            if code == "ACTION_VALIDATION_FAILED":
+                raise ChakraError("invalid_request", str(error.get("details") or "invalid request"))
+            if code.islower():  # a Chakra domain code raised by a handler
+                raise ChakraError(code, error.get("message") or code)
+            raise RuntimeError(code)
         data = response["data"]
-        if isinstance(data, dict) and ERROR_MARKER in data:
-            err = data[ERROR_MARKER]
-            raise ChakraError(err["code"], err["message"])
         return {"ok": True, "data": data, "apiVersion": API_VERSION}, 0
     except ChakraError as e:
         return {"ok": False, "error": {"code": e.code, "message": e.message}, "apiVersion": API_VERSION}, 1
@@ -95,7 +97,18 @@ def run(argv: list[str], stdin_text: str, ctx_factory=default_context) -> tuple[
         return {"ok": False, "error": {"code": "internal", "message": "internal error"}, "apiVersion": API_VERSION}, 1
 
 
+def serve() -> int:
+    """Native adhara-sutra persistent session: newline-delimited JSON protocol on stdin/stdout.
+
+    One process serves many requests; the cache connection and Sheets client are built once at start.
+    """
+    configure_logging()
+    return create_application(default_context, name="chakra").run(persistent=True)
+
+
 def main() -> None:
+    if sys.argv[1:] == ["--persistent"]:
+        sys.exit(serve())
     out, code = run(sys.argv[1:], "" if sys.stdin.isatty() else sys.stdin.read())
     sys.stdout.write(json.dumps(out))
     sys.exit(code)

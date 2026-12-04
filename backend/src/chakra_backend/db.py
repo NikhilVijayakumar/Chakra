@@ -20,6 +20,8 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
     db.executescript(
         """
         CREATE TABLE IF NOT EXISTS sync_meta (content TEXT PRIMARY KEY, synced_at REAL, row_count INTEGER, error TEXT);
+        CREATE TABLE IF NOT EXISTS attendance (employee_id TEXT NOT NULL, year INTEGER NOT NULL, month INTEGER NOT NULL, day INTEGER NOT NULL,
+            key TEXT NOT NULL, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (employee_id, year, month, day));
         CREATE TABLE IF NOT EXISTS otp (email TEXT PRIMARY KEY, otp_hash TEXT, expires_at REAL, reset_hash TEXT, reset_expires REAL);
         CREATE TABLE IF NOT EXISTS quarantine (id TEXT PRIMARY KEY, content TEXT NOT NULL, record_id TEXT, reason TEXT NOT NULL,
             details TEXT, sheets_data TEXT NOT NULL, local_data TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL);
@@ -36,6 +38,14 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
     return db
 
 
+def kwhere(content) -> str:
+    return " AND ".join(f"{k}=?" for k in content.key)
+
+
+def kvals(content, rec) -> list[str]:
+    return [str(rec[k]) for k in content.key]
+
+
 def key_of(content, row: dict) -> str:
     return "\x1f".join(str(row[k]) for k in content.key)
 
@@ -50,4 +60,4 @@ def effective_rows(db: sqlite3.Connection, content, where: dict | None = None, *
 
 
 def dirty_count(db: sqlite3.Connection, registry: Registry) -> int:
-    return sum(db.execute(f"SELECT COUNT(*) FROM c_{c.id} WHERE is_dirty=1").fetchone()[0] for c in registry.contents.values())
+    return db.execute("SELECT COUNT(*) FROM attendance WHERE is_dirty=1").fetchone()[0] + sum(db.execute(f"SELECT COUNT(*) FROM c_{c.id} WHERE is_dirty=1").fetchone()[0] for c in registry.contents.values())

@@ -27,7 +27,7 @@ def info(ctx, req: dict) -> dict:
         feats = sorted({r[c["feature_name"]] for r in dbm.effective_rows(ctx.db, ctx.registry.get(c["feature_content"]))
                         if r[c["feature_app_id"]] == app_id and r[c["feature_status"]].lower() == active})
     else:  # ponytail: no per-app feature sheet yet (deferred), so an enabled app gets every feature-tagged content
-        feats = sorted({x.feature for x in ctx.registry.contents.values() if x.feature})
+        feats = sorted({x.feature for x in ctx.registry.contents.values() if x.feature} | set(ctx.registry.extra_features))
     return {"appId": app_id, "enabled": True, "features": feats}
 
 
@@ -54,10 +54,8 @@ def content_get(ctx, req: dict) -> dict:
     return {"rows": dbm.effective_rows(ctx.db, content, where, hide=True)}
 
 
-def require_user_access(ctx, req: dict, employee_id: str) -> None:
-    """Check sheet-backed direct and team grants after authentication."""
-    (app_id,) = _need(req, "appId")
-    info(ctx, {"appId": app_id})
+def _granted(ctx, employee_id: str, app_id: str) -> bool:
+    """Does an active direct or team grant give this employee the app? Raises not_synced when grant data is missing."""
     metadata = {r["content"]: r for r in ctx.db.execute("SELECT * FROM sync_meta")}
 
     def synced(*contents):
@@ -75,13 +73,30 @@ def require_user_access(ctx, req: dict, employee_id: str) -> None:
     direct_ready = synced("app_employees")
     team_ready = synced("app_teams", "employee_teams", "teams")
     if direct_ready and any(active(r) and r["employee_id"] == employee_id and r["app_id"] == app_id for r in rows("app_employees")):
-        return
+        return True
     if team_ready:
         teams = {r["id"] for r in rows("teams") if active(r)}
         member = {r["team_id"] for r in rows("employee_teams") if active(r) and r["employee_id"] == employee_id}
         granted = {r["team_id"] for r in rows("app_teams") if active(r) and r["app_id"] == app_id}
         if teams & member & granted:
-            return
+            return True
     if not direct_ready or not team_ready:
         raise ChakraError("not_synced", "app access data has not been synchronized")
-    raise ChakraError("app_access_denied", "You do not have access to this app. Contact your administrator.")
+    return False
+
+
+def require_user_access(ctx, req: dict, employee_id: str) -> None:
+    """Check sheet-backed direct and team grants after authentication."""
+    (app_id,) = _need(req, "appId")
+    info(ctx, {"appId": app_id})
+    if not _granted(ctx, employee_id, app_id):
+        raise ChakraError("app_access_denied", "You do not have access to this app. Contact your administrator.")
+
+
+def list_for_user(ctx, req: dict) -> dict:
+    """Active apps the employee may open, for the host's launcher. The host app itself must be enabled."""
+    app_id, employee_id = _need(req, "appId", "employeeId")
+    info(ctx, {"appId": app_id})
+    c = ctx.registry.apps
+    apps = [r for r in dbm.effective_rows(ctx.db, ctx.registry.get(c["app_content"])) if r[c["app_status"]].lower() == c["active_value"]]
+    return {"apps": [{"id": r["id"], "name": r["name"]} for r in apps if r["id"] != app_id and _granted(ctx, employee_id, r["id"])]}

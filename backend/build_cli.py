@@ -12,7 +12,7 @@ from packaging.requirements import Requirement
 from packaging.version import Version
 
 FRAMEWORK = "nikhi-adhara-sutra"
-FRAMEWORK_RANGE = ">=1.0.0,<2"
+FRAMEWORK_RANGE = ">=1.1.0,<2"
 FRAMEWORK_MODULE = "nikhi.adhara_sutra"
 BACKEND = Path(__file__).resolve().parent
 

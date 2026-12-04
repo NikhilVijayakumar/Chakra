@@ -7,6 +7,8 @@ tags: [cli, architecture, sqlite, sheets]
 generated: { by: claude-code/sonnet-5.5, at: 2026-11-05T00:00:00Z }
 ---
 
+Superseded for the library transport by [Persistent adhara session](persistent-adhara-session.md); the one-shot form remains available.
+
 # Context
 
 Several desktop apps share a splash, authentication, a SQLite cache and Google Sheets content. That logic and its secrets need one owner and one way to be consumed, across Windows and Linux.

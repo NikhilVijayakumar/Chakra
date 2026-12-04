@@ -144,7 +144,14 @@
       "columns": [
         "id",
         "name",
+        "clone_url",
+        "commit_hash",
         "status"
+      ],
+      "writable": true,
+      "id_prefix": "APP",
+      "required": [
+        "name"
       ]
     },
     {
@@ -158,6 +165,20 @@
         "employee_id",
         "app_id",
         "status"
+      ],
+      "writable": true,
+      "required": [
+        "status"
+      ],
+      "relations": [
+        {
+          "column": "employee_id",
+          "content": "employees"
+        },
+        {
+          "column": "app_id",
+          "content": "apps"
+        }
       ]
     },
     {
@@ -171,6 +192,20 @@
         "app_id",
         "team_id",
         "status"
+      ],
+      "writable": true,
+      "required": [
+        "status"
+      ],
+      "relations": [
+        {
+          "column": "app_id",
+          "content": "apps"
+        },
+        {
+          "column": "team_id",
+          "content": "teams"
+        }
       ]
     },
     {
@@ -255,5 +290,8 @@
       "feature": "config"
     }
   ],
-  "_note": "Mirrors data/schema/*.csv (BAVANSMasterSheets). Header match ignores case, spaces, underscores."
+  "_note": "Mirrors data/schema/*.csv (BAVANSMasterSheets). Header match ignores case, spaces, underscores.",
+  "extra_features": [
+    "attendance"
+  ]
 }

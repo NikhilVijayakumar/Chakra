@@ -85,3 +85,15 @@ def test_direct_access_does_not_require_team_data(app_access_env):
 def test_team_access_does_not_require_direct_grants_data(app_access_env):
     app_access_env._db.execute("DELETE FROM sync_meta WHERE content='app_employees'")
     assert login(app_access_env)["ok"]
+
+
+def test_app_list_returns_only_granted_active_apps(synced):
+    # e1 holds a direct grant to app1 (the host); app2 is disabled, so a grant would not show it anyway
+    synced.sheets.tabs["App"] += [["app3", "Rita", "", "", "active", "100"]]
+    synced.sheets.tabs["AppEmployee"] += [["e1", "app3", "active", "100"]]
+    synced.call("sync", "run")
+    out = synced.call("app", "list", {"appId": "app1", "employeeId": "e1"})
+    assert out["data"]["apps"] == [{"id": "app3", "name": "Rita"}]  # not the host, not the disabled app2
+    assert synced.call("app", "list", {"appId": "app1", "employeeId": "e2"})["data"]["apps"] == []
+    assert synced.call("app", "list", {"appId": "app2", "employeeId": "e1"})["error"]["code"] == "app_not_enabled"
+    assert synced.call("app", "list", {"appId": "app1"})["error"]["code"] == "invalid_request"

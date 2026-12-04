@@ -9,15 +9,22 @@ from contextlib import nullcontext
 import uuid
 from typing import Any, Callable, Mapping
 
-from nikhi.adhara_sutra import Application, ApplicationContext
+from nikhi.adhara_sutra import Application, ApplicationContext, ProtocolError
 
 from . import __version__
 from .commands import COMMANDS
 from .errors import ChakraError
 
-#: Private marker returned by an action when a Chakra domain error is raised.
-#: The adapter translates it back to the caller's error envelope.
-ERROR_MARKER = "__chakra_adapter_error__"
+#: Payload fields that must be strings when present; checked by the framework before the handler runs,
+#: so a malformed request fails with ACTION_VALIDATION_FAILED and never reaches business code.
+STRING_FIELDS = ("appId", "email", "password", "otp", "newPassword", "token")
+
+
+def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    bad = [k for k in STRING_FIELDS if k in payload and not isinstance(payload[k], str)]
+    if bad:
+        raise ValueError(f"{', '.join(bad)} must be a string")
+    return payload
 
 
 class RegistrationError(RuntimeError):
@@ -33,16 +40,12 @@ def action_name(group: str, command: str) -> str:
     return f"{group}.{command.replace('-', '_')}"
 
 
-def _failure(error: ChakraError) -> dict[str, Any]:
-    return {ERROR_MARKER: {"code": error.code, "message": error.message}}
-
-
 def _invoke(handler: Callable[[Any, dict[str, Any]], Any],
             payload: dict[str, Any], context: ApplicationContext) -> Any:
     try:
         return handler(context.get_service("chakra_context"), payload)
-    except ChakraError as error:
-        return _failure(error)
+    except ChakraError as error:  # domain failure: stable lowercase code, safe message
+        raise ProtocolError(error.code, error.message) from error
 
 
 def _service_resource(factory: Callable[[], Any]) -> Any:
@@ -62,7 +65,7 @@ def _register_action(target_app: Application, group: str, command: str,
 
     action.__name__ = f"{group}_{command}".replace("-", "_")
     action.__doc__ = handler.__doc__ or f"Chakra {group} {command} command."
-    target_app.action(name)(action)
+    target_app.action(name, validate=validate_payload)(action)
 
 
 def register_actions(target_app: Application,
@@ -89,10 +92,25 @@ def verify_actions(target_app: Application,
         raise RegistrationError("Missing adhara-sutra actions for commands: " + ", ".join(missing))
 
 
-def create_application(ctx_factory: Callable[[], Any]) -> Application:
-    """Create a fresh application; services are built by the framework lifecycle."""
-    instance = Application(name=f"chakra-{uuid.uuid4().hex}", version=__version__)
+class _Health:
+    """Probe service so `system.health` reports whether the cache database answers."""
+
+    def __init__(self, context: Any) -> None:
+        self._context = context
+
+    def health(self) -> bool:
+        try:
+            self._context.db.execute("SELECT 1")
+            return True
+        except Exception:
+            return False
+
+
+def create_application(ctx_factory: Callable[[], Any], *, name: str | None = None) -> Application:
+    """Create an application; the Chakra context is a framework service built at start."""
+    instance = Application(name=name or f"chakra-{uuid.uuid4().hex}", version=__version__)
     instance.service("chakra_context", lambda _context: _service_resource(ctx_factory))
+    instance.service("chakra_health", lambda context: _service_resource(lambda: _Health(context.get_service("chakra_context"))), depends_on=("chakra_context",))
     register_actions(instance, COMMANDS)
     verify_actions(instance, COMMANDS)
     return instance

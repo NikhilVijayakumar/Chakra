@@ -89,9 +89,9 @@ def test_delete_record_closes_the_entry(synced):
 
 def test_scan_hides_failing_rows_without_deleting_them_from_the_sheet(synced):
     synced._db.execute("UPDATE c_employees SET department_id='GONE' WHERE id='e1'"); synced._db.commit()
-    assert q(synced, "scan")["data"]["newIssues"] == 1
+    assert q(synced, "scan")["data"]["newIssues"] == 2  # the employee and its dependent app_employees link
     assert q(synced, "scan")["data"]["newIssues"] == 0
-    assert entries(synced)[0]["reason"] == "invalid_relation"
+    assert {e["reason"] for e in entries(synced)} == {"invalid_relation"}
     ids = [r["id"] for r in synced.call("content", "get", {**APP, "content": "employees"})["data"]["rows"]]
     assert "e1" not in ids
     assert synced._db.execute("SELECT is_dirty FROM c_employees WHERE id='e1'").fetchone()[0] == 0  # not queued for sheet deletion
