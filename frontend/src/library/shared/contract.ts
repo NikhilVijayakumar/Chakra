@@ -242,6 +242,13 @@ export interface ChakraApi {
     /** Called after every change (open, close, switch). Returns the unsubscribe function. */
     onChange(cb: (state: TabsState) => void): () => void
   }
+  /** Helper programs of the variant: list, start, stop and the last log lines. Chakra window only. */
+  helpers: {
+    list(): Promise<Envelope<HelperInfo[]>>
+    start(id: string): Promise<Envelope<HelperInfo[]>>
+    stop(id: string): Promise<Envelope<HelperInfo[]>>
+    log(id: string): Promise<Envelope<string[]>>
+  }
   /** Theme and language. `set` is refused for embedded apps; `onChange` fires in every window after the shell changes them. */
   prefs: {
     get(): Promise<Envelope<Prefs>>
@@ -264,6 +271,8 @@ export const LANGUAGES: readonly { code: string; label: string }[] = [
 
 export interface TabInfo { id: string; name: string }
 /** `active` is an app id, or null for the launcher tab. */
+/** A helper program of the variant (ComfyUI, audio.cpp): started and stopped from the Helpers view, never by an app. */
+export interface HelperInfo { id: string; name: string; description: string; url: string | null; state: 'stopped' | 'starting' | 'running' | 'exited'; pid: number | null; exitCode: number | null }
 export interface TabsState { tabs: TabInfo[]; active: string | null }
 /** Height in px of the tab strip the shell draws; app views start below it. */
 export const TAB_BAR_HEIGHT = 40
@@ -275,7 +284,8 @@ export const HOSTED_MAIN_FLAG = '--chakra-app-main'
 export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: 'chakra:cli:verify', cliSave: 'chakra:cli:save', cliStatus: 'chakra:cli:status', cliChoose: 'chakra:cli:choose',
   appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', appInvoke: 'chakra:app:invoke', appEvent: 'chakra:app:event', session: 'chakra:session',
   tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
-  tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed' } as const
+  tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed',
+  helpersList: 'chakra:helpers:list', helpersStart: 'chakra:helpers:start', helpersStop: 'chakra:helpers:stop', helpersLog: 'chakra:helpers:log' } as const
 
 declare global {
   interface Window {

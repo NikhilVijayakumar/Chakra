@@ -3,7 +3,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { prepareAppHost, registerAppHost, registerChakra } from '../library/main'
+import { HelperHost, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers } from '../library/main'
 import type { AppHost } from '../library/main'
 import { SHELL_ONLY } from '../library/shared/contract'
 import type { Op } from '../library/shared/contract'
@@ -51,6 +51,10 @@ const chakra = registerChakra({
     return r.canceled ? null : r.filePaths[0] ?? null
   }
 })
+// Helper programs (ComfyUI, audio.cpp ...) of the variant, from its per-machine helpers.json beside variant.json; they stop with the window
+const helpers = new HelperHost(() => readHelpers(join(appsDir, 'helpers.json')))
+registerHelpers(ipcMain, helpers, (sender) => !ref.host?.isApp(sender))
+app.on('before-quit', () => { void helpers.stopAll() })
 let win: BrowserWindow | null = null
 ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
 

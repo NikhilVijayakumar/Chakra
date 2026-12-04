@@ -1,10 +1,11 @@
 import { EmptyState, ErrorState, LoadingState, MarkdownBody, SectionHeader } from '@nikhilvijayakumar/prati'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
-import { Avatar, Box, Button, Card, CardActionArea, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, Typography } from '@mui/material'
+import { Avatar, Box, Button, Card, CardActionArea, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, Tab, Tabs, Typography } from '@mui/material'
 import { useEffect, useState } from 'react'
 import type { LaunchableApp, User } from '../shared/contract'
 import { ChakraProviders } from './ChakraProviders'
-import { useLaunchableApps } from './hooks'
+import { HelpersPanel } from './HelpersPanel'
+import { useHelpers, useLaunchableApps } from './hooks'
 import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
@@ -15,10 +16,15 @@ export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0 }: { 
   const { reload } = l
   useEffect(() => { if (reloadSignal > 0) void reload() }, [reloadSignal, reload])
   const [reading, setReading] = useState<LaunchableApp | null>(null)
+  const [view, setView] = useState<'apps' | 'helpers'>('apps')
+  const hasHelpers = useHelpers().helpers.length > 0 // a variant with no helpers.json shows no Helpers view
   return (
     <ChakraProviders>
       <Box sx={{ p: 4, maxWidth: 1040, mx: 'auto' }} data-testid="launcher">
         <SectionHeader overline={user.name} title={strings.launcherTitle} titleComponent="h1" align="start" />
+        {hasHelpers && <Tabs value={view} onChange={(_e, v: 'apps' | 'helpers') => setView(v)} sx={{ mb: 1 }}><Tab value="apps" label={strings.appsTab} data-testid="tab-apps" /><Tab value="helpers" label={strings.helpersTab} data-testid="tab-helpers" /></Tabs>}
+        {hasHelpers && view === 'helpers' && <HelpersPanel strings={strings} />}
+        <Box sx={{ display: view === 'helpers' ? 'none' : 'block' }}>
         {l.loading && <LoadingState />}
         {l.error && <ErrorState message={l.error} />}
         {!l.loading && !l.error && l.apps.length === 0 && <><EmptyState /><p>{strings.launcherEmpty}</p></>}
@@ -45,6 +51,7 @@ export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0 }: { 
               </IconButton>
             </Card>
           ))}
+        </Box>
         </Box>
       </Box>
       <Dialog open={reading !== null} onClose={() => setReading(null)} maxWidth="md" fullWidth scroll="paper">

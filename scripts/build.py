@@ -393,6 +393,13 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
     apps_dir.mkdir(parents=True, exist_ok=True)
     (apps_dir / "variant.json").write_text(json.dumps(
         {"name": cfg["name"], "hostAppName": cfg["hostApp"]}, indent=2), encoding="utf-8")
+    # Helper programs (ComfyUI, audio.cpp ...) are per machine like apps.json: copied beside variant.json, or removed when the machine has none
+    helpers_src, helpers_dst = ROOT / "variants" / variant / "helpers.json", apps_dir / "helpers.json"
+    if helpers_src.is_file():
+        shutil.copyfile(helpers_src, helpers_dst)
+        print(f"helpers for {variant}: {helpers_src.name}")
+    else:
+        helpers_dst.unlink(missing_ok=True)
     return done
 
 

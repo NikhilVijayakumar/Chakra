@@ -1,0 +1,21 @@
+{
+  "_note": "Copy to helpers.json (gitignored, per machine). Each helper is started and stopped from the Helpers view; paths must be absolute. A .bat or .cmd is run through the shell. url is probed while starting.",
+  "helpers": [
+    {
+      "id": "comfyui",
+      "name": "ComfyUI",
+      "description": "Image generation server used by ChitraKathaSutra.",
+      "command": "C:/path/to/ComfyUI_windows_portable/run_nvidia_gpu.bat",
+      "url": "http://127.0.0.1:8188/"
+    },
+    {
+      "id": "audiocpp",
+      "name": "audio.cpp server",
+      "description": "Local speech and audio server used by Vani and KathaSutra.",
+      "command": "C:/path/to/audio_cpp_webui/audiocpp_server.exe",
+      "args": [
+        "--ui"
+      ]
+    }
+  ]
+}

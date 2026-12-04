@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
+import type { Envelope, HelperInfo, TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
 import { StateType, useDataState } from '@nikhilvijayakumar/astra'
 import type { ServerResponse } from '@nikhilvijayakumar/astra'
 import { call, callServer, getApi, toServerResponse } from './api'
@@ -244,6 +244,25 @@ export const useLaunchableApps = (user: User) => {
   return {
     apps: state.data ?? [], loading: state.state !== StateType.COMPLETED,
     error: openError ?? (state.isError ? state.statusMessage : null), reload, open
+  }
+}
+
+/** The variant's helper programs (ComfyUI, audio.cpp ...): their state, polled while the view is open, with start, stop and log. */
+export const useHelpers = () => {
+  const [helpers, setHelpers] = useState<HelperInfo[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const apply = (r: Envelope<HelperInfo[]>): void => { if (r.ok) { setHelpers(r.data); setError(null) } else setError(messageFor(r.error.code)) }
+  const refresh = useCallback(async () => { apply(await getApi().helpers.list()) }, [])
+  useEffect(() => {
+    void refresh()
+    const t = setInterval(() => { void refresh() }, 2000)
+    return () => clearInterval(t)
+  }, [refresh])
+  return {
+    helpers, error,
+    start: async (id: string) => { apply(await getApi().helpers.start(id)) },
+    stop: async (id: string) => { apply(await getApi().helpers.stop(id)) },
+    log: async (id: string): Promise<string[]> => { const r = await getApi().helpers.log(id); return r.ok ? r.data : [] }
   }
 }
 

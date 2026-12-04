@@ -399,5 +399,6 @@ __marimo__/
 
 # Per-machine build config for each variant (copy variants/<name>/apps.example.json)
 variants/*/apps.json
+variants/*/helpers.json
 
 *.tsbuildinfo
