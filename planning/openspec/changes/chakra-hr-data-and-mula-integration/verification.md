@@ -24,3 +24,10 @@
 - Mula registers Chakra with `appId: 'APP008'`, loads the preload bridge, and wraps the router in `ChakraGate`; `/` now opens `/employee`. Splash, CLI/database health, sync status and login come from the gate.
 - Mula's boot screen is gone; one silent `googleSheets.sync()` runs after login so the module screens keep their cache current until the data migration.
 - Mula still reads its own SQLite cache from the module screens; tasks 7.3-7.5 (adapter migration and removal of the data stack) remain open.
+
+## CLI config integration (Windows), 2026-11-09
+- `scripts/build_windows.ps1 -Dev` rebuilt `E:\BAVANS\Dev\Chakra`; the CLI and 0.4.0 npm package were produced with no reference-app launcher.
+- The build populated the four configured runtime setting keys in `Chakra-CLI/config/.env`; values were not printed. Existing nonempty output settings remain preferred.
+- Mūla's Chakra 0.4.0 client called `verifyCli` with no `CHAKRA_ENV_FILE` set. It detected the adjacent config and returned version 0.4.0, API 3, healthy=true; sqlite, Google credentials, email and sheet-config doctor checks all passed.
+- Mūla `npm run typecheck` and `npm run build` pass with the refreshed package.
+- Login and HR data operations are not yet verified; the data adapter migration tasks remain open.

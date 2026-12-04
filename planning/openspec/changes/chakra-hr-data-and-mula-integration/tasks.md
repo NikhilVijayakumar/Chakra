@@ -76,3 +76,7 @@ Ownership: sections 2-6 change only Chakra and must stay Mula-agnostic (no Mula 
 - [x] 10.1 Release build: `python scripts/build.py` produces `<out>/Chakra-CLI/` (executable, `_internal/`, `chakra.cmd`, `config/.env`, `build.json`), the Windows installer `Chakra-CLI-Setup-<version>.exe`, and the npm tarball; output folders come from `--out`, then `CHAKRA_BUILD_*` in `.env`.
 - [x] 10.2 Dev build: `python scripts/build.py --dev` produces the CLI folder and `frontend/dist-lib` in place, and writes `run-ui.cmd` / `run-ui.sh`; no installer or tarball.
 - [x] 10.3 Verify the release and dev outputs on Windows: `chakra.cmd meta version` returns 0.3.0 with `apiVersion` 2; the installer is built; Mula `typecheck` and `build` pass against the packaged library.
+- [x] 10.4 Add a Windows PowerShell build entry point with separate environment-driven dev/release paths; verify dry-run options, configuration preservation, a dev CLI build and a release UI package.
+- [x] 10.5 Put development and release artifacts under a single Chakra product folder; verify configured bases and a base already named Chakra.
+- [x] 10.6 Build a consumable UI npm package alongside the development CLI, without a reference-app launcher; await user verification.
+- [x] 10.7 Populate missing CLI settings from Chakra's local `.env` during builds and load the adjacent CLI config when the UI library invokes a selected executable; preserve existing settings.
