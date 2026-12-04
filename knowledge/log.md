@@ -21,3 +21,7 @@ Added the build artifacts concept: one script produces a release (CLI folder, Wi
 ## 2026-11-09
 
 Development builds now supply both a CLI and a consumable npm package without a standalone UI launcher.
+
+## 2026-12-04
+
+Added the project workspaces concept: projects, sprints, tasks and time logs in per-project spreadsheets.

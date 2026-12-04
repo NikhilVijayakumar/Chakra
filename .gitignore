@@ -389,6 +389,7 @@ __marimo__/
 /package-lock.json
 /tsconfig.node.tsbuildinfo
 /config/chakra-494418-bddcc85e4c64.json
+/config/oauth_client.json
 /config/chakra-runtime.json
 /data/cache/
 /dev-build/

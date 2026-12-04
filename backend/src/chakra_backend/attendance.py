@@ -170,11 +170,11 @@ def init_year(ctx, req: dict) -> dict:
     sid = req.get("spreadsheetId") or _map(ctx).get(str(year))
     created_sheet = False
     if (not isinstance(sid, str) or not sid) and req.get("create") is True:
-        sid = ctx.sheets.create_spreadsheet(f"Attendance {year}")
+        ctx.drive.require()  # the service account has no storage: the file is created as a connected person, then shared with it
+        sid = ctx.drive.create_spreadsheet(f"Attendance {year}", ctx.drive.root_folder())
         created_sheet = True
         emails = [e.strip() for e in req.get("shareWith") or [] if isinstance(e, str) and "@" in e]
-        if emails:
-            ctx.sheets.share(sid, emails)
+        ctx.drive.share(sid, [ctx.sheets.service_email(), *emails])
         ctx.settings.set("attendance_sheets", {**_map(ctx), str(year): sid})  # remember it before the tabs, so a retry reuses it
     if not isinstance(sid, str) or not sid:
         raise ChakraError("invalid_request", "spreadsheetId is required for a year that is not set (or pass create: true)")

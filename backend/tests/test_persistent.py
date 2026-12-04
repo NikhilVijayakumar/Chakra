@@ -21,7 +21,7 @@ def test_persistent_session_serves_many_actions(tmp_path):
     r = session(tmp_path, [("meta.version", {}), ("auth.login", {"email": 5}), ("app.info", {"appId": "x"}), ("nope.nope", {}),
                            ("system.health", {})])
     hello, version, bad, domain, missing, health = r
-    assert hello["success"] and version["data"]["apiVersion"] == 3
+    assert hello["success"] and version["data"]["apiVersion"] == 4
     assert bad["error"]["code"] == "ACTION_VALIDATION_FAILED"
     assert domain["error"]["code"] == "not_synced"  # a Chakra domain code, not a framework one
     assert missing["error"]["code"] == "ACTION_NOT_FOUND"

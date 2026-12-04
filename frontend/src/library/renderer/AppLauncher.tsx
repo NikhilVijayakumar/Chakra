@@ -1,7 +1,7 @@
 import { EmptyState, ErrorState, LoadingState, MarkdownBody, SectionHeader } from '@nikhilvijayakumar/prati'
 import InfoOutlined from '@mui/icons-material/InfoOutlined'
 import { Avatar, Box, Button, Card, CardActionArea, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, Typography } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { LaunchableApp, User } from '../shared/contract'
 import { ChakraProviders } from './ChakraProviders'
 import { useLaunchableApps } from './hooks'
@@ -9,9 +9,11 @@ import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
 /** After sign-in: an app store of the apps this user may open. A card opens its app; (i) reads about it in depth. Build your own with `useLaunchableApps`. */
-export const AppLauncher = ({ user, strings: stringsProp, onLogout }: { user: User; strings?: Strings; onLogout?: () => void }) => {
+export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0 }: { user: User; strings?: Strings; /** Change it to reload the app list (after a sync). */ reloadSignal?: number }) => {
   const strings = useStrings(stringsProp)
   const l = useLaunchableApps(user)
+  const { reload } = l
+  useEffect(() => { if (reloadSignal > 0) void reload() }, [reloadSignal, reload])
   const [reading, setReading] = useState<LaunchableApp | null>(null)
   return (
     <ChakraProviders>
@@ -44,7 +46,6 @@ export const AppLauncher = ({ user, strings: stringsProp, onLogout }: { user: Us
             </Card>
           ))}
         </Box>
-        {onLogout && <Button sx={{ mt: 3 }} onClick={onLogout}>{strings.signOut}</Button>}
       </Box>
       <Dialog open={reading !== null} onClose={() => setReading(null)} maxWidth="md" fullWidth scroll="paper">
         <DialogTitle>{reading ? strings.aboutApp.replace('{name}', reading.name) : ''}</DialogTitle>

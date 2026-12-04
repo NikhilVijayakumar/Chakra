@@ -23,6 +23,8 @@ class Content:
     relations: list[tuple[str, str]] = field(default_factory=list)  # (column, related content id)
     integers: list[str] = field(default_factory=list)
     hidden: list[str] = field(default_factory=list)  # stored, never returned to callers
+    direct_write: bool = True  # False: only Chakra's own operations change it, content.create/update/delete refuse
+    ensure: bool = False  # sync creates the tab (with header) when the sheet has none
 
 
 @dataclass(frozen=True)
@@ -60,7 +62,8 @@ def parse(data: dict) -> Registry:
         if c.get("id_prefix") and key != ["id"]:
             raise ValueError(f"content {c['id']}: id_prefix needs the single key 'id'")
         contents[_ident(c["id"])] = Content(c["id"], c["tab"], key, cols, c.get("feature"), writable,
-                                            c.get("id_prefix"), extra["required"], rels, extra["integers"], extra["hidden"])
+                                            c.get("id_prefix"), extra["required"], rels, extra["integers"], extra["hidden"],
+                                            bool(c.get("direct_write", True)), bool(c.get("ensure", False)))
     for c in contents.values():
         for _, target in c.relations:
             if target not in contents:

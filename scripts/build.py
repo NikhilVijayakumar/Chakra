@@ -89,7 +89,7 @@ CLI_ENV = """# Chakra CLI settings (loaded at start). Copy the values you need f
 # CHAKRA_AGENTMAIL_API_KEY=
 # CHAKRA_AGENTMAIL_INBOX_ID=
 """
-CLI_CONFIG_KEYS = ("CHAKRA_SPREADSHEET_ID", "CHAKRA_SERVICE_ACCOUNT_PATH", "CHAKRA_AGENTMAIL_API_KEY", "CHAKRA_AGENTMAIL_INBOX_ID")
+CLI_CONFIG_KEYS = ("CHAKRA_SPREADSHEET_ID", "CHAKRA_SERVICE_ACCOUNT_PATH", "CHAKRA_AGENTMAIL_API_KEY", "CHAKRA_AGENTMAIL_INBOX_ID", "CHAKRA_OAUTH_CLIENT_PATH")
 
 NSIS = """Unicode true
 SetCompressor /SOLID lzma
@@ -288,9 +288,10 @@ def build_cli(out: Path, onefile: bool) -> Path:
         value = os.environ.get(key)
         if value:
             configured[key] = value
-    account_path = configured.get("CHAKRA_SERVICE_ACCOUNT_PATH")
-    if account_path and not Path(account_path).is_absolute():
-        configured["CHAKRA_SERVICE_ACCOUNT_PATH"] = str((ROOT / account_path).resolve())
+    for path_key in ("CHAKRA_SERVICE_ACCOUNT_PATH", "CHAKRA_OAUTH_CLIENT_PATH"):
+        file_path = configured.get(path_key)
+        if file_path and not Path(file_path).is_absolute():
+            configured[path_key] = str((ROOT / file_path).resolve())
     lines = config_path.read_text("utf-8-sig").splitlines()
     for index, line in enumerate(lines):
         key, sep, value = line.partition("=")

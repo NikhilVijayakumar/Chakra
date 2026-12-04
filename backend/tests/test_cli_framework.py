@@ -114,8 +114,8 @@ def test_success_envelope_is_preserved():
 
     out, code = run(["meta", "version"], "", lambda: object())
     assert code == 0
-    assert out == {"ok": True, "data": {"version": __version__, "apiVersion": 3},
-                   "apiVersion": 3}
+    assert out == {"ok": True, "data": {"version": __version__, "apiVersion": 4},
+                   "apiVersion": 4}
 
 
 def test_domain_error_is_preserved():
@@ -124,7 +124,7 @@ def test_domain_error_is_preserved():
     out, code = run(["config", "get"], '{"key": "nope"}', lambda: object())
     assert code == 1
     assert out == {"ok": False, "error": {"code": "invalid_request", "message": "unknown config key"},
-                   "apiVersion": 3}
+                   "apiVersion": 4}
 
 
 def test_startup_failure_is_internal():
@@ -261,7 +261,7 @@ def test_main_writes_one_success_envelope(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     envelope = json.loads(captured.out)
-    assert envelope["ok"] is True and envelope["apiVersion"] == 3
+    assert envelope["ok"] is True and envelope["apiVersion"] == 4
     assert captured.err == ""
 
 

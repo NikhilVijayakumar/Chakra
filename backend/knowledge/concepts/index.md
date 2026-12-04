@@ -2,3 +2,4 @@
 - [CLI framework adapter](cli-framework-adapter.md) - framework-owned dispatch behind the unchanged caller protocol.
 - [Write path and two-way sync](write-path.md) - dirty rows, push then pull, durability.
 - [Quarantine](quarantine.md) - rejected and conflicting rows.
+- [Project sheets](project-sheets.md) - project-scoped contents, creation through a one-time Google sign-in, actor roles.

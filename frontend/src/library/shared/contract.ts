@@ -1,5 +1,5 @@
 // Contract between Chakra UI and the `chakra` CLI. Mirrors planning/.../api-contract.md.
-export const SUPPORTED_API_VERSION = 3
+export const SUPPORTED_API_VERSION = 4
 
 export interface Ok<T> {
   ok: true
@@ -157,14 +157,52 @@ export const OPS = {
   'attendance.set': ['attendance', 'set'],
   'attendance.sync': ['attendance', 'sync'],
   'attendance.initYear': ['attendance', 'init-year'],
+  'google.status': ['google', 'status'],
+  'google.signin': ['google', 'signin'],
+  'google.signout': ['google', 'signout'],
+  'project.list': ['project', 'list'],
+  'project.create': ['project', 'create'],
+  'project.prepare': ['project', 'prepare'],
+  'project.update': ['project', 'update'],
+  'project.sync': ['project', 'sync'],
+  'project.members': ['project', 'members'],
+  'project.setMember': ['project', 'set-member'],
+  'project.removeMember': ['project', 'remove-member'],
+  'role.list': ['role', 'list'],
+  'role.add': ['role', 'add'],
+  'role.rename': ['role', 'rename'],
+  'role.remove': ['role', 'remove'],
+  'sprint.list': ['sprint', 'list'],
+  'sprint.create': ['sprint', 'create'],
+  'sprint.update': ['sprint', 'update'],
+  'sprint.start': ['sprint', 'start'],
+  'sprint.close': ['sprint', 'close'],
+  'task.list': ['task', 'list'],
+  'task.add': ['task', 'add'],
+  'task.update': ['task', 'update'],
+  'task.plan': ['task', 'plan'],
+  'task.unplan': ['task', 'unplan'],
+  'task.complete': ['task', 'complete'],
+  'task.claim': ['task', 'claim'],
+  'task.release': ['task', 'release'],
+  'time.log': ['time', 'log'],
+  'time.list': ['time', 'list'],
+  'time.delete': ['time', 'delete'],
+  'report.timesheet': ['report', 'timesheet'],
+  'report.sprint': ['report', 'sprint'],
   'prefs.get': ['prefs', 'get'],
   'prefs.set': ['prefs', 'set']
 } as const
 export type Op = keyof typeof OPS
+/** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.']
+export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
-  (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.'))
+  (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
 )
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear'])
+/** Operations only the Chakra window may run (never an embedded app). */
+export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin'])
 
 export interface ChakraApi {
   cli: {

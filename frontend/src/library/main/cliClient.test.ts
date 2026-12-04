@@ -55,9 +55,9 @@ describe('validateCliPath / verifyCli', () => {
     expect(validateCliPath(dir)).toBeTruthy()
   })
   it('accepts a compatible CLI and reports doctor results', async () => {
-    const p = writeCli(dir, 'good', `if(q.action==='meta.version')return ok({version:'1.2.3',apiVersion:3});ok({checks:[{id:'sqlite',ok:true,message:'x'},{id:'email',ok:false,message:'y'}]})`)
+    const p = writeCli(dir, 'good', `if(q.action==='meta.version')return ok({version:'1.2.3',apiVersion:4});ok({checks:[{id:'sqlite',ok:true,message:'x'},{id:'email',ok:false,message:'y'}]})`)
     const r = await verifyCli(p)
-    expect(r.ok && r.data).toMatchObject({ version: '1.2.3', apiVersion: 3, healthy: false })
+    expect(r.ok && r.data).toMatchObject({ version: '1.2.3', apiVersion: 4, healthy: false })
   })
   it('rejects an incompatible apiVersion', async () => {
     const p = writeCli(dir, 'old3', `ok({version:'0.2.0',apiVersion:2})`)

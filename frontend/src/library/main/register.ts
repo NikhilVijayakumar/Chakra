@@ -1,4 +1,4 @@
-import { APP_SCOPED, IPC, LONG_OPS, OPS } from '../shared/contract'
+import { ACTOR_SCOPED, APP_SCOPED, IPC, LONG_OPS, OPS } from '../shared/contract'
 import type { CliConfig, Envelope, Op } from '../shared/contract'
 import { runCli, validateCliPath, verifyCli } from './cliClient'
 import { closeConnection, connectionFor } from './connection'
@@ -11,6 +11,8 @@ export interface IpcLike {
 export interface RegisterOptions {
   /** Identifies the consuming app to the CLI (availability and feature checks). A function picks it per calling window (a host with embedded apps). */
   appId: string | ((sender: unknown) => string)
+  /** The signed-in employee behind a calling window; sent as `actorId` for project operations, which the CLI checks against the project's roles. */
+  actorId?: (sender: unknown) => string
   /** The host's own name in the sheet's App tab; the CLI resolves its id from the synced sheet when `appId` is empty. */
   hostName?: string
   /** Directory for the CLI location file. Defaults to Electron's userData. */
@@ -87,10 +89,16 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
       if (id) body.appId = id
       else if (opts.hostName) body.appName = opts.hostName
     }
+    if (ACTOR_SCOPED.has(op as Op)) { // who is acting is decided here, never by the renderer
+      delete body.actorId
+      const who = opts.actorId?.((e as { sender?: unknown })?.sender)
+      if (!who) return fail('forbidden', 'Sign in to use projects.')
+      body.actorId = who
+    }
     const [group, command] = OPS[op as Op]
     const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, LONG_OPS.has(op as Op) ? 180_000 : 30_000)
     let r: Envelope<unknown>
-    if (op === 'sync.run' || op === 'attendance.sync') { // several apps opening at once share one running sync instead of queueing one each
+    if (op === 'sync.run' || op === 'attendance.sync' || op === 'project.sync') { // several apps opening at once share one running sync instead of queueing one each
       const key = op + JSON.stringify(body)
       let running = inflight.get(key)
       if (!running) { running = go().finally(() => inflight.delete(key)); inflight.set(key, running) }

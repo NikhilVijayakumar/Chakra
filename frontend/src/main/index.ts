@@ -5,6 +5,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { prepareAppHost, registerAppHost, registerChakra } from '../library/main'
 import type { AppHost } from '../library/main'
+import { SHELL_ONLY } from '../library/shared/contract'
+import type { Op } from '../library/shared/contract'
 
 const resources = app.isPackaged ? process.resourcesPath : process.env.CHAKRA_RESOURCES_DIR ?? process.cwd()
 // One Chakra ships several variants (Dharma, Karma), each a folder of apps under apps/ with a variant.json. Launch picks one
@@ -39,8 +41,9 @@ prepareAppHost()
 const ref: { host?: AppHost } = {}
 const chakra = registerChakra({
   appId: (sender) => ref.host?.appIdFor(sender) ?? '',
+  actorId: (sender) => ref.host?.sessionFor(sender).user?.id ?? '',
   hostName: hostAppName,
-  allow: (op, sender) => (op !== 'prefs.set' && op !== 'sync.clear') || !ref.host?.isApp(sender), // theme, language and cache clearing are Chakra-only
+  allow: (op, sender) => !SHELL_ONLY.has(op as Op) || !ref.host?.isApp(sender), // theme, language, cache clearing and the Google sign-in are Chakra-only
   defaultCliPath: existsSync(bundledCli) ? bundledCli : undefined,
   chooseFile: async () => {
     const options = { properties: ['openFile' as const], filters: process.platform === 'win32' ? [{ name: 'chakra', extensions: ['exe'] }] : [] }

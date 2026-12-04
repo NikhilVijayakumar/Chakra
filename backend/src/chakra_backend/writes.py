@@ -23,7 +23,7 @@ def next_id(db, content) -> str:
 def _writable(ctx, req: dict):
     appfeatures.need_enabled(ctx, req)
     content = ctx.registry.get(req.get("content") if isinstance(req.get("content"), str) else "")
-    if not content.writable:
+    if not content.writable or not content.direct_write:
         raise ChakraError("content_read_only", f"'{content.id}' cannot be changed")
     return content
 

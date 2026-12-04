@@ -1,11 +1,11 @@
 """Command table: (group, command) -> handler(ctx, request) -> data."""
 from __future__ import annotations
 
-from . import __version__, appfeatures, attendance, auth, prefs, quarantine, sheets, sync, writes
+from . import __version__, appfeatures, attendance, auth, googleuser, prefs, projects, quarantine, sheets, sync, writes
 from .errors import ChakraError
 from .settings import KEYS, SECRET_KEYS
 
-API_VERSION = 3
+API_VERSION = 4
 
 
 def version(ctx, req):
@@ -59,6 +59,8 @@ COMMANDS = {
     ("quarantine", "delete-record"): quarantine.delete_record, ("quarantine", "scan"): quarantine.scan,
     ("attendance", "get"): attendance.get, ("attendance", "set"): attendance.set_,
     ("attendance", "status"): attendance.status, ("attendance", "sync"): attendance.sync, ("attendance", "init-year"): attendance.init_year,
+    ("google", "status"): googleuser.status, ("google", "signin"): googleuser.signin, ("google", "signout"): googleuser.signout,
+    **projects.COMMANDS,
     ("config", "get"): config_get, ("config", "set"): config_set,
     ("prefs", "get"): prefs.get, ("prefs", "set"): prefs.set_,
 }

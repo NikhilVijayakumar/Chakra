@@ -64,6 +64,8 @@ class FakeSheets:
         if self.offline:
             raise ChakraError("sheets_unavailable", "offline")
         if tab in self.tabs:
+            head = self.tabs[tab][0]
+            head += [h for h in header if h.lower() not in {str(x).strip().lower() for x in head}]
             return False
         self.tabs[tab] = [list(header)]
         self.writes.append(("tab", tab, list(header)))
@@ -74,16 +76,49 @@ class FakeSheets:
             raise ChakraError("sheets_unavailable", "offline")
         return [t for t in self.tabs if t in ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")]
 
-    def create_spreadsheet(self, title):
-        self.writes.append(("create", title, None))
-        return "new-" + title.replace(" ", "-")
-
-    def share(self, sid, emails):
-        self.writes.append(("share", sid, list(emails)))
+    def service_email(self):
+        return "bot@svc.test"
 
     def cell(self, tab, row_id, column):
         h = [x.strip().lower().replace(" ", "_") for x in self.tabs[tab][0]]
         return next(r[h.index(column)] for r in self.tabs[tab][1:] if r[0] == row_id)
+
+
+class FakeDrive:
+    """A person's Google account: creates folders and spreadsheets, shares them. Starts signed out."""
+
+    def __init__(self):
+        self.signed_in = False
+        self.calls: list = []
+
+    def require(self):
+        if not self.signed_in:
+            raise ChakraError("signin_required", "Connect a Google account first")
+
+    def root_folder(self):
+        return "root-folder"
+
+    def create_folder(self, name, parent):
+        self.calls.append(("folder", name, parent))
+        return "folder-" + name.replace(" ", "-")
+
+    def create_spreadsheet(self, title, parent):
+        self.calls.append(("sheet", title, parent))
+        return "new-" + title.replace(" ", "-")
+
+    def share(self, sid, emails):
+        self.calls.append(("share", sid, list(emails)))
+
+    def status(self):
+        return {"clientConfigured": True, "signedIn": self.signed_in, "account": "me@gmail.test" if self.signed_in else None}
+
+    def signin(self):
+        self.signed_in = True
+        return self.status()
+
+    def signout(self):
+        self.signed_in = False
+        return self.status()
 
 
 class FakeMailer:
@@ -102,12 +137,12 @@ class Env:
         self.settings = Settings(tmp_path)
         self.settings.set("spreadsheet_id", "sheet")
         self.registry = load()
-        self.sheets, self.mailer = FakeSheets(), FakeMailer()
+        self.sheets, self.mailer, self.drive = FakeSheets(), FakeMailer(), FakeDrive()
         self.clock = [1000.0]
         self._db = dbm.connect(tmp_path / "c.sqlite", self.registry)
 
     def ctx(self):
-        return Context(self.settings, self.registry, self._db, self.sheets, self.mailer, lambda: self.clock[0])
+        return Context(self.settings, self.registry, self._db, self.sheets, self.mailer, lambda: self.clock[0], self.drive)
 
     def call(self, group, cmd, req=None):
         out, code = run([group, cmd], json.dumps(req) if req is not None else "", self.ctx)

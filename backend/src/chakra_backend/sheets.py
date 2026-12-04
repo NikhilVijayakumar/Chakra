@@ -14,8 +14,7 @@ class SheetsClient(Protocol):
     def delete_rows(self, spreadsheet_id: str, tab: str, indexes: list[int]) -> None: ...
     def ensure_tab(self, spreadsheet_id: str, tab: str, header: list[str]) -> bool: ...  # True when the tab was created
     def tab_names(self, spreadsheet_id: str) -> list[str]: ...
-    def create_spreadsheet(self, title: str) -> str: ...  # the new spreadsheet's id
-    def share(self, spreadsheet_id: str, emails: list[str]) -> None: ...  # give each address edit access, without a notification mail
+    def service_email(self) -> str: ...  # the address people share a spreadsheet with so Chakra can edit it
 
 
 def _a1(col: int) -> str:  # 0-based -> A, B, ... AA
@@ -27,7 +26,7 @@ def _a1(col: int) -> str:  # 0-based -> A, B, ... AA
     return s
 
 
-SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.file"]  # drive.file: only files Chakra itself creates
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]  # the service account only reads and edits sheets shared with it; it has no storage, so it cannot create files
 
 
 class GoogleSheets:
@@ -80,6 +79,12 @@ class GoogleSheets:
         def go(s):
             meta = s.get(spreadsheetId=spreadsheet_id, fields="sheets.properties.title").execute()
             if any(x["properties"]["title"] == tab for x in meta.get("sheets", [])):
+                # an older sheet may lack columns added since: append them to its header (a column is found by its name)
+                have = (s.values().get(spreadsheetId=spreadsheet_id, range=f"{tab}!1:1").execute().get("values") or [[]])[0]
+                seen = {str(h).strip().lower() for h in have}
+                extra = [h for h in header if h.lower() not in seen]
+                if extra:
+                    s.values().update(spreadsheetId=spreadsheet_id, range=f"{tab}!{_a1(len(have))}1", valueInputOption="RAW", body={"values": [extra]}).execute()
                 return False
             s.batchUpdate(spreadsheetId=spreadsheet_id, body={"requests": [{"addSheet": {"properties": {"title": tab}}}]}).execute()
             s.values().update(spreadsheetId=spreadsheet_id, range=f"{tab}!A1", valueInputOption="RAW", body={"values": [header]}).execute()
@@ -91,29 +96,11 @@ class GoogleSheets:
         meta = self._do("", "list tabs of", lambda s: s.get(spreadsheetId=spreadsheet_id, fields="sheets.properties.title").execute())
         return [x["properties"]["title"] for x in meta.get("sheets", [])]
 
-    def create_spreadsheet(self, title: str) -> str:
-        def go(s):
-            try:
-                return s.create(body={"properties": {"title": title}}, fields="spreadsheetId").execute()
-            except Exception as e:
-                if getattr(getattr(e, "resp", None), "status", None) == 403:
-                    who = getattr(self._creds, "service_account_email", "the service account")
-                    raise ChakraError("sheets_forbidden", f"Google does not let {who} create spreadsheets. Create one in Google Sheets, "
-                                      "share it with that address (Editor), then link it instead.") from e
-                raise
-
-        return self._do(title, "create", go)["spreadsheetId"]
-
-    def share(self, spreadsheet_id: str, emails: list[str]) -> None:
-        def go(_):
-            from googleapiclient.discovery import build
-
-            drive = build("drive", "v3", credentials=self._creds, cache_discovery=False).permissions()
-            for e in emails:
-                drive.create(fileId=spreadsheet_id, body={"type": "user", "role": "writer", "emailAddress": e},
-                             sendNotificationEmail=False).execute()
-
-        self._do("", "share", go)
+    def service_email(self) -> str:
+        try:
+            return json.loads(open(self._path, encoding="utf-8").read())["client_email"]
+        except Exception as e:
+            raise ChakraError("sheets_unavailable", "service account key is missing or invalid") from e
 
     def delete_rows(self, spreadsheet_id: str, tab: str, indexes: list[int]) -> None:
         if not indexes:

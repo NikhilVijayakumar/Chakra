@@ -172,6 +172,8 @@ def run(ctx, req: dict) -> dict:
         c = ctx.registry.contents[cid]
         pushed = 0
         try:
+            if c.ensure:
+                ctx.sheets.ensure_tab(sid, c.tab, [*c.columns, "sync"])
             if c.writable:
                 pushed = _push(ctx, sid, c)
                 total += pushed
@@ -196,7 +198,7 @@ def clear(ctx, req: dict) -> dict:
     discarded = dbm.dirty_count(ctx.db, ctx.registry)
     for c in ctx.registry.contents.values():
         ctx.db.execute(f"DELETE FROM c_{c.id}")
-    for t in ("sync_meta", "attendance", "quarantine"):
+    for t in ("sync_meta", "attendance", "quarantine", "project_rows"):
         ctx.db.execute(f"DELETE FROM {t}")
     ctx.db.commit()
     return {"cleared": True, "discarded": discarded}

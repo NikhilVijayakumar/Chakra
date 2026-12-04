@@ -17,7 +17,7 @@ from .errors import ChakraError
 
 #: Payload fields that must be strings when present; checked by the framework before the handler runs,
 #: so a malformed request fails with ACTION_VALIDATION_FAILED and never reaches business code.
-STRING_FIELDS = ("appId", "appName", "email", "password", "otp", "newPassword", "token")
+STRING_FIELDS = ("appId", "appName", "actorId", "projectId", "email", "password", "otp", "newPassword", "token")
 
 
 def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:

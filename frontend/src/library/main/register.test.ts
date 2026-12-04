@@ -47,6 +47,15 @@ describe('registerChakra', () => {
     const login = await h[IPC.call]({}, { op: 'auth.login', payload: { email: 'a' } })
     expect(login.data.body.appId).toBe('my-app')
   })
+  it('sets actorId from the signed-in session for project ops and refuses without one', async () => {
+    const { h, cli } = setup({ actorId: (sender) => (sender as { who?: string })?.who ?? '' })
+    await h[IPC.cliSave]({}, cli)
+    const r = await h[IPC.call]({ sender: { who: 'e1' } }, { op: 'task.add', payload: { actorId: 'e9', projectId: 'PRJ001', record: {} } })
+    expect(r.data.body).toMatchObject({ actorId: 'e1', appId: 'my-app', projectId: 'PRJ001' }) // a renderer-supplied actor is dropped
+    expect(r.data.argv).toEqual(['task', 'add'])
+    expect((await h[IPC.call]({ sender: {} }, { op: 'project.list', payload: { actorId: 'e1' } })).error.code).toBe('forbidden')
+    expect((await h[IPC.call]({ sender: {} }, { op: 'google.status' })).data.body.actorId).toBeUndefined() // not a project op
+  })
   it('rejects operations outside the whitelist (including meta.*)', async () => {
     const { h, cli } = setup()
     await h[IPC.cliSave]({}, cli)
@@ -76,8 +85,8 @@ describe('registerChakra', () => {
     expect(JSON.stringify(r.data.argv)).not.toContain('hunter2')
     expect(r.data.body.record.password).toBe('hunter2')
   })
-  it('uses the long timeout only for sync, scan and attendance sync operations', () => {
-    expect([...LONG_OPS].sort()).toEqual(['attendance.initYear', 'attendance.sync', 'quarantine.scan', 'sync.run'])
+  it('uses the long timeout only for sync, scan, attendance, project and sign-in operations', () => {
+    expect([...LONG_OPS].sort()).toEqual(['attendance.initYear', 'attendance.sync', 'google.signin', 'project.create', 'project.prepare', 'project.sync', 'quarantine.scan', 'sync.run'])
   })
   it('falls back to the bundled CLI when the saved location is gone, and offers a file picker', async () => {
     const { h, cli } = setup({ chooseFile: async () => '/picked/chakra' })

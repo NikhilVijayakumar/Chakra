@@ -22,6 +22,8 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS sync_meta (content TEXT PRIMARY KEY, synced_at REAL, row_count INTEGER, error TEXT);
         CREATE TABLE IF NOT EXISTS attendance (employee_id TEXT NOT NULL, year INTEGER NOT NULL, month INTEGER NOT NULL, day INTEGER NOT NULL,
             key TEXT NOT NULL, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (employee_id, year, month, day));
+        CREATE TABLE IF NOT EXISTS project_rows (project_id TEXT NOT NULL, tab TEXT NOT NULL, row_id TEXT NOT NULL, data TEXT NOT NULL, sync INTEGER,
+            is_dirty INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, tab, row_id));
         CREATE TABLE IF NOT EXISTS otp (email TEXT PRIMARY KEY, otp_hash TEXT, expires_at REAL, reset_hash TEXT, reset_expires REAL);
         CREATE TABLE IF NOT EXISTS quarantine (id TEXT PRIMARY KEY, content TEXT NOT NULL, record_id TEXT, reason TEXT NOT NULL,
             details TEXT, sheets_data TEXT NOT NULL, local_data TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL);

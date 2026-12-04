@@ -14,7 +14,7 @@ export const installNodeLauncher = (): void => {
  */
 export const writeCli = (dir: string, name: string, body?: string): string => {
   const p = join(dir, name)
-  const echo = `if(q.action==='meta.version')return ok({version:'1',apiVersion:3});if(q.action==='meta.doctor')return ok({checks:[]});ok({argv:q.action.replace(/_/g,'-').split('.'),body:q.payload})`
+  const echo = `if(q.action==='meta.version')return ok({version:'1',apiVersion: 4});if(q.action==='meta.doctor')return ok({checks:[]});ok({argv:q.action.replace(/_/g,'-').split('.'),body:q.payload})`
   writeFileSync(p, `#!/usr/bin/env node
 const rl=require('readline').createInterface({input:process.stdin});
 rl.on('line',l=>{const q=JSON.parse(l);

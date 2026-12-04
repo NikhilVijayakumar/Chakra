@@ -99,9 +99,13 @@ def test_status_reports_unset_then_complete_then_unreachable(env):
 
 def test_init_year_can_create_and_share_the_spreadsheet(env):
     env.call("sync", "run")
+    assert a(env, "init-year", year=2027, create=True)["error"]["code"] == "signin_required"  # the service account cannot own files: a person must be connected
+    assert not env.drive.calls
+    env.drive.signed_in = True
     out = a(env, "init-year", year=2027, create=True, shareWith=["me@x.com", "not-an-email"])["data"]
     assert out["createdSheet"] and out["spreadsheetId"] == "new-Attendance-2027" and out["created"][0] == "Jan"
-    assert ("create", "Attendance 2027", None) in env.sheets.writes and ("share", "new-Attendance-2027", ["me@x.com"]) in env.sheets.writes
+    assert ("sheet", "Attendance 2027", "root-folder") in env.drive.calls
+    assert ("share", "new-Attendance-2027", ["bot@svc.test", "me@x.com"]) in env.drive.calls  # the service account always gets access
     assert a(env, "status", year=2027)["data"]["spreadsheetId"] == "new-Attendance-2027"
     again = a(env, "init-year", year=2027, create=True)["data"]  # already set: nothing new is created
     assert again["createdSheet"] is False and again["created"] == []

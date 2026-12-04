@@ -290,6 +290,72 @@
         "value"
       ],
       "feature": "config"
+    },
+    {
+      "id": "projects",
+      "tab": "Project",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "spreadsheet_id",
+        "folder_id",
+        "creator_id",
+        "status",
+        "reason",
+        "comment"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "ensure": true,
+      "id_prefix": "PRJ",
+      "required": [
+        "name",
+        "spreadsheet_id",
+        "creator_id"
+      ],
+      "relations": [
+        {
+          "column": "creator_id",
+          "content": "employees"
+        }
+      ],
+      "feature": "projects"
+    },
+    {
+      "id": "project_members",
+      "tab": "ProjectMember",
+      "key": [
+        "project_id",
+        "employee_id"
+      ],
+      "columns": [
+        "project_id",
+        "employee_id",
+        "is_product_owner",
+        "allocation",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "ensure": true,
+      "required": [
+        "project_id",
+        "employee_id"
+      ],
+      "relations": [
+        {
+          "column": "project_id",
+          "content": "projects"
+        },
+        {
+          "column": "employee_id",
+          "content": "employees"
+        }
+      ],
+      "feature": "projects"
     }
   ],
   "_note": "Mirrors data/schema/*.csv (BAVANSMasterSheets). Header match ignores case, spaces, underscores.",

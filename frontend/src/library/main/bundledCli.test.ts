@@ -9,7 +9,7 @@ vi.mock('./cliClient', () => mocked)
 
 import { registerChakra } from './register'
 
-const healthy = { ok: true, data: { version: '1', apiVersion: 3, checks: [], healthy: true } }
+const healthy = { ok: true, data: { version: '1', apiVersion: 4, checks: [], healthy: true } }
 const bad = { ok: false, error: { code: 'cli_incompatible', message: 'bad' } }
 
 const setup = () => {

@@ -16,6 +16,7 @@ from . import db as dbm
 from .adhara_app import action_name, create_application
 from .commands import API_VERSION, COMMANDS
 from .errors import ChakraError
+from .googleuser import GoogleUser
 from .mailer import AgentMailer, Mailer
 from .registry import Registry, load
 from .settings import Settings, load_env
@@ -32,6 +33,7 @@ class Context:
     sheets: SheetsClient
     mailer: Mailer
     now: Any = time.time
+    drive: Any = None  # a person's Google account, for creating files only (googleuser.GoogleUser)
 
 
 def default_context() -> Context:
@@ -40,7 +42,7 @@ def default_context() -> Context:
     reg = load()
     return Context(s, reg, dbm.connect(s.home / "chakra.sqlite", reg),
                    GoogleSheets(s.get("service_account_path") or ""),
-                   AgentMailer(s.get("agentmail_api_key"), s.get("agentmail_inbox_id")))
+                   AgentMailer(s.get("agentmail_api_key"), s.get("agentmail_inbox_id")), drive=GoogleUser(s))
 
 
 async def _dispatch(group: str, command: str, req: dict[str, Any], ctx_factory) -> dict[str, Any]:
