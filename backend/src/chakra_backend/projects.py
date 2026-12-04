@@ -222,6 +222,7 @@ def create(ctx, req: dict) -> dict:
         _prepare_tabs(ctx, sid)
     except ChakraError as e:  # the project exists; `project.prepare` retries
         out.update(prepared=False, error=e.message)
+    _mirror(ctx, actor)
     return out
 
 
@@ -250,6 +251,7 @@ def update(ctx, req: dict) -> dict:
     if "comment" in req:
         rec["comment"] = _text(req, "comment", required=False, limit=500)
     writes.store(ctx, ctx.registry.get("projects"), rec)
+    _mirror(ctx, p.actor)
     return {"project": {k: rec[k] for k in ("id", "name", "status", "reason", "comment")}}
 
 
@@ -274,6 +276,8 @@ def sync(ctx, req: dict) -> dict:
     if not errors:
         ctx.db.execute("INSERT OR REPLACE INTO sync_meta VALUES (?,?,?,NULL)", (f"project:{p.id}", ctx.now(), 0))
         ctx.db.commit()
+    if pushed:
+        _mirror(ctx, p.actor)
     return {"projectId": p.id, "pushed": pushed, "errors": errors, "pendingLeft": left}
 
 
@@ -354,6 +358,63 @@ def members(ctx, req: dict) -> dict:
     return {"members": out, "creatorId": p.row["creator_id"]}
 
 
+INDEX_TITLE = "Chakra Projects Index"
+INDEX_TAB = "Projects"
+INDEX_COLS = ["project_id", "name", "status", "spreadsheet_id", "tracker_url", "members"]  # members: employee ids, comma separated
+_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def member_ids(cell: str) -> list[str]:
+    """The employee ids in an index `members` cell: `EMP002, EMP004` -> [EMP002, EMP004] (blanks and stray spaces ignored)."""
+    return _ID.findall(str(cell))
+
+
+def is_listed(cell: str, employee_id: str) -> bool:
+    """Whether the employee is in an index `members` cell. Whole ids only: `EMP02` is not found in `EMP002,EMP020`."""
+    return bool(re.search(rf"(?:^|[,;\s])\s*{re.escape(employee_id)}\s*(?=$|[,;\s])", str(cell)))
+
+
+def _index_rows(ctx) -> list[list[str]]:
+    """One row per project: its tracker and the active members' employee ids (removed members are left out)."""
+    pm_all = dbm.effective_rows(ctx.db, ctx.registry.get("project_members"))
+    out = []
+    for pr in sorted(dbm.effective_rows(ctx.db, ctx.registry.get("projects")), key=lambda r: r["id"]):
+        sid = pr.get("spreadsheet_id", "")
+        ids = [m["employee_id"] for m in pm_all if m["project_id"] == pr["id"] and _is_active(m)]
+        out.append([pr["id"], pr["name"], pr["status"] or "active", sid, f"https://docs.google.com/spreadsheets/d/{sid}" if sid else "", ",".join(ids)])
+    return out
+
+
+def refresh_index(ctx, owner_email: str = "") -> dict:
+    """Write every project and its members with roles into the index sheet in the `Chakra Projects` folder (created on first use). A mirror of master + project sheets, never read back."""
+    sid = ctx.settings.get("projects_index_sheet")
+    if not sid:
+        ctx.drive.require()
+        sid = ctx.drive.create_spreadsheet(INDEX_TITLE, ctx.drive.root_folder())
+        ctx.drive.share(sid, list(dict.fromkeys(e for e in (ctx.sheets.service_email(), owner_email) if e and "@" in e)))
+        ctx.settings.set("projects_index_sheet", sid)
+    ctx.sheets.ensure_tab(sid, INDEX_TAB, INDEX_COLS)
+    old, rows = ctx.sheets.read(sid, INDEX_TAB), [INDEX_COLS, *_index_rows(ctx)]
+    ctx.sheets.update_rows(sid, INDEX_TAB, {i: r for i, r in enumerate(rows[:len(old)])})
+    if len(rows) > len(old):
+        ctx.sheets.append_rows(sid, INDEX_TAB, rows[len(old):])
+    if len(old) > len(rows):
+        ctx.sheets.delete_rows(sid, INDEX_TAB, list(range(len(rows), len(old))))
+    return {"spreadsheetId": sid, "projects": len(rows) - 1}
+
+
+def _mirror(ctx, actor: str = "") -> None:
+    """After a change: update the index, quietly (offline or signed out just leaves it for the next change)."""
+    try:
+        refresh_index(ctx, _employees(ctx).get(actor, {}).get("email", ""))
+    except Exception:
+        pass
+
+
+def index(ctx, req: dict) -> dict:
+    return refresh_index(ctx, _employees(ctx).get(_gate(ctx, req), {}).get("email", ""))
+
+
 def _owners(p: P, *, without: str = "") -> int:
     return sum(1 for m in p.pm if _truthy(m["is_product_owner"]) and m["employee_id"] != without)
 
@@ -385,6 +446,7 @@ def set_member(ctx, req: dict) -> dict:
     rec = {"project_id": p.id, "employee_id": emp_id, "is_product_owner": "TRUE" if owner else "FALSE", "allocation": alloc, "status": "active"}
     _store_member(ctx, rec)
     p.put("Members", {"employee_id": emp_id, "role_id": role})
+    _mirror(ctx, p.actor)
     return {"member": {**rec, "role_id": role}}
 
 
@@ -401,6 +463,7 @@ def remove_member(ctx, req: dict) -> dict:
     tab = p.find("Members", emp_id)
     if tab:
         p.put("Members", tab, deleted=True)
+    _mirror(ctx, p.actor)
     return {"deleted": True}
 
 
@@ -732,7 +795,7 @@ def report_sprint(ctx, req: dict) -> dict:
 
 COMMANDS = {
     ("project", "list"): list_, ("project", "create"): create, ("project", "prepare"): prepare, ("project", "update"): update, ("project", "sync"): sync,
-    ("project", "members"): members, ("project", "set-member"): set_member, ("project", "remove-member"): remove_member,
+    ("project", "members"): members, ("project", "index"): index, ("project", "set-member"): set_member, ("project", "remove-member"): remove_member,
     ("role", "list"): roles, ("role", "add"): role_add, ("role", "rename"): role_rename, ("role", "remove"): role_remove,
     ("sprint", "list"): sprints, ("sprint", "create"): sprint_create, ("sprint", "update"): sprint_update,
     ("sprint", "start"): sprint_start, ("sprint", "close"): sprint_close,

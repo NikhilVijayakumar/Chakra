@@ -300,3 +300,31 @@ def test_an_older_sheet_gets_new_header_columns(team):
     team.sheets.tabs["Project"] = [["id", "name", "spreadsheet_id", "folder_id", "creator_id", "status", "sync"]]
     team.sheets.ensure_tab("m", "Project", ["id", "name", "reason", "comment", "sync"])
     assert team.sheets.tabs["Project"][0][-2:] == ["reason", "comment"]
+
+
+def test_index_sheet_in_the_projects_folder_lists_each_project_with_its_member_ids(proj):
+    from chakra_backend.projects import is_listed
+    assert ("sheet", "Chakra Projects Index", "root-folder") in proj.drive.calls
+    head, *rows = proj.sheets.tabs["Projects"]
+    assert head[:2] == ["project_id", "name"] and len(rows) == 1
+    row = dict(zip(head, rows[0]))
+    assert (row["name"], row["status"], row["spreadsheet_id"]) == ("Atlas", "active", "new-Atlas-Tracker")
+    assert sorted(row["members"].split(",")) == sorted([RAVI, DEV, ART])
+    assert is_listed(row["members"], DEV) and not is_listed(row["members"], OUT)
+    ok(call(proj, "project", "remove-member", ASHA, projectId=proj.pid, employeeId=DEV))
+    assert DEV not in proj.sheets.tabs["Projects"][1][5].split(",")
+    assert ok(call(proj, "project", "index", ASHA))["projects"] == 1
+
+
+def test_index_is_skipped_quietly_when_signed_out_and_the_index_command_says_why(team):
+    team.drive.signed_in = False
+    pid = ok(call(team, "project", "create", ASHA, name="Solo", link="sheet-solo"))["projectId"]
+    assert "Projects" not in team.sheets.tabs and pid
+    assert code(call(team, "project", "index", ASHA)) == "signin_required"
+
+
+def test_member_cell_matching_takes_whole_ids_only():
+    from chakra_backend.projects import is_listed, member_ids
+    assert is_listed("EMP002,EMP004", "EMP002") and is_listed(" EMP004 , EMP002 ", "EMP002") and is_listed("EMP002", "EMP002")
+    assert not is_listed("EMP020,EMP0021", "EMP002") and not is_listed("", "EMP002") and not is_listed("XEMP002", "EMP002")
+    assert member_ids(" EMP002, EMP004;EMP005 ,,") == ["EMP002", "EMP004", "EMP005"]

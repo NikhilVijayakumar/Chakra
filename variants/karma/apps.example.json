@@ -2,10 +2,11 @@
   "name": "Karma",
   "hostApp": "Chakra",
   "apps": [
-    { "name": "Rita",   "script": "E:/Workspace/InternalTools/rita/scripts/chakra-build.py" },
-    { "name": "Mula",   "script": "E:/Workspace/InternalTools/mula/scripts/chakra-build.py" },
-    { "name": "Arpana", "script": "E:/Workspace/InternalTools/arpana/scripts/chakra-build.py" },
-    { "name": "Yojana", "script": "E:/Workspace/InternalTools/yojana/scripts/chakra-build.py" },
-    { "name": "Kaala",  "script": "E:/Workspace/InternalTools/kaala/scripts/chakra-build.py" }
-  ]
+    {
+      "name": "Naradasutra",
+      "script": "E:/Workspace/InternalTools/Chakra/variants/karma/placeholders/naradasutra/chakra-build.py",
+      "version": "0.0.0"
+    }
+  ],
+  "_note": "Product apps join here as they become hostable, in this order: Vani, KathaSutra, ChitraKathaSutra (see planning/openspec/changes/karma-hosted-product-apps). Naradasutra is a placeholder until it has code."
 }

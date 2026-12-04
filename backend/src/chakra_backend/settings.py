@@ -7,7 +7,7 @@ from pathlib import Path
 
 SECRET_KEYS = {"agentmail_api_key", "default_password", "google_refresh_token"}
 KEYS = {"spreadsheet_id", "service_account_path", "agentmail_api_key", "agentmail_inbox_id", "otp_ttl_seconds", "default_password", "attendance_sheets",
-        "oauth_client_path", "google_refresh_token", "google_account", "projects_root_folder"}
+        "oauth_client_path", "google_refresh_token", "google_account", "projects_root_folder", "projects_index_sheet"}
 
 
 def _foreign_abs(v: str) -> bool:

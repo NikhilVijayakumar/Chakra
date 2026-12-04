@@ -380,6 +380,11 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
         (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry}, indent=2), encoding="utf-8")
         done[folder] = dest
         print(f"installed {name} ({env}) into {dest}")
+    wanted = {re.sub(r"[^a-z0-9_-]+", "-", str(app.get("name", "")).lower()).strip("-") for app in cfg["apps"]}
+    for old in apps_dir.iterdir() if apps_dir.is_dir() else []:  # an app taken out of apps.json must not stay installed
+        if old.is_dir() and old.name not in wanted:
+            shutil.rmtree(old)
+            print(f"removed {old.name} from {variant}: it is not in apps.json")
     apps_dir.mkdir(parents=True, exist_ok=True)
     (apps_dir / "variant.json").write_text(json.dumps(
         {"name": cfg["name"], "hostAppName": cfg["hostApp"]}, indent=2), encoding="utf-8")
