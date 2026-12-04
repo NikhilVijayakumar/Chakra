@@ -215,6 +215,11 @@ export interface ChakraApi {
     status(): Promise<Envelope<VerifyResult>>
   }
   call<T = unknown>(op: Op, payload?: Record<string, unknown>): Promise<Envelope<T>>
+  /**
+   * An app that ships its own CLI (`cli` in its chakra-app.json): one command on that CLI's persistent session, which the host
+   * starts for this tab and closes with it. The host sets who is acting and the data folders; the page cannot. An app with no CLI gets `no_app_cli`.
+   */
+  app: { call<T = unknown>(group: string, command: string, payload?: Record<string, unknown>): Promise<Envelope<T>> }
   /** The launcher: apps this user may open, and opening one in a tab (an app already open is just shown). */
   apps: {
     list(userId: string): Promise<Envelope<LaunchableApp[]>>
@@ -260,7 +265,7 @@ export const TAB_BAR_HEIGHT = 40
 export const MAX_TABS = 8
 
 export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: 'chakra:cli:verify', cliSave: 'chakra:cli:save', cliStatus: 'chakra:cli:status', cliChoose: 'chakra:cli:choose',
-  appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', session: 'chakra:session',
+  appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', session: 'chakra:session',
   tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
   tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed' } as const
 

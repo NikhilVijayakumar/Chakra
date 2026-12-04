@@ -11,6 +11,7 @@ export const chakraApi: ChakraApi = {
     choose: () => ipcRenderer.invoke(IPC.cliChoose)
   },
   call: (op, payload) => ipcRenderer.invoke(IPC.call, { op, payload }),
+  app: { call: (group, command, payload) => ipcRenderer.invoke(IPC.appCall, { group, command, payload }) },
   apps: {
     list: (userId) => ipcRenderer.invoke(IPC.appsList, userId),
     open: (appId, user) => ipcRenderer.invoke(IPC.appsOpen, appId, user)

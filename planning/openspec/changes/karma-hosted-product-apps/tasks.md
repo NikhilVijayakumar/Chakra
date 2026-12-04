@@ -6,8 +6,8 @@
 - [x] 0.1 `variants/karma/apps.example.json` and local `apps.json` (Naradasutra placeholder only for now); build prunes apps no longer listed; `hostApp` decision still open (Karma uses the `Chakra` row).
 - [x] 0.2 Placeholder app build for Naradasutra (`variants/karma/placeholders/naradasutra`). App sheet row and grants on the real sheet: pending.
 ## 1. Host
-- [ ] 1.1 Manifest v2 `cli`; per-tab persistent session; `window.chakra.app.call`; environment set by the host; tests.
-- [ ] 1.2 Close on tab close and on sign-out; no orphan process; tests.
+- [x] 1.1 Manifest `cli` ({path, args}, inside the app folder; an unusable cli means the app is not installed); per-tab persistent session; `window.chakra.app.call(group, command, payload)`; host sets CHAKRA_ACTOR, CHAKRA_APP, CHAKRA_APP_NAME, CHAKRA_APP_DATA, CHAKRA_COMMON_DATA; data under `<userData>/app-data/{common,<app>}`; tests.
+- [x] 1.2 Session closes on tab close and close all (sign-out); tests with a fake connection. Orphan check on a real child process: pending with Vani.
 ## 2. Vani
 - [ ] 2.1 Static renderer build and `chakra-app.json`; its CLI as the app CLI; verify standalone behaviour is unchanged.
 ## 3. KathaSutra

@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { IPC, MAX_TABS } from '../shared/contract'
 import type { TabsState } from '../shared/contract'
 import { discoverApps, registerAppHost, resolveAsset } from './appHost'
+import type { AppConn } from './appHost'
 import { closeConnection } from './connection'
 import { installNodeLauncher, writeCli } from './testCli'
 
@@ -143,5 +144,74 @@ describe('registerAppHost', () => {
     for (const id of ids.slice(0, MAX_TABS)) expect((await h[IPC.appsOpen]({}, id, user)).ok).toBe(true)
     expect((await h[IPC.appsOpen]({}, ids[MAX_TABS], user)).error.code).toBe('too_many_tabs')
     expect(opened).toHaveLength(MAX_TABS)
+  })
+})
+
+describe('apps with their own CLI', () => {
+  it('reads cli from the manifest and refuses an app whose cli is unusable', () => {
+    install('has-cli', { name: 'HasCli', cli: { path: 'app-cli', args: ['--persistent'] } }, { 'index.html': 'x', 'app-cli': 'x' })
+    install('plain-app', { name: 'PlainApp' })
+    install('escape-cli', { name: 'EscapeCli', cli: { path: '../secret.txt' } })
+    install('missing-cli', { name: 'MissingCli', cli: { path: 'nope' } })
+    install('bad-args', { name: 'BadArgs', cli: { path: 'index.html', args: [1] } })
+    install('bad-shape', { name: 'BadShape', cli: 'run' })
+    const apps = discoverApps(root)
+    expect(apps.find((a) => a.name === 'HasCli')?.cli).toEqual({ command: join(root, 'has-cli', 'app-cli'), args: ['--persistent'] })
+    expect(apps.find((a) => a.name === 'PlainApp')?.cli).toBeUndefined()
+    for (const n of ['EscapeCli', 'MissingCli', 'BadArgs', 'BadShape']) expect(apps.find((a) => a.name === n)).toBeUndefined()
+  })
+
+  const setup = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chakra-appcli-'))
+    const cli = writeCli(dir, 'cli', `if(q.action==='app.list')return ok({apps:[{id:'APP20',name:'Vani'},{id:'APP21',name:'Plain'}]});ok({})`)
+    const appsDir = join(dir, 'apps'); const dataRoot = join(dir, 'data')
+    for (const [n, cliField] of [['Vani', { path: 'index.html', args: ['--persistent'] }], ['Plain', undefined]] as const) {
+      mkdirSync(join(appsDir, n.toLowerCase()), { recursive: true }); writeFileSync(join(appsDir, n.toLowerCase(), 'index.html'), '<html/>')
+      writeFileSync(join(appsDir, n.toLowerCase(), 'chakra-app.json'), JSON.stringify({ name: n, ...(cliField ? { cli: cliField } : {}) }))
+    }
+    const h: Record<string, (e: unknown, ...a: any[]) => any> = {}
+    const started: { name: string; env: Record<string, string> }[] = []
+    const calls: unknown[][] = []
+    const closed: string[] = []
+    let next = 70
+    registerAppHost({
+      ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli, dataRoot,
+      views: { add: () => next++, show: () => undefined, remove: () => undefined, publish: () => undefined },
+      connect: (app, env): AppConn => { started.push({ name: app.name, env }); return { call: async (...a) => { calls.push(a); return { ok: true, data: { echoed: a[2] } } }, close: async () => { closed.push(app.name) } } }
+    })
+    return { h, started, calls, closed, dataRoot }
+  }
+  const user = { id: 'EMP9', email: 'a@b.c', name: 'A', role: null }
+
+  it('starts the app CLI for the tab with the actor and data folders set by the host, and creates the folders', async () => {
+    const { h, started, dataRoot } = setup()
+    await h[IPC.appsOpen]({}, 'APP20', user)
+    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_DATA: join(dataRoot, 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
+    expect(existsSync(join(dataRoot, 'vani')) && existsSync(join(dataRoot, 'common'))).toBe(true)
+    await h[IPC.appsOpen]({}, 'APP21', user)
+    expect(started).toHaveLength(1) // an app with no cli starts nothing
+  })
+  it('lets only that app call its own CLI, with checked names and an object payload', async () => {
+    const { h, calls } = setup()
+    await h[IPC.appsOpen]({}, 'APP20', user) // view 70
+    await h[IPC.appsOpen]({}, 'APP21', user) // view 71
+    const call = (id: number, r: unknown) => h[IPC.appCall]({ sender: { id } }, r)
+    expect(await call(70, { group: 'story', command: 'list', payload: { actorId: 'EMP1' } })).toEqual({ ok: true, data: { echoed: { actorId: 'EMP1' } } })
+    expect(calls).toEqual([['story', 'list', { actorId: 'EMP1' }]])
+    expect((await call(71, { group: 'story', command: 'list' })).error.code).toBe('no_app_cli')
+    expect((await call(7, { group: 'story', command: 'list' })).error.code).toBe('no_app_cli') // the Chakra window itself
+    for (const bad of [{ group: '../x', command: 'a' }, { group: 'a', command: 'b c' }, { group: 1, command: 'a' }, { group: 'a', command: 'b', payload: [] }, null])
+      expect((await call(70, bad)).error.code).toBe('invalid_request')
+    expect(calls).toHaveLength(1)
+  })
+  it('ends the CLI session with the tab, on close and on close all', async () => {
+    const { h, closed } = setup()
+    await h[IPC.appsOpen]({}, 'APP20', user)
+    await h[IPC.tabsClose]({}, 'APP20')
+    expect(closed).toEqual(['Vani'])
+    await h[IPC.appsOpen]({}, 'APP20', user)
+    await h[IPC.tabsCloseAll]({})
+    expect(closed).toEqual(['Vani', 'Vani'])
+    expect((await h[IPC.appCall]({ sender: { id: 71 } }, { group: 'a', command: 'b' })).error.code).toBe('no_app_cli')
   })
 })

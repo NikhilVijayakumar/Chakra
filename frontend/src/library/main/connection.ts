@@ -41,6 +41,10 @@ export interface ConnectionOptions {
   /** Test seam: replaces the executable and arguments (default: `<cliPath> --persistent`). */
   command?: string
   args?: string[]
+  /** Extra environment for the session (an app's own CLI gets its actor and data folders this way). */
+  env?: Record<string, string>
+  /** An app's own CLI: do not point it at Chakra's CLI config file. */
+  plain?: boolean
 }
 
 /**
@@ -61,7 +65,8 @@ export class ChakraConnection {
     this.starting ??= (async () => {
       const env: Record<string, string> = {}
       const cliConfig = join(dirname(this.cliPath), 'config', '.env')
-      if (!process.env.CHAKRA_ENV_FILE && existsSync(cliConfig)) env.CHAKRA_ENV_FILE = cliConfig
+      if (!this.options.plain && !process.env.CHAKRA_ENV_FILE && existsSync(cliConfig)) env.CHAKRA_ENV_FILE = cliConfig
+      Object.assign(env, this.options.env)
       const launch = launcher?.(this.cliPath)
       const { Bridge } = await loadBridge()
       const bridge = new Bridge({

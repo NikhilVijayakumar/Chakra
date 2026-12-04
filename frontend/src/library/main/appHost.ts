@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC, MAX_TABS, TAB_BAR_HEIGHT } from '../shared/contract'
 import type { AppSession, Envelope, LaunchableApp, TabsState, User } from '../shared/contract'
 import { runCli } from './cliClient'
+import { ChakraConnection } from './connection'
 import type { IpcLike } from './register'
 
 /** Every installed app is a folder with this file next to its built renderer. */
@@ -24,6 +25,8 @@ export interface InstalledApp {
   /** HTML entry, relative to `dir`. */
   entry: string
   dir: string
+  /** The app's own backend (`cli: { path, args }` in the manifest): the file inside `dir` and its arguments. Absent for an app that only uses Chakra's CLI. */
+  cli?: { command: string; args: string[] }
 }
 
 const fail = (code: string, message: string): Envelope<never> => ({ ok: false, error: { code, message } })
@@ -63,7 +66,15 @@ export const readManifest = (dir: string): InstalledApp | null => {
     if (!ID.test(slug) || typeof m.name !== 'string' || !m.name.trim()) return null
     const entry = typeof m.entry === 'string' ? m.entry : 'index.html'
     const app: InstalledApp = { slug, name: m.name.trim(), version: typeof m.version === 'string' ? m.version : '', ...readAbout(dir), entry, dir }
-    return resolveAsset(app, '/' + entry) ? app : null
+    if (!resolveAsset(app, '/' + entry)) return null
+    if (m.cli !== undefined) {  // declared but unusable: the app is not installed, rather than opened without its backend
+      const c = m.cli as { path?: unknown; args?: unknown }
+      const args = c && Array.isArray(c.args) ? c.args : []
+      const command = c && typeof c.path === 'string' ? resolveAsset(app, '/' + c.path) : null
+      if (!command || args.length > 20 || !args.every((a) => typeof a === 'string')) return null
+      app.cli = { command, args: args as string[] }
+    }
+    return app
   } catch {
     return null
   }
@@ -105,6 +116,16 @@ export interface AppHostOptions {
   views?: TabViews
   /** The Chakra window (Electron `BrowserWindow`); needed by the default views. */
   window?: () => unknown
+  /** Where app data lives: `<dataRoot>/common` for every app of the variant and `<dataRoot>/<app folder>` for each app. Required for apps with their own CLI. */
+  dataRoot?: string
+  /** Test seam: starts an app CLI session (default: a persistent adhara-sutra session of the app's `cli`). */
+  connect?: (app: InstalledApp, env: Record<string, string>) => AppConn
+}
+
+/** One app's backend session. It starts on first use and ends with the tab. */
+export interface AppConn {
+  call(group: string, command: string, payload: Record<string, unknown>): Promise<Envelope<unknown>>
+  close(): Promise<void>
 }
 
 export interface AppHost {
@@ -181,6 +202,8 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
 export const registerAppHost = (opts: AppHostOptions & { preload?: string }): AppHost => {
   const sessions = new Map<number, AppSession>() // webContents id -> app session (empty for the shell itself)
   const views = opts.views ?? electronViews(opts.appsDir, opts.preload ?? '', opts.window ?? (() => null))
+  const conns = new Map<number, AppConn>() // webContents id -> that app's own CLI session
+  const connect = opts.connect ?? ((app, env) => new ChakraConnection(app.cli!.command, { command: app.cli!.command, args: app.cli!.args, env, plain: true }))
   const tabs: { id: string; name: string; wc: number }[] = []
   let active: string | null = null
   const state = (): TabsState => ({ tabs: tabs.map(({ id, name }) => ({ id, name })), active })
@@ -196,6 +219,8 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (i < 0) return
     const [t] = tabs.splice(i, 1)
     sessions.delete(t.wc)
+    void conns.get(t.wc)?.close()
+    conns.delete(t.wc)
     views.remove(t.wc)
     if (active === id) active = tabs[Math.max(0, i - 1)]?.id ?? null
   }
@@ -235,13 +260,33 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (!app || !grant) return fail('app_access_denied', 'You do not have access to this app.')
     if (!tabs.some((t) => t.id === appId)) {
       if (tabs.length >= MAX_TABS) return fail('too_many_tabs', `Close a tab first: at most ${MAX_TABS} apps can be open.`)
+      let conn: AppConn | undefined
+      if (app.cli) {
+        if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
+        const common = join(opts.dataRoot, 'common')
+        const own = join(opts.dataRoot, app.slug)
+        mkdirSync(common, { recursive: true })
+        mkdirSync(own, { recursive: true })
+        conn = connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: common })
+      }
       const wc = views.add(app)
+      if (conn) conns.set(wc, conn)
       sessions.set(wc, { appId: grant.id, user: u })
       tabs.push({ id: grant.id, name: grant.name, wc })
     }
     active = appId
     change()
     return { ok: true, data: { opened: true } }
+  })
+  opts.ipc.handle(IPC.appCall, async (e, req: unknown) => {
+    const conn = conns.get((e as { sender?: { id?: number } })?.sender?.id ?? -1)
+    if (!conn) return fail('no_app_cli', 'This app has no backend of its own.')
+    const r = req as { group?: unknown; command?: unknown; payload?: unknown }
+    const word = /^[a-z][a-z0-9_-]{0,40}$/i
+    if (!r || typeof r.group !== 'string' || typeof r.command !== 'string' || !word.test(r.group) || !word.test(r.command)) return fail('invalid_request', 'group and command must be names')
+    const payload = r.payload === undefined ? {} : r.payload
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('invalid_request', 'payload must be an object')
+    return conn.call(r.group, r.command, payload as Record<string, unknown>)
   })
   opts.ipc.handle(IPC.tabsState, (e) => shellOnly(e) ?? state())
   opts.ipc.handle(IPC.tabsActivate, (e, id: unknown) => {
