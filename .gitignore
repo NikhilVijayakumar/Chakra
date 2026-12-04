@@ -395,3 +395,8 @@ __marimo__/
 
 # ESLint cache
 .eslintcache
+
+# Per-machine build config for each variant (copy variants/<name>/apps.example.json)
+variants/*/apps.json
+
+*.tsbuildinfo

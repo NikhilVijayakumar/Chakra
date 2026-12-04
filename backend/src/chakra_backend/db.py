@@ -33,6 +33,11 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
             f"CREATE TABLE IF NOT EXISTS c_{c.id} ({cols}, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 0, "
             f"is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ({', '.join(c.key)}))"
         )
+        # a registry column added after the table was created (contents.json grew): add it, the next sync fills it
+        have = {r[1] for r in db.execute(f"PRAGMA table_info(c_{c.id})")}
+        for x in c.columns:
+            if x not in have:
+                db.execute(f"ALTER TABLE c_{c.id} ADD COLUMN {x} TEXT")
     db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     db.commit()
     return db

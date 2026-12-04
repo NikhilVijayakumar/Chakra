@@ -9,13 +9,27 @@
     python scripts/build.py --no-installer   # release without the Windows installer
     python scripts/build.py --out /some/dir
 
+Variants. One Chakra build ships every variant in variants/ (Dharma: the internal tools, Karma: the product tools).
+Each variants/<name>/ has apps.example.json (committed: shows the structure) and apps.json (gitignored, per machine, with
+this machine's full paths: the application name, its host row in the sheet's App tab, and its apps with name as in the
+sheet's App tab, the build script's full path, cwd and entry). A variant without an apps.json on this machine is skipped. Every app owns its
+build: Chakra runs `<script> --env <dev|pre|prp|pro> --out <folder>` in the app's folder (--env defaults to dev with
+--dev, else pro; override with --env), then copies the result into place and writes the manifest itself. The CLI is common and built once. Each variant runs
+as its own application: dev gets <Chakra>/run-<variant>.cmd, the installer gets one Start-menu shortcut per variant
+(Chakra.exe --variant=<name>). Apps sit in <Chakra>/apps/<variant>/.
+
 Where outputs go (first match wins): --out, then CHAKRA_BUILD_CLI_DIR / CHAKRA_BUILD_LIB_DIR (each part
 separately), then CHAKRA_BUILD_DIR, then ./dist. --dev uses CHAKRA_DEV_DIR first. They can be set in the
 repo's .env (see .env.example). A Chakra product folder is added unless the base is already named Chakra.
 Dev defaults to ./dev-build independently of release output; a relative value resolves against the .env folder, and a path written for
 another OS is ignored.
 
-A release writes, into the Chakra folder within the selected output base:
+One Chakra, many variants. The CLI (master data, Sheets and Drive sync) is common and built once; a variant only
+adds its own apps and its shell, under <Chakra>/<variant>/ (apps/, run-ui.cmd, Chakra-App/, Chakra-Setup-*.exe).
+Chakra login, roles and the sheet's grants work the same in every variant.
+
+A release writes, into the Chakra folder within the selected output base (apps, run-ui and the shell
+below sit under <variant>/ instead):
 
     Chakra-CLI/                                the CLI (chakra.exe + _internal/)
       chakra.cmd                               launcher; also the path an app saves
@@ -23,15 +37,15 @@ A release writes, into the Chakra folder within the selected output base:
       build.json                               version, commit, build time
     Chakra-CLI-Setup-<version>.exe             the Windows installer (per user, no admin)
     nikhilvijayakumar-chakra-ui-<version>.tgz  the npm package
-    apps/<APPID>/                              each app's built renderer and chakra-app.json (see below)
+    apps/<variant>/<app>/                      each app's built renderer and chakra-app.json (see below)
     Chakra-App/                                the Chakra shell (an unpacked Electron app with the CLI and apps inside)
     Chakra-Setup-<version>.exe                 its Windows installer (skipped by --no-installer)
 
 Apps. Chakra lists the installed apps a user may open (the sheet's grants, checked by the CLI) and runs each in its own
 tab with the Chakra bridge, so an app only ever reaches the CLI through Chakra. An app joins by adding
-chakra-app.json to its repo root: {"id": "<its App id in the sheet>", "name": "...", "entry": "index.html",
+chakra-app.json to its repo root: {"name": "<its name in the sheet's App tab>", "entry": "index.html",
 "renderer": "out/renderer"}. Sources come from CHAKRA_APPS_SRC_DIR (default: the folder beside this repo) and the
-folders named in CHAKRA_APPS (default rita,mula,arpana). An app without chakra-app.json is skipped with a notice.
+the apps listed in the variant's apps.json.
 
 --dev builds the same parts in the development product folder, without installers. The shell is built in place
 (frontend/out) and run-ui.cmd (run-ui.sh) starts it against the dev CLI and apps folders.
@@ -121,7 +135,7 @@ SectionEnd
 
 
 def load_env() -> None:
-    """CHAKRA_* build settings from .env at the repo root, when not already in the environment."""
+    """CHAKRA_* build settings from the repo-root .env, when not already in the environment."""
     f = ROOT / ".env"
     if not f.is_file():
         return
@@ -130,6 +144,11 @@ def load_env() -> None:
         k, v = k.strip(), v.strip().strip("\"'")
         if sep and k.startswith(("CHAKRA_BUILD_", "CHAKRA_DEV_", "CHAKRA_APPS")) and v and k not in os.environ:
             os.environ[k] = v
+
+
+def variants() -> list[str]:
+    """The variants shipped in this build: each folder under variants/ with an apps.example.json (Dharma, Karma, ...)."""
+    return sorted(d.name for d in (ROOT / "variants").iterdir() if (d / "apps.example.json").is_file())
 
 
 def resolve_dir(value: str | None) -> Path | None:
@@ -144,7 +163,7 @@ def resolve_dir(value: str | None) -> Path | None:
 
 
 def product_dir(base: Path) -> Path:
-    """Put outputs in one Chakra folder; do not follow a linked product folder."""
+    """Put outputs in one Chakra folder (shared by every variant); do not follow a linked product folder."""
     base = base.resolve()
     if base.name.casefold() == "chakra":
         return base
@@ -277,10 +296,7 @@ def build_cli(out: Path, onefile: bool) -> Path:
         key, sep, value = line.partition("=")
         key = key.strip()
         if sep and key in configured:
-            if value.strip():
-                configured.pop(key)
-            else:
-                lines[index] = f"{key}={configured.pop(key)}"
+            lines[index] = f"{key}={configured.pop(key)}"  # repo .env is the source of truth: refresh stale values
     lines.extend(f"{key}={value}" for key, value in configured.items())
     config_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     (dest / ("chakra.cmd" if WIN else "chakra.sh")).write_text(LAUNCHER if WIN else LAUNCHER_SH, encoding="utf-8")
@@ -297,65 +313,75 @@ def build_cli(out: Path, onefile: bool) -> Path:
     return dest
 
 
-APP_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
-
-
-def apps_sources() -> list[Path]:
-    """App repos to build: the folders in CHAKRA_APPS under CHAKRA_APPS_SRC_DIR (default: beside this repo)."""
-    base = resolve_dir(os.environ.get("CHAKRA_APPS_SRC_DIR")) or ROOT.parent
-    names = [n.strip() for n in os.environ.get("CHAKRA_APPS", "rita,mula,arpana").split(",") if n.strip()]
-    return [base / n for n in names]
-
-
-def read_app_manifest(src: Path) -> dict | None:
-    """chakra-app.json of an app repo; None (with a notice) when absent or invalid."""
-    f = src / "chakra-app.json"
+def variant_config(variant: str) -> dict | None:
+    """A variant on this machine, from variants/<variant>/apps.json. That file is per machine and gitignored (paths and scripts
+    differ by OS and machine): copy apps.example.json and fill in full paths. {"name": the application, "hostApp": its row in
+    the sheet's App tab, "apps": [{"name": as in the sheet's App tab, "script": full path of the app's build script,
+    "cwd": full path to run it in (default: the script's folder), "entry": index.html}]}. None when the file is absent."""
+    f = ROOT / "variants" / variant / "apps.json"
     if not f.is_file():
-        print(f"skipping {src.name}: no chakra-app.json in {src} (not adapted for Chakra yet)")
+        print(f"variant {variant}: no {f.name} on this machine (copy variants/{variant}/apps.example.json to {f.name} and edit it)")
         return None
-    try:
-        m = json.loads(f.read_text("utf-8-sig"))
-    except ValueError:
-        print(f"skipping {src.name}: chakra-app.json is not valid JSON")
-        return None
-    if not isinstance(m, dict) or not APP_ID.match(str(m.get("id", ""))) or not str(m.get("name", "")).strip():
-        print(f"skipping {src.name}: chakra-app.json needs an id (letters, digits, - and _) and a name")
-        return None
-    return m
+    data = json.loads(f.read_text("utf-8-sig"))
+    if not isinstance(data, dict) or not isinstance(data.get("apps"), list):
+        sys.exit(f'{f}: must be an object with an "apps" list')
+    return {"name": str(data.get("name") or variant.capitalize()), "hostApp": str(data.get("hostApp") or "Chakra"), "apps": data["apps"]}
 
 
-def build_apps(out: Path) -> dict[str, Path]:
-    """Build each adapted app and install its renderer into <out>/apps/<id>/ with a manifest. Returns id -> folder."""
-    npm = shutil.which("npm")
-    if not npm:
-        sys.exit("npm not found: install Node.js 20+ first")
-    apps_dir = out / "apps"
+def script_command(script: Path) -> list[str]:
+    """How to run an app's build script: Python, PowerShell or the file itself."""
+    if script.suffix == ".py":
+        return [sys.executable, str(script)]
+    if script.suffix == ".ps1":
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
+    return [str(script)]
+
+
+def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
+    """Build each app of the variant with its own script, `<script> --env <env> --out <folder>` run in the app's cwd
+    (so an Electron app can use its own CLI inside it), then post-process here: check the entry, copy the result into
+    <out>/apps/<variant>/<folder>/ and write its manifest and the variant's variant.json. A variant with no apps is
+    skipped. Returns folder -> installed folder."""
+    cfg = variant_config(variant)
+    if not cfg or not cfg["apps"]:
+        print(f"skipping variant {variant}: no apps to build")
+        return {}
+    apps_dir = out / "apps" / variant
     done: dict[str, Path] = {}
-    for src in apps_sources():
-        if not src.is_dir():
-            print(f"skipping {src.name}: {src} does not exist")
+    for app in cfg["apps"]:
+        name = str(app.get("name", "")).strip()
+        script = Path(str(app.get("script", "")))
+        cwd = Path(str(app["cwd"])) if app.get("cwd") else script.parent
+        folder = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+        if not name or not folder:
+            print("skipping an app with no name in apps.json")
             continue
-        manifest = read_app_manifest(src)
-        if manifest is None:
+        if not script.is_absolute() or not cwd.is_absolute():
+            print(f"skipping {name}: script and cwd must be full paths in apps.json")
             continue
-        if not (src / "node_modules").is_dir():
-            run([npm, "install", "--no-audit", "--no-fund"], src)
-        run([npm, "run", "build"], src)
-        renderer = (src / str(manifest.get("renderer", "out/renderer"))).resolve()
-        entry = str(manifest.get("entry", "index.html"))
-        if not renderer.is_relative_to(src.resolve()) or not (renderer / entry).is_file():
-            sys.exit(f"{src.name}: built renderer entry not found: {renderer / entry}")
-        dest = apps_dir / manifest["id"]
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(renderer, dest)
-        pkg = src / "package.json"
-        version = manifest.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg.is_file() else "")
-        (dest / "chakra-app.json").write_text(
-            json.dumps({"id": manifest["id"], "name": manifest["name"], "version": version, "entry": entry}, indent=2), encoding="utf-8")
-        done[manifest["id"]] = dest
-        print(f"installed {manifest['name']} ({manifest['id']}) into {dest}")
+        if not script.is_file() or not cwd.is_dir():
+            print(f"skipping {name}: build script {script} (or its folder {cwd}) not found on this machine")
+            continue
+        entry = str(app.get("entry") or "index.html")
+        staging = Path(tempfile.mkdtemp(prefix=f"chakra-{folder}-"))
+        try:
+            run([*script_command(script), "--env", env, "--out", str(staging)], cwd)
+            if not (staging / entry).is_file():
+                sys.exit(f"{name}: its build script produced no {entry} in {staging}")
+            dest = apps_dir / folder
+            if dest.exists():
+                shutil.rmtree(dest)
+            shutil.copytree(staging, dest)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), cwd / "package.json")  # the app root
+        version = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg.is_file() else "")
+        (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry}, indent=2), encoding="utf-8")
+        done[folder] = dest
+        print(f"installed {name} ({env}) into {dest}")
     apps_dir.mkdir(parents=True, exist_ok=True)
+    (apps_dir / "variant.json").write_text(json.dumps(
+        {"name": cfg["name"], "hostAppName": cfg["hostApp"]}, indent=2), encoding="utf-8")
     return done
 
 
@@ -366,22 +392,30 @@ def build_ui(out: Path, dev: bool, no_installer: bool) -> Path:
     run([npm, "run", "build"], fe)
     cli_dir, apps_dir = out / CLI_BUILD, out / "apps"
     apps_dir.mkdir(parents=True, exist_ok=True)
+    built = sorted(d.name for d in apps_dir.iterdir() if (d / "variant.json").is_file())  # Dharma, Karma, ... as built
     if dev:
         electron = fe / "node_modules" / ".bin" / ("electron.cmd" if WIN else "electron")
-        if WIN:
-            script = out / "run-ui.cmd"
-            script.write_text(
-                "@echo off\r\nrem Starts the Chakra shell from the dev build.\r\n"
-                f'set "CHAKRA_CLI={cli_dir / "chakra.exe"}"\r\nset "CHAKRA_APPS_DIR={apps_dir}"\r\n'
-                f'"{electron}" "{fe}" %*\r\n', encoding="utf-8")
-        else:
-            script = out / "run-ui.sh"
-            script.write_text(
-                f'#!/bin/sh\nCHAKRA_CLI="{cli_dir / "chakra"}" CHAKRA_APPS_DIR="{apps_dir}" exec "{electron}" "{fe}" "$@"\n', encoding="utf-8")
-            script.chmod(0o755)
-        return script
+        for v in built:  # one launcher per variant: each runs as its own application
+            if WIN:
+                script = out / f"run-{v}.cmd"
+                script.write_text(
+                    f"@echo off\r\nrem Starts {v} from the dev build.\r\n"
+                    f'set "CHAKRA_CLI={cli_dir / "chakra.exe"}"\r\nset "CHAKRA_APPS_DIR={apps_dir}"\r\nset "CHAKRA_VARIANT={v}"\r\n'
+                    f'"{electron}" "{fe}" %*\r\n', encoding="utf-8")
+            else:
+                script = out / f"run-{v}.sh"
+                script.write_text(
+                    f'#!/bin/sh\nCHAKRA_VARIANT="{v}" CHAKRA_CLI="{cli_dir / "chakra"}" CHAKRA_APPS_DIR="{apps_dir}" exec "{electron}" "{fe}" "$@"\n', encoding="utf-8")
+                script.chmod(0o755)
+        return out / "run-<variant>.cmd" if WIN else out / "run-<variant>.sh"
     ui_out = out / "Chakra-App"
-    env = {**os.environ, "CHAKRA_UI_OUT": str(ui_out), "CHAKRA_CLI_DIR": str(cli_dir), "CHAKRA_APPS_DIR": str(apps_dir),
+    nsh = out / "variants.nsh"  # one Start-menu shortcut per variant, each launching the same Chakra.exe as its own app
+    names = {v: json.loads((apps_dir / v / "variant.json").read_text("utf-8"))["name"] for v in built}
+    nsh.write_text("!macro customInstall\n" + "".join(
+        f'  CreateShortCut "$SMPROGRAMS\\{names[v]}.lnk" "$INSTDIR\\${{APP_EXECUTABLE_FILENAME}}" "--variant={v}"\n' for v in built)
+        + "!macroend\n!macro customUnInstall\n" + "".join(
+        f'  Delete "$SMPROGRAMS\\{names[v]}.lnk"\n' for v in built) + "!macroend\n", encoding="utf-8")
+    env = {**os.environ, "CHAKRA_UI_OUT": str(ui_out), "CHAKRA_NSIS_INCLUDE": str(nsh), "CHAKRA_CLI_DIR": str(cli_dir), "CHAKRA_APPS_DIR": str(apps_dir),
            "CHAKRA_UI_TARGET": "dir" if no_installer or not WIN else "nsis", "CSC_IDENTITY_AUTO_DISCOVERY": "false"}
     run([npm, "exec", "--", "electron-builder", "--config", "electron-builder.config.cjs", "--publish", "never",
          *(["--win"] if WIN else ["--linux"])], fe, env)
@@ -433,6 +467,7 @@ def main() -> int:
     ap.add_argument("--ui", action="store_true", help="build only the Chakra shell")
     ap.add_argument("--onefile", action="store_true", help="CLI as a single file (slower start) instead of a folder")
     ap.add_argument("--out", type=Path, help="output folder for both parts (overrides the CHAKRA_BUILD_* settings)")
+    ap.add_argument("--env", choices=["dev", "pre", "prp", "pro"], help="environment the apps are built for (default: dev with --dev, else pro)")
     ap.add_argument("--dev", action="store_true", help="dev build: CLI folder and npm tarball, no installer")
     ap.add_argument("--no-installer", action="store_true", help="release only: skip the CLI installer")
     a = ap.parse_args()
@@ -457,7 +492,7 @@ def main() -> int:
     if a.apps or both:
         apps_out = dev_dir(a.out) if dev else out_dir("CLI", a.out)
         apps_out.mkdir(parents=True, exist_ok=True)
-        installed = build_apps(apps_out)
+        installed = {f"{v}/{n}": p for v in variants() for n, p in build_apps(apps_out, v, a.env or ("dev" if dev else "pro")).items()}
         made["apps"] = apps_out / "apps"
         made["apps installed"] = Path(", ".join(installed) or "none")
 

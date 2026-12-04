@@ -97,3 +97,9 @@ def test_app_list_returns_only_granted_active_apps(synced):
     assert synced.call("app", "list", {"appId": "app1", "employeeId": "e2"})["data"]["apps"] == []
     assert synced.call("app", "list", {"appId": "app2", "employeeId": "e1"})["error"]["code"] == "app_not_enabled"
     assert synced.call("app", "list", {"appId": "app1"})["error"]["code"] == "invalid_request"
+
+
+def test_app_name_resolves_to_sheet_id(app_access_env):
+    name = app_access_env._db.execute("SELECT name FROM c_apps WHERE id='app1'").fetchone()[0]
+    assert app_access_env.call("app", "info", {"appName": f"  {name.upper()} "})["data"]["appId"] == "app1"
+    assert app_access_env.call("app", "info", {"appName": "nope"})["error"]["code"] == "app_not_enabled"

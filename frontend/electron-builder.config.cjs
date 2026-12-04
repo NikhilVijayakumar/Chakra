@@ -11,7 +11,7 @@ module.exports = {
   files: ['out/**', 'package.json'],
   extraResources: resources,
   win: { target: [{ target: process.env.CHAKRA_UI_TARGET || 'nsis', arch: ['x64'] }] },
-  nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true },
+  nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, include: process.env.CHAKRA_NSIS_INCLUDE || undefined },
   linux: { target: ['dir'], category: 'Office' },
   publish: null
 }

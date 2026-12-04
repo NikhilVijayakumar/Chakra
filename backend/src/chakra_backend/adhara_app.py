@@ -11,13 +11,13 @@ from typing import Any, Callable, Mapping
 
 from nikhi.adhara_sutra import Application, ApplicationContext, ProtocolError
 
-from . import __version__
+from . import __version__, appfeatures
 from .commands import COMMANDS
 from .errors import ChakraError
 
 #: Payload fields that must be strings when present; checked by the framework before the handler runs,
 #: so a malformed request fails with ACTION_VALIDATION_FAILED and never reaches business code.
-STRING_FIELDS = ("appId", "email", "password", "otp", "newPassword", "token")
+STRING_FIELDS = ("appId", "appName", "email", "password", "otp", "newPassword", "token")
 
 
 def validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -43,7 +43,8 @@ def action_name(group: str, command: str) -> str:
 def _invoke(handler: Callable[[Any, dict[str, Any]], Any],
             payload: dict[str, Any], context: ApplicationContext) -> Any:
     try:
-        return handler(context.get_service("chakra_context"), payload)
+        ctx = context.get_service("chakra_context")
+        return handler(ctx, appfeatures.resolve_app(ctx, payload))
     except ChakraError as error:  # domain failure: stable lowercase code, safe message
         raise ProtocolError(error.code, error.message) from error
 

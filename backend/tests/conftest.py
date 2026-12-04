@@ -69,6 +69,18 @@ class FakeSheets:
         self.writes.append(("tab", tab, list(header)))
         return True
 
+    def tab_names(self, sid):
+        if self.offline:
+            raise ChakraError("sheets_unavailable", "offline")
+        return [t for t in self.tabs if t in ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")]
+
+    def create_spreadsheet(self, title):
+        self.writes.append(("create", title, None))
+        return "new-" + title.replace(" ", "-")
+
+    def share(self, sid, emails):
+        self.writes.append(("share", sid, list(emails)))
+
     def cell(self, tab, row_id, column):
         h = [x.strip().lower().replace(" ", "_") for x in self.tabs[tab][0]]
         return next(r[h.index(column)] for r in self.tabs[tab][1:] if r[0] == row_id)

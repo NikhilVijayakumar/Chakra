@@ -65,3 +65,26 @@ def test_foreign_os_home_is_ignored(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
     if settings.os.name != "nt":
         assert settings.data_dir() == tmp_path / "chakra"
+
+
+def test_clear_drops_local_copy_and_resync_restores(synced):
+    n = synced._db.execute("SELECT COUNT(*) FROM c_holidays").fetchone()[0]
+    assert n and synced.call("sync", "clear")["data"]["cleared"]
+    assert synced._db.execute("SELECT COUNT(*) FROM c_holidays").fetchone()[0] == 0
+    assert not synced.call("sync", "status")["data"]["synced"]
+    synced.call("sync", "run")
+    assert synced._db.execute("SELECT COUNT(*) FROM c_holidays").fetchone()[0] == n
+
+
+def test_an_automatic_sync_is_skipped_while_the_cache_is_fresh_and_nothing_is_pending(env):
+    for c in env.registry.contents.values():  # a complete sheet: every content has its tab
+        env.sheets.tabs.setdefault(c.tab, [[*c.columns, *(["sync"] if c.writable else [])]])
+    synced = env
+    assert all(r["ok"] for r in synced.call("sync", "run")["data"]["results"])
+    synced.sheets.writes.clear()
+    synced.clock[0] += 30
+    out = synced.call("sync", "run", {"maxAgeSeconds": 120})["data"]
+    assert out["skipped"] and out["results"] == [] and synced.sheets.writes == []
+    assert not synced.call("sync", "run")["data"].get("skipped")  # a manual sync (no maxAge) always runs
+    synced.clock[0] += 500
+    assert not synced.call("sync", "run", {"maxAgeSeconds": 120})["data"].get("skipped")  # stale again

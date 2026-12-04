@@ -145,7 +145,14 @@ export const useSync = (onChange?: (s: SyncStatus | null) => void) => {
     if (r.ok) setLast(r.data); else setError(messageFor(r.error.code))
     await refresh()
   }
-  return { status, last, busy, error, refresh, run }
+  /** Forget the local copy and rebuild it from the sheet. Unpushed local edits are lost. */
+  const clearCache = async (): Promise<void> => {
+    setBusy(true)
+    const r = await call<{ cleared: true }>('sync.clear')
+    if (!r.ok) { setBusy(false); setError(messageFor(r.error.code)); return }
+    await run()
+  }
+  return { status, last, busy, error, refresh, run, clearCache }
 }
 
 /** Validation errors name the field and never a secret (CLI contract), so they are shown as-is; others are mapped. */

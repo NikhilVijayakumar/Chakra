@@ -12,6 +12,22 @@ def _need(req: dict, *keys: str) -> list[str]:
     return vals
 
 
+def resolve_app(ctx, req: dict) -> dict:
+    """An app names itself; its id is read from the synced App tab (the sheet is the source of truth, nothing is hardcoded)."""
+    name = req.get("appName")
+    if req.get("appId") or not isinstance(name, str) or not name.strip():
+        return req
+    c = ctx.registry.apps
+    rows = dbm.effective_rows(ctx.db, ctx.registry.get(c["app_content"]))
+    if not rows:
+        raise ChakraError("not_synced", "app data has not been synced")
+    row = next((r for r in rows if str(r[c["app_name"]]).strip().lower() == name.strip().lower()
+                and str(r[c["app_status"]]).lower() == c["active_value"]), None)
+    if not row:
+        raise ChakraError("app_not_enabled", f"app '{name}' is not enabled")
+    return {**req, "appId": row[c["app_id"]]}
+
+
 def info(ctx, req: dict) -> dict:
     (app_id,) = _need(req, "appId")
     c = ctx.registry.apps

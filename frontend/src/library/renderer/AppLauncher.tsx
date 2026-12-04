@@ -1,30 +1,62 @@
-import { Card, EmptyState, ErrorState, LoadingState, SectionHeader } from '@nikhilvijayakumar/prati'
-import { Box, Button, Stack } from '@mui/material'
-import type { User } from '../shared/contract'
+import { EmptyState, ErrorState, LoadingState, MarkdownBody, SectionHeader } from '@nikhilvijayakumar/prati'
+import InfoOutlined from '@mui/icons-material/InfoOutlined'
+import { Avatar, Box, Button, Card, CardActionArea, CardContent, Chip, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Stack, Typography } from '@mui/material'
+import { useState } from 'react'
+import type { LaunchableApp, User } from '../shared/contract'
 import { ChakraProviders } from './ChakraProviders'
 import { useLaunchableApps } from './hooks'
 import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
-/** After sign-in: the installed apps this user may open. Build your own with `useLaunchableApps`. */
+/** After sign-in: an app store of the apps this user may open. A card opens its app; (i) reads about it in depth. Build your own with `useLaunchableApps`. */
 export const AppLauncher = ({ user, strings: stringsProp, onLogout }: { user: User; strings?: Strings; onLogout?: () => void }) => {
   const strings = useStrings(stringsProp)
   const l = useLaunchableApps(user)
+  const [reading, setReading] = useState<LaunchableApp | null>(null)
   return (
     <ChakraProviders>
-      <Box sx={{ p: 4, maxWidth: 960, mx: 'auto' }} data-testid="launcher">
+      <Box sx={{ p: 4, maxWidth: 1040, mx: 'auto' }} data-testid="launcher">
         <SectionHeader overline={user.name} title={strings.launcherTitle} titleComponent="h1" align="start" />
         {l.loading && <LoadingState />}
         {l.error && <ErrorState message={l.error} />}
         {!l.loading && !l.error && l.apps.length === 0 && <><EmptyState /><p>{strings.launcherEmpty}</p></>}
-        <Stack spacing={2} sx={{ mt: 2 }}>
+        <Box sx={{ mt: 2, display: 'grid', gap: 2, gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))' }}>
           {l.apps.map((a) => (
-            <Card key={a.id} title={a.name} supportingText={a.version ? `v${a.version}` : undefined}
-              action={<Button variant="contained" onClick={() => void l.open(a.id)}>{strings.open}</Button>} />
+            <Card key={a.id} variant="outlined" sx={{ position: 'relative' }}>
+              <CardActionArea onClick={() => void l.open(a.id)} sx={{ height: '100%', alignItems: 'flex-start' }} data-testid={`app-${a.name}`}>
+                <CardContent>
+                  <Stack direction="row" spacing={2} alignItems="flex-start">
+                    <Avatar variant="rounded" src={a.icon ?? undefined} alt="" sx={{ width: 56, height: 56, fontWeight: 700 }}>{a.name.slice(0, 1)}</Avatar>
+                    <Box sx={{ minWidth: 0, pr: 4 }}>
+                      <Stack direction="row" spacing={1} alignItems="center">
+                        <Typography variant="h6" component="h2">{a.name}</Typography>
+                        {a.version && <Chip size="small" label={`v${a.version}`} />}
+                      </Stack>
+                      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>{a.description || strings.noDescription}</Typography>
+                    </Box>
+                  </Stack>
+                </CardContent>
+              </CardActionArea>
+              <IconButton size="small" aria-label={strings.aboutApp.replace('{name}', a.name)} title={strings.readMore}
+                onClick={() => setReading(a)} sx={{ position: 'absolute', top: 8, right: 8 }}>
+                <InfoOutlined fontSize="small" />
+              </IconButton>
+            </Card>
           ))}
-        </Stack>
+        </Box>
         {onLogout && <Button sx={{ mt: 3 }} onClick={onLogout}>{strings.signOut}</Button>}
       </Box>
+      <Dialog open={reading !== null} onClose={() => setReading(null)} maxWidth="md" fullWidth scroll="paper">
+        <DialogTitle>{reading ? strings.aboutApp.replace('{name}', reading.name) : ''}</DialogTitle>
+        <DialogContent dividers>
+          {reading?.description && <Typography variant="subtitle1" sx={{ mb: 2 }}>{reading.description}</Typography>}
+          <MarkdownBody content={reading?.overview || strings.noOverview} linkMode="text" />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setReading(null)}>{strings.close}</Button>
+          {reading && <Button variant="contained" onClick={() => { const id = reading.id; setReading(null); void l.open(id) }}>{strings.open}</Button>}
+        </DialogActions>
+      </Dialog>
     </ChakraProviders>
   )
 }

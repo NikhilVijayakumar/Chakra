@@ -6,11 +6,11 @@ def w(env, cmd, **kw):
     return env.call("content", cmd, {**APP, **kw})
 
 
-def test_app_create_pushes_clone_url(synced):
-    row = w(synced, "create", content="apps", record={"name": "Dhi", "clone_url": "git@x:dhi.git", "status": "active"})["data"]["row"]
+def test_app_create_pushes_name(synced):
+    row = w(synced, "create", content="apps", record={"name": "Dhi", "status": "active"})["data"]["row"]
     assert row["id"] == "APP003"
     synced.call("sync", "run")
-    assert synced.sheets.cell("App", "APP003", "clone_url") == "git@x:dhi.git"
+    assert synced.sheets.cell("App", "APP003", "name") == "Dhi"
 
 
 def test_link_create_update_delete_roundtrip(synced):

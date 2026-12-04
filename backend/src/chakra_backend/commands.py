@@ -49,7 +49,7 @@ COMMANDS = {
     ("auth", "login"): auth.login, ("auth", "validate-email"): auth.validate_email,
     ("auth", "otp-send"): auth.otp_send, ("auth", "otp-verify"): auth.otp_verify,
     ("auth", "reset-password"): auth.reset_password,
-    ("sync", "run"): sync.run, ("sync", "status"): sync.status,
+    ("sync", "run"): sync.run, ("sync", "status"): sync.status, ("sync", "clear"): sync.clear,
     ("app", "info"): appfeatures.info, ("app", "list"): appfeatures.list_for_user, ("app", "can"): appfeatures.can,
     ("content", "get"): appfeatures.content_get,
     ("content", "create"): writes.create, ("content", "update"): writes.update, ("content", "delete"): writes.delete,
@@ -58,7 +58,7 @@ COMMANDS = {
     ("quarantine", "apply-local"): quarantine.apply_local, ("quarantine", "fix"): quarantine.fix,
     ("quarantine", "delete-record"): quarantine.delete_record, ("quarantine", "scan"): quarantine.scan,
     ("attendance", "get"): attendance.get, ("attendance", "set"): attendance.set_,
-    ("attendance", "sync"): attendance.sync, ("attendance", "init-year"): attendance.init_year,
+    ("attendance", "status"): attendance.status, ("attendance", "sync"): attendance.sync, ("attendance", "init-year"): attendance.init_year,
     ("config", "get"): config_get, ("config", "set"): config_set,
     ("prefs", "get"): prefs.get, ("prefs", "set"): prefs.set_,
 }

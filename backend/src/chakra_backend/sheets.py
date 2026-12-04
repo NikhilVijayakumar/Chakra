@@ -13,6 +13,9 @@ class SheetsClient(Protocol):
     def append_rows(self, spreadsheet_id: str, tab: str, rows: list[list[str]]) -> None: ...
     def delete_rows(self, spreadsheet_id: str, tab: str, indexes: list[int]) -> None: ...
     def ensure_tab(self, spreadsheet_id: str, tab: str, header: list[str]) -> bool: ...  # True when the tab was created
+    def tab_names(self, spreadsheet_id: str) -> list[str]: ...
+    def create_spreadsheet(self, title: str) -> str: ...  # the new spreadsheet's id
+    def share(self, spreadsheet_id: str, emails: list[str]) -> None: ...  # give each address edit access, without a notification mail
 
 
 def _a1(col: int) -> str:  # 0-based -> A, B, ... AA
@@ -24,10 +27,14 @@ def _a1(col: int) -> str:  # 0-based -> A, B, ... AA
     return s
 
 
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/drive.file"]  # drive.file: only files Chakra itself creates
+
+
 class GoogleSheets:
     def __init__(self, service_account_path: str) -> None:
         self._path = service_account_path
         self._svc = None
+        self._creds = None
 
     def _service(self):
         if self._svc is None:
@@ -35,7 +42,8 @@ class GoogleSheets:
                 from google.oauth2.service_account import Credentials
                 from googleapiclient.discovery import build
 
-                creds = Credentials.from_service_account_file(self._path, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+                creds = Credentials.from_service_account_file(self._path, scopes=SCOPES)
+                self._creds = creds
                 self._svc = build("sheets", "v4", credentials=creds, cache_discovery=False).spreadsheets()
             except Exception as e:  # missing file, bad key, missing library
                 raise ChakraError("sheets_unavailable", f"cannot open Google Sheets: {type(e).__name__}") from e
@@ -78,6 +86,34 @@ class GoogleSheets:
             return True
 
         return self._do(tab, "create", go)
+
+    def tab_names(self, spreadsheet_id: str) -> list[str]:
+        meta = self._do("", "list tabs of", lambda s: s.get(spreadsheetId=spreadsheet_id, fields="sheets.properties.title").execute())
+        return [x["properties"]["title"] for x in meta.get("sheets", [])]
+
+    def create_spreadsheet(self, title: str) -> str:
+        def go(s):
+            try:
+                return s.create(body={"properties": {"title": title}}, fields="spreadsheetId").execute()
+            except Exception as e:
+                if getattr(getattr(e, "resp", None), "status", None) == 403:
+                    who = getattr(self._creds, "service_account_email", "the service account")
+                    raise ChakraError("sheets_forbidden", f"Google does not let {who} create spreadsheets. Create one in Google Sheets, "
+                                      "share it with that address (Editor), then link it instead.") from e
+                raise
+
+        return self._do(title, "create", go)["spreadsheetId"]
+
+    def share(self, spreadsheet_id: str, emails: list[str]) -> None:
+        def go(_):
+            from googleapiclient.discovery import build
+
+            drive = build("drive", "v3", credentials=self._creds, cache_discovery=False).permissions()
+            for e in emails:
+                drive.create(fileId=spreadsheet_id, body={"type": "user", "role": "writer", "emailAddress": e},
+                             sendNotificationEmail=False).execute()
+
+        self._do("", "share", go)
 
     def delete_rows(self, spreadsheet_id: str, tab: str, indexes: list[int]) -> None:
         if not indexes:

@@ -1,22 +1,46 @@
 // The Chakra shell: signs the user in, lists the installed apps they may open, and runs each in its own window
 // with the Chakra bridge. Apps never touch the CLI directly; their appId is set here, per window.
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { prepareAppHost, registerAppHost, registerChakra } from '../library/main'
 import type { AppHost } from '../library/main'
 
-const hostAppId = process.env.CHAKRA_HOST_APP_ID ?? 'APP001' // Chakra's own row in the sheet's App tab
 const resources = app.isPackaged ? process.resourcesPath : process.env.CHAKRA_RESOURCES_DIR ?? process.cwd()
-const appsDir = process.env.CHAKRA_APPS_DIR ?? join(resources, 'apps')
-const bundledCli = process.env.CHAKRA_CLI ?? join(resources, 'Chakra-CLI', process.platform === 'win32' ? 'chakra.exe' : 'chakra')
+// One Chakra ships several variants (Dharma, Karma), each a folder of apps under apps/ with a variant.json. Launch picks one
+// (`--variant=<name>` or CHAKRA_VARIANT), and each runs as its own application with its own name and user-data folder.
+const appsRoot = process.env.CHAKRA_APPS_DIR ?? join(resources, 'apps')
+const shipped = existsSync(appsRoot) ? readdirSync(appsRoot).filter((d) => existsSync(join(appsRoot, d, 'variant.json'))).sort() : []
+const asked = process.argv.find((a) => a.startsWith('--variant='))?.slice('--variant='.length) ?? process.env.CHAKRA_VARIANT
+const variant = asked && shipped.includes(asked) ? asked : shipped[0]
+const appsDir = variant ? join(appsRoot, variant) : appsRoot
+const meta: { name?: string; hostAppName?: string } = variant ? JSON.parse(readFileSync(join(appsDir, 'variant.json'), 'utf8')) : {}
+if (meta.name) app.setName(meta.name)
+const hostAppName = process.env.CHAKRA_HOST_APP_NAME ?? meta.hostAppName ?? 'Chakra' // the variant's own row in the sheet's App tab, found by name (its id is read from the synced sheet)
+const exe = process.platform === 'win32' ? 'chakra.exe' : 'chakra'
+// Dev runs read the repo .env (the one place all settings live); a packaged CLI keeps its own config/.env.
+const devEnv = [join(process.cwd(), '..', '.env'), join(process.cwd(), '.env')].find(existsSync)
+if (devEnv) {
+  for (const line of readFileSync(devEnv, 'utf8').split(/\r?\n/)) {
+    const m = /^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^(["'])(.*)\1$/, '$2')
+  }
+}
+// The CLI installed with the app, else (dev) the one scripts/build.py wrote under CHAKRA_DEV_DIR.
+const cliDirs = [join(resources, 'Chakra-CLI'), process.env.CHAKRA_DEV_DIR && join(process.env.CHAKRA_DEV_DIR, 'Chakra', 'Chakra-CLI')]
+const bundledCli = process.env.CHAKRA_CLI ?? cliDirs.filter((d): d is string => !!d).map((d) => join(d, exe)).find(existsSync) ?? join(resources, 'Chakra-CLI', exe)
+if (!process.env.CHAKRA_ENV_FILE) {
+  const envFile = [join(bundledCli, '..', 'config', '.env'), devEnv].find((f) => f && existsSync(f))
+  if (envFile) process.env.CHAKRA_ENV_FILE = envFile // connection.ts passes it on to the CLI session
+}
 const preload = join(__dirname, '../preload/index.js')
 
 prepareAppHost()
 const ref: { host?: AppHost } = {}
 const chakra = registerChakra({
-  appId: (sender) => ref.host?.appIdFor(sender) ?? hostAppId,
-  allow: (op, sender) => op !== 'prefs.set' || !ref.host?.isApp(sender), // theme and language are changed in Chakra only
+  appId: (sender) => ref.host?.appIdFor(sender) ?? '',
+  hostName: hostAppName,
+  allow: (op, sender) => (op !== 'prefs.set' && op !== 'sync.clear') || !ref.host?.isApp(sender), // theme, language and cache clearing are Chakra-only
   defaultCliPath: existsSync(bundledCli) ? bundledCli : undefined,
   chooseFile: async () => {
     const options = { properties: ['openFile' as const], filters: process.platform === 'win32' ? [{ name: 'chakra', extensions: ['exe'] }] : [] }
@@ -25,13 +49,13 @@ const chakra = registerChakra({
   }
 })
 let win: BrowserWindow | null = null
-ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppId, cliPath: chakra.cliPath, preload, window: () => win })
+ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win })
 
 app.whenReady().then(() => {
   win = new BrowserWindow({
     width: 1280,
     height: 800,
-    title: 'Chakra',
+    title: app.getName(),
     webPreferences: { preload, contextIsolation: true, sandbox: true }
   })
   if (process.env['ELECTRON_RENDERER_URL']) void win.loadURL(process.env['ELECTRON_RENDERER_URL'])

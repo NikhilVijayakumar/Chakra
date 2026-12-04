@@ -11,6 +11,7 @@
   "apps": {
     "app_content": "apps",
     "app_id": "id",
+    "app_name": "name",
     "app_status": "status",
     "active_value": "active"
   },
@@ -141,11 +142,10 @@
       "key": [
         "id"
       ],
+      "feature": "registry",
       "columns": [
         "id",
         "name",
-        "clone_url",
-        "commit_hash",
         "status"
       ],
       "writable": true,
@@ -161,6 +161,7 @@
         "employee_id",
         "app_id"
       ],
+      "feature": "registry",
       "columns": [
         "employee_id",
         "app_id",
@@ -188,6 +189,7 @@
         "app_id",
         "team_id"
       ],
+      "feature": "registry",
       "columns": [
         "app_id",
         "team_id",

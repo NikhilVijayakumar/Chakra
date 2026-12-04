@@ -81,3 +81,45 @@ def test_failed_month_is_reported_and_dirty_survives_offline(env):
     assert out["ok"] is False and out["error"]["code"] == "sheets_unavailable"
     env.sheets.offline = False
     assert a(env, "get", year=2026)["data"]["dirty"] == 1
+
+
+def test_status_reports_unset_then_complete_then_unreachable(env):
+    env.call("sync", "run")
+    s = a(env, "status", year=2026)["data"]
+    assert s["configured"] is False and s["reachable"] is False and len(s["missing"]) == 12
+    a(env, "init-year", year=2026, spreadsheetId="year26")
+    s = a(env, "status", year=2026)["data"]
+    assert s["configured"] and s["reachable"] and s["missing"] == [] and s["spreadsheetId"] == "year26"
+    del env.sheets.tabs["Mar"]
+    assert a(env, "status", year=2026)["data"]["missing"] == ["Mar"]
+    env.sheets.offline = True
+    s = a(env, "status", year=2026)["data"]
+    assert s["configured"] and s["reachable"] is False and s["error"]
+
+
+def test_init_year_can_create_and_share_the_spreadsheet(env):
+    env.call("sync", "run")
+    out = a(env, "init-year", year=2027, create=True, shareWith=["me@x.com", "not-an-email"])["data"]
+    assert out["createdSheet"] and out["spreadsheetId"] == "new-Attendance-2027" and out["created"][0] == "Jan"
+    assert ("create", "Attendance 2027", None) in env.sheets.writes and ("share", "new-Attendance-2027", ["me@x.com"]) in env.sheets.writes
+    assert a(env, "status", year=2027)["data"]["spreadsheetId"] == "new-Attendance-2027"
+    again = a(env, "init-year", year=2027, create=True)["data"]  # already set: nothing new is created
+    assert again["createdSheet"] is False and again["created"] == []
+    assert a(env, "init-year", year=2028)["error"]["code"] == "invalid_request"  # neither an id nor create
+
+
+def test_an_automatic_attendance_sync_is_skipped_while_fresh_unless_edits_wait(env):
+    setup(env)
+    assert not a(env, "sync", year=2026)["data"].get("skipped")
+    env.clock[0] += 10
+    assert a(env, "sync", year=2026, maxAgeSeconds=120)["data"]["skipped"]
+    a(env, "set", employeeId="e1", date="2026-01-05", key="P")
+    out = a(env, "sync", year=2026, maxAgeSeconds=120)["data"]
+    assert not out.get("skipped") and out["pushed"] == 1  # an unpushed edit always syncs
+
+
+def test_status_can_skip_the_sheets_call(env):
+    setup(env)
+    env.sheets.offline = True  # a full check would report unreachable; the cheap one never asks
+    s = a(env, "status", year=2026, check=False)["data"]
+    assert s["configured"] and s["reachable"] is None and s["spreadsheetId"] == "year26"

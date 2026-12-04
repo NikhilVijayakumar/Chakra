@@ -1,6 +1,7 @@
 import { Alert, Box, Button, Link, Stack, TextField, Typography } from '@mui/material'
 import type { User } from '../shared/contract'
 import { useLogin } from './hooks'
+import { PasswordField } from './PasswordField'
 import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
@@ -22,7 +23,7 @@ export const LoginScreen = ({ strings: stringsProp, onLogin, onForgot }: { strin
       <Stack component="form" spacing={2} sx={{ width: 360 }} onSubmit={(e) => { e.preventDefault(); void l.submit() }}>
         <Typography variant="h5">{strings.loginTitle}</Typography>
         <TextField label={strings.email} type="email" value={l.email} onChange={(e) => l.setEmail(e.target.value)} autoComplete="username" />
-        <TextField label={strings.password} type="password" value={l.password} onChange={(e) => l.setPassword(e.target.value)} autoComplete="current-password" />
+        <PasswordField label={strings.password} value={l.password} onChange={(e) => l.setPassword(e.target.value)} autoComplete="current-password" />
         {l.lockSeconds > 0 && <Alert severity="warning">{strings.locked.replace('{s}', String(l.lockSeconds))}</Alert>}
         {l.error && l.lockSeconds <= 0 && <Alert severity="error">{l.error}</Alert>}
         <Button type="submit" variant="contained" disabled={l.busy || l.lockSeconds > 0}>{strings.signIn}</Button>

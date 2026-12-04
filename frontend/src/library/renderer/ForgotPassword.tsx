@@ -1,5 +1,7 @@
 import { Alert, Box, Button, Stack, TextField, Typography } from '@mui/material'
+import { useState } from 'react'
 import { useForgotPassword } from './hooks'
+import { PasswordField } from './PasswordField'
 import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
@@ -7,6 +9,8 @@ import type { Strings } from './strings'
 export const ForgotPassword = ({ strings: stringsProp, onBack }: { strings?: Strings; onBack: () => void }) => {
   const strings = useStrings(stringsProp)
   const f = useForgotPassword()
+  const [confirm, setConfirm] = useState('')
+  const mismatch = confirm !== '' && confirm !== f.password
   return (
     <Box sx={{ minHeight: '100vh', display: 'grid', placeItems: 'center', p: 3 }} data-testid="forgot">
       <Stack spacing={2} sx={{ width: 360 }}>
@@ -21,8 +25,10 @@ export const ForgotPassword = ({ strings: stringsProp, onBack }: { strings?: Str
           <Button onClick={() => void f.sendOtp()} disabled={f.busy}>{strings.sendOtp}</Button>
         </>}
         {f.step === 'password' && <>
-          <TextField label={strings.newPassword} type="password" value={f.password} onChange={(e) => f.setPassword(e.target.value)} autoComplete="new-password" />
-          <Button variant="contained" disabled={f.busy || !f.password} onClick={() => void f.reset()}>{strings.resetPassword}</Button>
+          <PasswordField label={strings.newPassword} value={f.password} onChange={(e) => f.setPassword(e.target.value)} autoComplete="new-password" />
+          <PasswordField label={strings.confirmPassword} value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password"
+            error={mismatch} helperText={mismatch ? strings.passwordMismatch : undefined} />
+          <Button variant="contained" disabled={f.busy || !f.password || confirm !== f.password} onClick={() => void f.reset()}>{strings.resetPassword}</Button>
         </>}
         {f.step === 'done' && <Alert severity="success">{strings.resetDone}</Alert>}
         {f.error && <Alert severity="error">{f.error}</Alert>}

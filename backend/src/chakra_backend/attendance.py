@@ -11,6 +11,7 @@ import json
 from datetime import date
 
 from . import appfeatures
+from . import sync as sync_mod
 from . import db as dbm
 from .errors import ChakraError
 
@@ -127,6 +128,8 @@ def sync(ctx, req: dict) -> dict:
     _allowed(ctx, req)
     year = _year(req)
     sid = _sheet_id(ctx, year)
+    if not ctx.db.execute("SELECT 1 FROM attendance WHERE year=? AND is_dirty=1", (year,)).fetchone() and sync_mod.fresh(ctx, [f"attendance:{year}"], req.get("maxAgeSeconds")):
+        return {"year": year, "pushed": 0, "months": 0, "errors": [], "pendingLeft": 0, "skipped": True}  # fresh and nothing to push
     pushed = _push(ctx, sid, year)
     months, errors = 0, []
     for month in range(1, 13):
@@ -136,16 +139,45 @@ def sync(ctx, req: dict) -> dict:
         except ChakraError as e:
             errors.append({"month": month, "message": e.message})
     left = ctx.db.execute("SELECT COUNT(*) FROM attendance WHERE year=? AND is_dirty=1", (year,)).fetchone()[0]
+    if not errors:  # remembered so an automatic sync can skip while this is fresh
+        ctx.db.execute("INSERT OR REPLACE INTO sync_meta VALUES (?,?,?,NULL)", (f"attendance:{year}", ctx.now(), months))
+        ctx.db.commit()
     return {"year": year, "pushed": pushed, "months": months, "errors": errors, "pendingLeft": left}
 
 
+def status(ctx, req: dict) -> dict:
+    """Is the year's attendance spreadsheet set, reachable, and complete (every month tab present)?"""
+    _allowed(ctx, req)
+    year = _year(req)
+    sid = _map(ctx).get(str(year))
+    dirty = ctx.db.execute("SELECT COUNT(*) FROM attendance WHERE year=? AND is_dirty=1", (year,)).fetchone()[0]
+    if not sid:
+        return {"year": year, "configured": False, "spreadsheetId": None, "reachable": False, "missing": MONTHS, "dirty": dirty}
+    if req.get("check") is False:  # cheap: is a year set at all? (no Sheets call, so reachability and tabs are unknown)
+        return {"year": year, "configured": True, "spreadsheetId": sid, "reachable": None, "missing": [], "dirty": dirty}
+    try:
+        have = set(ctx.sheets.tab_names(sid))
+    except ChakraError as e:
+        return {"year": year, "configured": True, "spreadsheetId": sid, "reachable": False, "missing": [], "dirty": dirty, "error": e.message}
+    return {"year": year, "configured": True, "spreadsheetId": sid, "reachable": True, "missing": [m for m in MONTHS if m not in have], "dirty": dirty}
+
+
 def init_year(ctx, req: dict) -> dict:
-    """Point a year at a spreadsheet and create any missing month tab with its header and employee rows."""
+    """Point a year at a spreadsheet and create any missing month tab with its header and employee rows.
+    With `create: true` and no spreadsheet yet, Chakra first creates the spreadsheet and shares it with `shareWith`."""
     _allowed(ctx, req)
     year = _year(req)
     sid = req.get("spreadsheetId") or _map(ctx).get(str(year))
+    created_sheet = False
+    if (not isinstance(sid, str) or not sid) and req.get("create") is True:
+        sid = ctx.sheets.create_spreadsheet(f"Attendance {year}")
+        created_sheet = True
+        emails = [e.strip() for e in req.get("shareWith") or [] if isinstance(e, str) and "@" in e]
+        if emails:
+            ctx.sheets.share(sid, emails)
+        ctx.settings.set("attendance_sheets", {**_map(ctx), str(year): sid})  # remember it before the tabs, so a retry reuses it
     if not isinstance(sid, str) or not sid:
-        raise ChakraError("invalid_request", "spreadsheetId is required for a year that is not set")
+        raise ChakraError("invalid_request", "spreadsheetId is required for a year that is not set (or pass create: true)")
     people = [r["id"] for r in dbm.effective_rows(ctx.db, ctx.registry.get("employees"))
               if str(r.get("status", "")).lower() == "active"]
     created = []
@@ -154,4 +186,4 @@ def init_year(ctx, req: dict) -> dict:
             ctx.sheets.append_rows(sid, MONTHS[month - 1], [[p] for p in people])
             created.append(MONTHS[month - 1])
     ctx.settings.set("attendance_sheets", {**_map(ctx), str(year): sid})
-    return {"year": year, "created": created}
+    return {"year": year, "created": created, "spreadsheetId": sid, "createdSheet": created_sheet}

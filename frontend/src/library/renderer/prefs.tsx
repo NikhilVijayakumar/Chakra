@@ -4,7 +4,7 @@ import type { Prefs } from '../shared/contract'
 import { defaultStrings, setActiveLanguage, stringsFor } from './strings'
 import type { Strings } from './strings'
 
-const DEFAULT: Prefs = { theme: 'light', language: 'en' }
+const DEFAULT: Prefs = { theme: 'dark', language: 'en' }
 
 interface PrefsValue extends Prefs {
   setTheme: (t: Prefs['theme']) => void

@@ -56,6 +56,23 @@ export interface AttendanceCell {
   day: number
   key: string
 }
+/** Is the year's attendance spreadsheet set, reachable and complete? */
+export interface AttendanceStatus {
+  year: number
+  configured: boolean
+  spreadsheetId: string | null
+  reachable: boolean
+  /** Month tabs (Jan..Dec) the spreadsheet does not have yet. */
+  missing: string[]
+  dirty: number
+  error?: string
+}
+export interface AttendanceInitResult {
+  year: number
+  created: string[]
+  spreadsheetId: string
+  createdSheet: boolean
+}
 export interface AttendanceSyncResult {
   year: number
   pushed: number
@@ -87,8 +104,14 @@ export interface LaunchableApp {
   id: string
   name: string
   version: string
+  /** One or two sentences, from the app's about/about.json ('' when it has none). */
+  description: string
+  /** The in-depth write-up, markdown, from the app's about folder ('' when it has none). */
+  overview: string
+  /** The app's icon as a data URL, or null (the launcher then shows its initial). */
+  icon: string | null
 }
-/** Who an embedded app runs for: its own id in the sheet and the signed-in user (null in the host window). */
+/** Who an embedded app runs for: its id from the synced sheet ('' in the host window) and the signed-in user (null in the host window). */
 export interface AppSession {
   appId: string
   user: User | null
@@ -114,6 +137,7 @@ export const OPS = {
   'auth.resetPassword': ['auth', 'reset-password'],
   'sync.run': ['sync', 'run'],
   'sync.status': ['sync', 'status'],
+  'sync.clear': ['sync', 'clear'],
   'app.info': ['app', 'info'],
   'app.can': ['app', 'can'],
   'content.get': ['content', 'get'],
@@ -128,6 +152,7 @@ export const OPS = {
   'quarantine.fix': ['quarantine', 'fix'],
   'quarantine.deleteRecord': ['quarantine', 'delete-record'],
   'quarantine.scan': ['quarantine', 'scan'],
+  'attendance.status': ['attendance', 'status'],
   'attendance.get': ['attendance', 'get'],
   'attendance.set': ['attendance', 'set'],
   'attendance.sync': ['attendance', 'sync'],

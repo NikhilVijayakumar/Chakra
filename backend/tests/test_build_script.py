@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import json
 import pytest
 
 
@@ -105,43 +106,76 @@ def test_configured_chakra_folder_is_not_duplicated(tmp_path, monkeypatch):
     assert build.out_dir("CLI", None) == (tmp_path / "Chakra").resolve()
 
 
-def _app(tmp_path, name, manifest):
+def _app(tmp_path, name):
     src = tmp_path / name
     (src / "node_modules").mkdir(parents=True)
     (src / "package.json").write_text('{"version": "3.2.1"}', encoding="utf-8")
-    if manifest is not None:
-        (src / "chakra-app.json").write_text(manifest if isinstance(manifest, str) else __import__("json").dumps(manifest), encoding="utf-8")
     return src
 
 
-def test_apps_are_built_into_the_apps_folder_and_unadapted_apps_are_skipped(tmp_path, monkeypatch):
-    good = _app(tmp_path, "rita", {"id": "APP003", "name": "Rita"})
-    _app(tmp_path, "plain", None)
-    _app(tmp_path, "badid", {"id": "../x", "name": "X"})
-    monkeypatch.setenv("CHAKRA_APPS_SRC_DIR", str(tmp_path))
-    monkeypatch.setenv("CHAKRA_APPS", "rita,plain,badid,missing")
-    monkeypatch.setattr(build.shutil, "which", lambda name: "npm")
-    ran = []
+def _variant(monkeypatch, apps):
+    monkeypatch.setattr(build, "variant_config", lambda v: {"name": "Dharma", "hostApp": "Chakra", "apps": apps})
 
-    def fake_run(command, cwd, env=None):
+
+def _script(src, rel="scripts/chakra-build.py"):
+    f = src / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("", encoding="utf-8")
+    return f
+
+
+def _fake_run(ran, entry="index.html"):
+    def run(command, cwd, env=None):
         ran.append((command, cwd))
-        (good / "out" / "renderer").mkdir(parents=True, exist_ok=True)
-        (good / "out" / "renderer" / "index.html").write_text("<html/>", encoding="utf-8")
+        out = Path(command[command.index("--out") + 1])  # the app's script writes its renderer where Chakra says
+        (out / entry).write_text("<html/>", encoding="utf-8")
+    return run
 
-    monkeypatch.setattr(build, "run", fake_run)
+
+def test_each_app_is_built_by_its_own_script_with_env_and_out_then_post_processed(tmp_path, monkeypatch):
+    rita = _app(tmp_path, "rita")
+    script = _script(rita)
+    _variant(monkeypatch, [{"name": "Rita", "script": str(script)}, {"name": "Gone", "script": str(tmp_path / "gone" / "b.py")},
+                           {"name": "Relative", "script": "scripts/chakra-build.py"}])
+    ran = []
+    monkeypatch.setattr(build, "run", _fake_run(ran))
     out = tmp_path / "out"
-    done = build.build_apps(out)
-    assert list(done) == ["APP003"] and [c for c, _ in ran] == [["npm", "run", "build"]]
-    manifest = __import__("json").loads((out / "apps" / "APP003" / "chakra-app.json").read_text(encoding="utf-8"))
-    assert manifest == {"id": "APP003", "name": "Rita", "version": "3.2.1", "entry": "index.html"}
-    assert (out / "apps" / "APP003" / "index.html").is_file()
+    done = build.build_apps(out, "dharma", "pro")
+    (command, cwd), = ran  # missing and relative scripts are skipped
+    assert list(done) == ["rita"] and cwd == rita / "scripts"  # cwd defaults to the script's folder
+    assert command[:2] == [sys.executable, str(script)] and command[2:4] == ["--env", "pro"] and command[4] == "--out"
+    manifest = json.loads((out / "apps" / "dharma" / "rita" / "chakra-app.json").read_text(encoding="utf-8"))
+    assert manifest == {"name": "Rita", "version": "3.2.1", "entry": "index.html"}  # written by Chakra, not by the app
+    assert (out / "apps" / "dharma" / "rita" / "index.html").is_file()
+    assert json.loads((out / "apps" / "dharma" / "variant.json").read_text(encoding="utf-8")) == {"name": "Dharma", "hostAppName": "Chakra"}
 
 
-def test_app_renderer_must_stay_inside_the_app(tmp_path, monkeypatch):
-    _app(tmp_path, "evil", {"id": "APP9", "name": "E", "renderer": "../../outside"})
-    monkeypatch.setenv("CHAKRA_APPS_SRC_DIR", str(tmp_path))
-    monkeypatch.setenv("CHAKRA_APPS", "evil")
-    monkeypatch.setattr(build.shutil, "which", lambda name: "npm")
-    monkeypatch.setattr(build, "run", lambda *a, **k: None)
+def test_an_explicit_cwd_and_entry_are_used(tmp_path, monkeypatch):
+    electron = _app(tmp_path, "electron-app")
+    script = _script(tmp_path / "tools", "build.ps1")
+    _variant(monkeypatch, [{"name": "Big App", "script": str(script), "cwd": str(electron), "entry": "main.html"}])
+    ran = []
+    monkeypatch.setattr(build, "run", _fake_run(ran, "main.html"))
+    done = build.build_apps(tmp_path / "out", "dharma", "dev")
+    assert list(done) == ["big-app"] and ran[0][1] == electron and ran[0][0][0] == "powershell"
+
+
+def test_a_script_that_builds_nothing_fails_the_build(tmp_path, monkeypatch):
+    _variant(monkeypatch, [{"name": "Lazy", "script": str(_script(_app(tmp_path, "lazy")))}])
+    monkeypatch.setattr(build, "run", lambda *a, **k: None)  # builds nothing
     with pytest.raises(SystemExit):
-        build.build_apps(tmp_path / "out")
+        build.build_apps(tmp_path / "out", "dharma", "dev")
+
+
+def test_a_variant_without_apps_json_or_apps_is_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "variant_config", lambda v: None)
+    assert build.build_apps(tmp_path / "out", "karma", "dev") == {}
+    monkeypatch.setattr(build, "variant_config", lambda v: {"name": "K", "hostApp": "Chakra", "apps": []})
+    assert build.build_apps(tmp_path / "out", "karma", "dev") == {} and not (tmp_path / "out").exists()
+
+
+def test_example_apps_files_show_the_structure():
+    assert build.variants() == ["dharma", "karma"]
+    for v in build.variants():
+        data = json.loads((build.ROOT / "variants" / v / "apps.example.json").read_text(encoding="utf-8"))
+        assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) for a in data["apps"])

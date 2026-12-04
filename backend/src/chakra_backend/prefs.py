@@ -10,7 +10,7 @@ import re
 from .errors import ChakraError
 
 THEMES = ("light", "dark")
-DEFAULTS = {"theme": "light", "language": "en"}
+DEFAULTS = {"theme": "dark", "language": "en"}
 LANGUAGE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
 
 

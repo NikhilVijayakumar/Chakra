@@ -15,8 +15,8 @@ def test_not_synced(env):
 def test_content_allowed_and_denied(synced):
     rows = synced.call("content", "get", {"appId": "app1", "content": "holidays"})["data"]["rows"]
     assert rows[0]["holiday_name"] == "New Year"
-    for c in ("apps", "app_employees"):  # internal contents have no feature
-        assert synced.call("content", "get", {"appId": "app1", "content": c})["error"]["code"] == "feature_denied"
+    for c in ("apps", "app_employees", "app_teams"):  # the registry (Arpana manages it) is the "registry" feature, like any other content
+        assert synced.call("content", "get", {"appId": "app1", "content": c})["ok"]
     assert synced.call("content", "get", {"appId": "app1", "content": "zzz"})["error"]["code"] == "unknown_content"
 
 

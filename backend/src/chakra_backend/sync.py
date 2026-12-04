@@ -150,11 +150,22 @@ def _merge(ctx, sid: str, content) -> int:
     return ctx.db.execute(f"SELECT COUNT(*) FROM c_{content.id} WHERE is_deleted=0").fetchone()[0]
 
 
+def fresh(ctx, content_ids, max_age) -> bool:
+    """Every named content (or attendance year) synced without error within max_age seconds."""
+    if not isinstance(max_age, (int, float)) or isinstance(max_age, bool) or max_age <= 0:
+        return False
+    meta = {r["content"]: r for r in ctx.db.execute("SELECT * FROM sync_meta")}
+    return all(c in meta and meta[c]["synced_at"] and not meta[c]["error"] and ctx.now() - meta[c]["synced_at"] < max_age for c in content_ids)
+
+
 def run(ctx, req: dict) -> dict:
     sid = ctx.settings.get("spreadsheet_id")
     if not sid:
         raise ChakraError("config_missing", "spreadsheet_id is not set")
     target = req.get("target", "all")
+    if target == "all" and dbm.dirty_count(ctx.db, ctx.registry) == 0 and fresh(ctx, ctx.registry.contents, req.get("maxAgeSeconds")):
+        # an automatic sync (an app opening) when the cache is already fresh and nothing waits to be pushed: do nothing, quickly
+        return {"results": [], "pushed": 0, "pendingLeft": 0, "quarantined": quarantine.pending_count(ctx.db), "skipped": True}
     ids = list(ctx.registry.contents) if target == "all" else [ctx.registry.get(target).id]
     results, total = [], 0
     for cid in _order(ctx.registry, ids):
@@ -178,6 +189,17 @@ def run(ctx, req: dict) -> dict:
         ctx.db.commit()
     return {"results": results, "pushed": total, "pendingLeft": dbm.dirty_count(ctx.db, ctx.registry),
             "quarantined": quarantine.pending_count(ctx.db)}
+
+
+def clear(ctx, req: dict) -> dict:
+    """Drop the local copy of every sheet content (and unpushed edits); the next sync rebuilds it from the sheet."""
+    discarded = dbm.dirty_count(ctx.db, ctx.registry)
+    for c in ctx.registry.contents.values():
+        ctx.db.execute(f"DELETE FROM c_{c.id}")
+    for t in ("sync_meta", "attendance", "quarantine"):
+        ctx.db.execute(f"DELETE FROM {t}")
+    ctx.db.commit()
+    return {"cleared": True, "discarded": discarded}
 
 
 def status(ctx, req: dict) -> dict:

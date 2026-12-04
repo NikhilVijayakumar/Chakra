@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { join, resolve, sep } from 'node:path'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { IPC, MAX_TABS, TAB_BAR_HEIGHT } from '../shared/contract'
 import type { AppSession, Envelope, LaunchableApp, TabsState, User } from '../shared/contract'
@@ -12,10 +12,15 @@ export const SCHEME = 'chakra-app'
 const ID = /^[A-Za-z0-9_-]{1,64}$/
 
 export interface InstalledApp {
-  /** The app's id in the sheet's App tab (for example `APP003`). */
-  id: string
+  /** The app's name, which is how it is matched to its row in the sheet's App tab (the id comes from the synced sheet, never the manifest). */
   name: string
+  /** The app's folder name: a stable host for its chakra-app:// URL. */
+  slug: string
   version: string
+  /** About text from `about/about.json` in the app folder (all optional). */
+  description: string
+  overview: string
+  icon: string | null
   /** HTML entry, relative to `dir`. */
   entry: string
   dir: string
@@ -33,12 +38,31 @@ export const resolveAsset = (app: Pick<InstalledApp, 'dir'>, pathname: string): 
   try { return statSync(full).isFile() ? full : null } catch { return null }
 }
 
+const ICON_TYPES: Record<string, string> = { '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' }
+
+/** `about/about.json` ({description, overview, icon}; the last two name files inside `about/`) read into text and a data URL. */
+const readAbout = (dir: string): Pick<InstalledApp, 'description' | 'overview' | 'icon'> => {
+  const about = { description: '', overview: '', icon: null as string | null }
+  try {
+    const meta = JSON.parse(readFileSync(join(dir, 'about', 'about.json'), 'utf8')) as Record<string, unknown>
+    const inside = (name: unknown): string | null => (typeof name === 'string' && name ? resolveAsset({ dir: join(dir, 'about') }, '/' + name) : null)
+    if (typeof meta.description === 'string') about.description = meta.description.trim()
+    const md = inside(meta.overview ?? 'overview.md')
+    if (md && statSync(md).size < 512 * 1024) about.overview = readFileSync(md, 'utf8')
+    const icon = inside(meta.icon)
+    const type = icon && ICON_TYPES[extname(icon).toLowerCase()]
+    if (icon && type && statSync(icon).size < 256 * 1024) about.icon = `data:${type};base64,${readFileSync(icon).toString('base64')}`
+  } catch { /* an app without about info just has none */ }
+  return about
+}
+
 export const readManifest = (dir: string): InstalledApp | null => {
   try {
     const m = JSON.parse(readFileSync(join(dir, MANIFEST), 'utf8')) as Record<string, unknown>
-    if (typeof m.id !== 'string' || !ID.test(m.id) || typeof m.name !== 'string' || !m.name.trim()) return null
+    const slug = basename(dir).toLowerCase()
+    if (!ID.test(slug) || typeof m.name !== 'string' || !m.name.trim()) return null
     const entry = typeof m.entry === 'string' ? m.entry : 'index.html'
-    const app: InstalledApp = { id: m.id, name: m.name, version: typeof m.version === 'string' ? m.version : '', entry, dir }
+    const app: InstalledApp = { slug, name: m.name.trim(), version: typeof m.version === 'string' ? m.version : '', ...readAbout(dir), entry, dir }
     return resolveAsset(app, '/' + entry) ? app : null
   } catch {
     return null
@@ -54,7 +78,7 @@ export const discoverApps = (appsDir: string): InstalledApp[] => {
     const dir = join(appsDir, d)
     try { if (!statSync(dir).isDirectory()) continue } catch { continue }
     const app = readManifest(dir)
-    if (app && !seen.has(app.id)) { seen.add(app.id); apps.push(app) }
+    if (app && !seen.has(app.name.toLowerCase())) { seen.add(app.name.toLowerCase()); apps.push(app) }
   }
   return apps.sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -74,8 +98,8 @@ export interface TabViews {
 export interface AppHostOptions {
   ipc: IpcLike
   appsDir: string
-  /** The host's own id in the sheet (it must be an enabled App). */
-  hostAppId: string
+  /** The host's own name in the sheet's App tab (it must be an enabled App); its id is resolved from the synced sheet. */
+  hostAppName: string
   cliPath: () => Promise<string | null>
   /** Tab views. Defaults to Electron `WebContentsView`s inside the window returned by `window`. */
   views?: TabViews
@@ -84,7 +108,7 @@ export interface AppHostOptions {
 }
 
 export interface AppHost {
-  /** App id for a renderer that sent an IPC call: an embedded app's own id, or the host's id. */
+  /** Sheet app id for a renderer that sent an IPC call: an embedded app's id, or '' for the host window (identified by name). */
   appIdFor: (sender: unknown) => string
   sessionFor: (sender: unknown) => AppSession
   /** True for an embedded app's window; false for the Chakra window itself. */
@@ -114,7 +138,7 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
     ready = true
     protocol.handle(SCHEME, (req: Request) => {
       const url = new URL(req.url)
-      const owner = discoverApps(appsDir).find((a) => a.id.toLowerCase() === url.hostname.toLowerCase())
+      const owner = discoverApps(appsDir).find((a) => a.slug === url.hostname.toLowerCase())
       const file = owner && resolveAsset(owner, url.pathname === '/' ? '/' + owner.entry : url.pathname)
       return file ? net.fetch(pathToFileURL(file).toString()) : new Response('Not found', { status: 404 })
     })
@@ -124,7 +148,7 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
     add: (app) => {
       if (!ready) init()
       const view: View = new WebContentsView({ webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false } })
-      const origin = `${SCHEME}://${app.id.toLowerCase()}/`
+      const origin = `${SCHEME}://${app.slug}/`
       view.webContents.on('will-navigate', (e: { preventDefault(): void }, to: string) => { if (!to.startsWith(origin)) e.preventDefault() })
       view.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https:\/\//.test(url)) void shell.openExternal(url)
@@ -179,13 +203,16 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const launchable = async (userId: string): Promise<Envelope<{ granted: LaunchableApp[]; installed: InstalledApp[] }>> => {
     const cli = await opts.cliPath()
     if (!cli) return fail('cli_unavailable', 'CLI location is not configured')
-    const r = await runCli(cli, 'app', 'list', { appId: opts.hostAppId, employeeId: userId })
+    const r = await runCli(cli, 'app', 'list', { appName: opts.hostAppName, employeeId: userId })
     if (!r.ok) return r
     const installed = discoverApps(opts.appsDir)
-    const names = new Map(installed.map((a) => [a.id, a]))
-    const granted = ((r.data as { apps?: { id: string }[] }).apps ?? [])
-      .filter((a) => names.has(a.id))
-      .map((a) => ({ id: a.id, name: names.get(a.id)!.name, version: names.get(a.id)!.version }))
+    const byName = new Map(installed.map((a) => [a.name.toLowerCase(), a]))
+    const granted = ((r.data as { apps?: { id: string; name: string }[] }).apps ?? [])
+      .filter((a) => byName.has(a.name.trim().toLowerCase()))
+      .map((a) => {
+        const i = byName.get(a.name.trim().toLowerCase())!
+        return { id: a.id, name: a.name, version: i.version, description: i.description, overview: i.overview, icon: i.icon }
+      })
     return { ok: true, data: { granted, installed } }
   }
 
@@ -203,13 +230,14 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (typeof appId !== 'string' || !u || typeof u.id !== 'string') return fail('invalid_request', 'appId and user are required')
     const r = await launchable(u.id)
     if (!r.ok) return r
-    const app = r.data.installed.find((a) => a.id === appId)
-    if (!app || !r.data.granted.some((g) => g.id === appId)) return fail('app_access_denied', 'You do not have access to this app.')
+    const grant = r.data.granted.find((g) => g.id === appId)
+    const app = grant && r.data.installed.find((a) => a.name.toLowerCase() === grant.name.trim().toLowerCase())
+    if (!app || !grant) return fail('app_access_denied', 'You do not have access to this app.')
     if (!tabs.some((t) => t.id === appId)) {
       if (tabs.length >= MAX_TABS) return fail('too_many_tabs', `Close a tab first: at most ${MAX_TABS} apps can be open.`)
       const wc = views.add(app)
-      sessions.set(wc, { appId: app.id, user: u })
-      tabs.push({ id: app.id, name: app.name, wc })
+      sessions.set(wc, { appId: grant.id, user: u })
+      tabs.push({ id: grant.id, name: grant.name, wc })
     }
     active = appId
     change()
@@ -237,7 +265,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     active = null
     return { ok: true, data: change() }
   })
-  const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: opts.hostAppId, user: null }
+  const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: '', user: null }
   opts.ipc.handle(IPC.session, (e) => sessionFor((e as { sender?: unknown })?.sender))
   return { appIdFor: (s) => sessionFor(s).appId, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
 }

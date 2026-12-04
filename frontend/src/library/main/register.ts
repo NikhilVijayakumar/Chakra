@@ -11,6 +11,8 @@ export interface IpcLike {
 export interface RegisterOptions {
   /** Identifies the consuming app to the CLI (availability and feature checks). A function picks it per calling window (a host with embedded apps). */
   appId: string | ((sender: unknown) => string)
+  /** The host's own name in the sheet's App tab; the CLI resolves its id from the synced sheet when `appId` is empty. */
+  hostName?: string
   /** Directory for the CLI location file. Defaults to Electron's userData. */
   configDir?: string
   /** Optional bundled CLI, verified when no user selection exists. */
@@ -36,6 +38,7 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
   const electron = opts.ipc && opts.configDir ? null : require('electron')
   const ipc: IpcLike = opts.ipc ?? electron.ipcMain
   const broadcast = opts.broadcast ?? ((channel: string, data: unknown) => electron?.webContents?.getAllWebContents?.().forEach((c: { send(c: string, d: unknown): void }) => c.send(channel, data)))
+  const inflight = new Map<string, Promise<Envelope<unknown>>>()
   const store = createCliConfigStore(opts.configDir ?? electron.app.getPath('userData'))
 
   // The bundled CLI is checked once per run (it is what a first start and a broken saved location fall back to).
@@ -78,9 +81,21 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
     if (!cliPath) return fail('cli_unavailable', 'CLI location is not configured')
     const body: Record<string, unknown> =
       payload && typeof payload === 'object' && !Array.isArray(payload) ? { ...(payload as object) } : {}
-    if (APP_SCOPED.has(op as Op)) body.appId = typeof opts.appId === 'string' ? opts.appId : opts.appId((e as { sender?: unknown })?.sender) // the renderer cannot choose its app identity
+    if (APP_SCOPED.has(op as Op)) { // the renderer cannot choose its app identity
+      const id = typeof opts.appId === 'string' ? opts.appId : opts.appId((e as { sender?: unknown })?.sender)
+      delete body.appId; delete body.appName
+      if (id) body.appId = id
+      else if (opts.hostName) body.appName = opts.hostName
+    }
     const [group, command] = OPS[op as Op]
-    const r = await runCli(cliPath, group, command, body, LONG_OPS.has(op as Op) ? 180_000 : 30_000)
+    const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, LONG_OPS.has(op as Op) ? 180_000 : 30_000)
+    let r: Envelope<unknown>
+    if (op === 'sync.run' || op === 'attendance.sync') { // several apps opening at once share one running sync instead of queueing one each
+      const key = op + JSON.stringify(body)
+      let running = inflight.get(key)
+      if (!running) { running = go().finally(() => inflight.delete(key)); inflight.set(key, running) }
+      r = await running
+    } else r = await go()
     if (r.ok && op === 'prefs.set') broadcast(IPC.prefsChanged, r.data) // every open app follows the change
     return r
   })
