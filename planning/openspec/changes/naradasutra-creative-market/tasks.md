@@ -1,6 +1,6 @@
 # Implementation Tasks: naradasutra-creative-market
 
-- **Status:** Steps 1.1 and 1.2 done, 1.3 next
+- **Status:** 1.1, 1.2, 1.3a, 1.3a2 done; 1.3 in progress
 
 ## 1. Backend
 - [x] 1.1 Naradasutra CLI skeleton (`backend/`: adhara-sutra application, `meta version|status`, data folder from `NARADASUTRA_HOME` or `CHAKRA_COMMON_DATA/naradasutra`, 5 tests pass), uncommitted in the Naradasutra repo
@@ -9,7 +9,7 @@
 - [x] 1.3a Knowledge notes, read side: `knowledge.py` trimmed of plot and per-project parts, 174 notes (shared, craft, genre packs) in the kit, step ids from `kit/workflow_stages.yaml` (snapshot, workflow order kept because badges follow it), commands `knowledge list|show|catalog|check`; golden test: catalog with badges and every note body identical to KathaSutra's
 - [x] 1.3a2 Notes, write side: `notes.py` (the `note` kind of KathaSutra's assets: propose, activate, rollback, reject, history under `kit-versions`, active edits under `kit-edits`, both in the data folder), commands `note list|show|propose|activate|rollback|reject`; a new note must say where and how it is used; 4 tests
 - [ ] 1.3a3 `marketcontext.knowledge_fit` (needs the market modules); KathaSutra's prompt notes (`prompt_block`, project notes) switch to a reader of the common data; Naradasutra data in the common folder is read by KathaSutra only after the reader exists
-- [ ] 1.3 Market modules (market, marketproject, marketcontext, marketplan, marketwork, marketrelease, domainprompts, domainreports, ipstrategy, pitchopts) with each story-side call resolved as in Seams 3
+- [~] 1.3 Market modules, first group done: `market`, `marketproject`, `marketcontext`, `domainprompts`, `domainreports` copied with their tests (61 pass; the story rules and genre rules joined the kit because the context pack includes them), commands `market list|show|prompt|add|recommend|context|project-*|domain-*|synthesis-prompt`. Left: `marketplan` (673), `marketwork` (965), `ipstrategy` (219), `pitchopts` (227), `marketrelease` (169; plot-linked, stays or splits per the research model)
 - [ ] 1.3b Genre research with freshness (date, refresh due) and notes output
 - [ ] 1.3c Project research for every product (plot, comic, film, game, audio, novel): read-only reader of KathaSutra's pitches, plots and product projects in the common data, areas per release type from its creative layer, the owner's comment in the request, research by area, suggestions with reasons, plot notes for KathaSutra's per-plot propose/activate flow, hard-limit check against the creative layers
 - [ ] 1.4 `import-from-kathasutra` command
