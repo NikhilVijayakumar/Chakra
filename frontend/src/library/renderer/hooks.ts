@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Envelope, HelperInfo, TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
+import type { Envelope, HelperInfo, HelperInput, TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
 import { StateType, useDataState } from '@nikhilvijayakumar/astra'
 import type { ServerResponse } from '@nikhilvijayakumar/astra'
 import { call, callServer, getApi, toServerResponse } from './api'
@@ -262,7 +262,11 @@ export const useHelpers = () => {
     helpers, error,
     start: async (id: string) => { apply(await getApi().helpers.start(id)) },
     stop: async (id: string) => { apply(await getApi().helpers.stop(id)) },
-    log: async (id: string): Promise<string[]> => { const r = await getApi().helpers.log(id); return r.ok ? r.data : [] }
+    log: async (id: string): Promise<string[]> => { const r = await getApi().helpers.log(id); return r.ok ? r.data : [] },
+    /** Resolves to an error message, or null when it worked. */
+    save: async (input: HelperInput): Promise<string | null> => { const r = await getApi().helpers.save(input); apply(r); return r.ok ? null : r.error.message },
+    remove: async (id: string) => { apply(await getApi().helpers.remove(id)) },
+    pick: async (kind: 'file' | 'folder'): Promise<string | null> => { const r = await getApi().helpers.pick(kind); return r.ok ? r.data : null }
   }
 }
 

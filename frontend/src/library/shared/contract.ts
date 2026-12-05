@@ -248,6 +248,10 @@ export interface ChakraApi {
     start(id: string): Promise<Envelope<HelperInfo[]>>
     stop(id: string): Promise<Envelope<HelperInfo[]>>
     log(id: string): Promise<Envelope<string[]>>
+    /** Add (no id) or change one of the owner's own programs, remove one, or choose a program file or folder. */
+    save(input: HelperInput): Promise<Envelope<HelperInfo[]>>
+    remove(id: string): Promise<Envelope<HelperInfo[]>>
+    pick(kind: 'file' | 'folder'): Promise<Envelope<string | null>>
   }
   /** Theme and language. `set` is refused for embedded apps; `onChange` fires in every window after the shell changes them. */
   prefs: {
@@ -272,7 +276,9 @@ export const LANGUAGES: readonly { code: string; label: string }[] = [
 export interface TabInfo { id: string; name: string }
 /** `active` is an app id, or null for the launcher tab. */
 /** A helper program of the variant (ComfyUI, audio.cpp): started and stopped from the Helpers view, never by an app. */
-export interface HelperInfo { id: string; name: string; description: string; url: string | null; state: 'stopped' | 'starting' | 'running' | 'exited'; pid: number | null; exitCode: number | null }
+export interface HelperInfo { id: string; name: string; description: string; url: string | null; command: string; args: string[]; cwd: string; /** Set up for this machine by the variant: cannot be changed in the app. */ builtin: boolean; state: 'stopped' | 'starting' | 'running' | 'exited'; pid: number | null; exitCode: number | null }
+/** What the External apps form sends; `args` is one line of text. */
+export interface HelperInput { id?: string; name: string; description?: string; command: string; args?: string; cwd?: string; url?: string }
 export interface TabsState { tabs: TabInfo[]; active: string | null }
 /** Height in px of the tab strip the shell draws; app views start below it. */
 export const TAB_BAR_HEIGHT = 40
@@ -285,7 +291,7 @@ export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: '
   appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', appInvoke: 'chakra:app:invoke', appEvent: 'chakra:app:event', session: 'chakra:session',
   tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
   tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed',
-  helpersList: 'chakra:helpers:list', helpersStart: 'chakra:helpers:start', helpersStop: 'chakra:helpers:stop', helpersLog: 'chakra:helpers:log' } as const
+  helpersList: 'chakra:helpers:list', helpersStart: 'chakra:helpers:start', helpersStop: 'chakra:helpers:stop', helpersLog: 'chakra:helpers:log', helpersSave: 'chakra:helpers:save', helpersRemove: 'chakra:helpers:remove', helpersPick: 'chakra:helpers:pick' } as const
 
 declare global {
   interface Window {

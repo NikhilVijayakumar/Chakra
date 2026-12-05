@@ -52,8 +52,13 @@ const chakra = registerChakra({
   }
 })
 // Helper programs (ComfyUI, audio.cpp ...) of the variant, from its per-machine helpers.json beside variant.json; they stop with the window
-const helpers = new HelperHost(() => readHelpers(join(appsDir, 'helpers.json')))
-registerHelpers(ipcMain, helpers, (sender) => !ref.host?.isApp(sender))
+// and what the owner adds in the External apps tab, kept in this machine's user data
+const helpers = new HelperHost(() => readHelpers(join(appsDir, 'helpers.json')), undefined, join(app.getPath('userData'), 'external-apps.json'))
+registerHelpers(ipcMain, helpers, (sender) => !ref.host?.isApp(sender), async (kind) => {
+  const options = { properties: [kind === 'folder' ? ('openDirectory' as const) : ('openFile' as const)] }
+  const r = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  return r.canceled ? null : r.filePaths[0] ?? null
+})
 app.on('before-quit', () => { void helpers.stopAll() })
 let win: BrowserWindow | null = null
 ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })

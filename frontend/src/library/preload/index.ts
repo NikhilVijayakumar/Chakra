@@ -24,7 +24,10 @@ export const chakraApi: ChakraApi = {
     list: () => ipcRenderer.invoke(IPC.helpersList),
     start: (id) => ipcRenderer.invoke(IPC.helpersStart, id),
     stop: (id) => ipcRenderer.invoke(IPC.helpersStop, id),
-    log: (id) => ipcRenderer.invoke(IPC.helpersLog, id)
+    log: (id) => ipcRenderer.invoke(IPC.helpersLog, id),
+    save: (input) => ipcRenderer.invoke(IPC.helpersSave, input),
+    remove: (id) => ipcRenderer.invoke(IPC.helpersRemove, id),
+    pick: (kind) => ipcRenderer.invoke(IPC.helpersPick, kind)
   },
   tabs: {
     state: () => ipcRenderer.invoke(IPC.tabsState),

@@ -64,3 +64,32 @@ describe('registerHelpers', () => {
     expect(await handlers.get('chakra:helpers:list')!('shell')).toMatchObject({ ok: true })
   })
 })
+
+describe('the owner’s own external apps', () => {
+  const mk = () => { const file = join(mkdtempSync(join(tmpdir(), 'ext-')), 'external-apps.json'); return { file, host: new HelperHost(() => [server], async () => false, file) } }
+  const input = { name: 'Comfy UI', command: node, args: '-e "console.log(1)" --x', url: 'http://127.0.0.1:8188/' }
+  it('adds with a made id, keeps it across a restart, edits and removes', () => {
+    const { file, host } = mk()
+    const r = host.save(input)
+    expect(r.ok && r.data.map((h) => [h.id, h.builtin])).toEqual([['srv', true], ['comfy-ui', false]])
+    expect(readHelpers(file, 'apps')[0].args).toEqual(['-e', 'console.log(1)', '--x'])
+    expect(new HelperHost(() => [server], undefined, file).list().map((h) => h.id)).toEqual(['srv', 'comfy-ui'])
+    expect(host.save({ ...input, id: 'comfy-ui', name: 'Comfy' }).ok).toBe(true)
+    expect(host.list()[1].name).toBe('Comfy')
+    expect(host.save(input).ok && host.list().map((h) => h.id)).toEqual(['srv', 'comfy-ui', 'comfy-ui-2'])
+    expect(host.remove('comfy-ui').ok).toBe(true)
+  })
+  it('refuses bad input, changing the machine’s own entries and removing a running one', async () => {
+    const { host } = mk()
+    expect(host.save({ ...input, name: ' ' })).toMatchObject({ ok: false, error: { code: 'invalid' } })
+    expect(host.save({ ...input, command: 'run.bat' })).toMatchObject({ ok: false, error: { code: 'invalid' } })
+    expect(host.save({ ...input, url: 'ftp://x' })).toMatchObject({ ok: false, error: { code: 'invalid' } })
+    expect(host.save({ ...input, id: 'srv' })).toMatchObject({ ok: false, error: { code: 'not_found' } })
+    expect(host.remove('srv')).toMatchObject({ ok: false, error: { code: 'not_found' } })
+    host.save({ name: 'Live', command: node, args: '-e "setInterval(()=>{},1000)"' })
+    host.start('live')
+    expect(host.remove('live')).toMatchObject({ ok: false, error: { code: 'running' } })
+    await host.stop('live')
+    expect(host.remove('live').ok).toBe(true)
+  })
+})
