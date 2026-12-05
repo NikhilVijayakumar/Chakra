@@ -30,6 +30,9 @@ Callers inside KathaSutra that must keep working: `creative` is imported by 18 m
 5. **No MCP (decided by the owner)**: agents get no tool server. A workflow step opens a terminal with its predefined prompt (persona, skill, task) and the agent does everything through the CLI. So the kit's skills list no `tools:`, Naradasutra serves no MCP, and KathaSutra's MCP server is not extended; its creative tools go when the screens leave.
 4. **Terminal and agents**: the `market` terminal scope and the manager agent move with the market code; KathaSutra's terminal keeps plot, comic, film and library scopes.
 
+## Knowledge notes (decided by the owner, 2026-12-05)
+The market code picks and creates knowledge notes (`knowledge.py`, notes under `kit/knowledge` and per genre, tagged with workflow steps). Naradasutra defines and owns the notes system, market creates notes in it, and the notes live in Karma's common data, so every Karma app reads them. KathaSutra's note use (prompts for plot, comic and film steps) switches to a read-only reader. Tags that name a workflow step are validated against a snapshot list of step ids (`kit/workflow_stages.yaml`) taken from KathaSutra, since Naradasutra does not carry the comic, film and writing code. Plot-linked market parts (owner-picked pitches tied to plots, plot approval state, start a plot from a pitch) stay in KathaSutra as thin commands over Naradasutra's pitches.
+
 ## Data
 Naradasutra data folder: `<common>/naradasutra/` (creative layers per genre, directions, briefs, market projects, domain reports, release plans, publishing channels). A one-time `import-from-kathasutra` command copies the existing data without deleting it; KathaSutra's copy becomes unused, removed in a later change after the user confirms.
 
