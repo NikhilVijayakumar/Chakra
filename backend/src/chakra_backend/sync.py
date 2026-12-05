@@ -158,18 +158,38 @@ def fresh(ctx, content_ids, max_age) -> bool:
     return all(c in meta and meta[c]["synced_at"] and not meta[c]["error"] and ctx.now() - meta[c]["synced_at"] < max_age for c in content_ids)
 
 
-def run(ctx, req: dict) -> dict:
+def _sid(ctx, content) -> str:
+    """The spreadsheet a content lives in: a local workbook, or the Google master spreadsheet."""
+    if content.store == "local":
+        return "local:" + content.workbook
     sid = ctx.settings.get("spreadsheet_id")
     if not sid:
         raise ChakraError("config_missing", "spreadsheet_id is not set")
+    return sid
+
+
+def run(ctx, req: dict) -> dict:
+    """Sync the Google contents (all, or the one named). Studio contents are synced by `run_local`."""
     target = req.get("target", "all")
-    if target == "all" and dbm.dirty_count(ctx.db, ctx.registry) == 0 and fresh(ctx, ctx.registry.contents, req.get("maxAgeSeconds")):
+    if target == "all" and dbm.dirty_count(ctx.db, ctx.registry) == 0 and fresh(ctx, ctx.registry.google(), req.get("maxAgeSeconds")):
         # an automatic sync (an app opening) when the cache is already fresh and nothing waits to be pushed: do nothing, quickly
         return {"results": [], "pushed": 0, "pendingLeft": 0, "quarantined": quarantine.pending_count(ctx.db), "skipped": True}
-    ids = list(ctx.registry.contents) if target == "all" else [ctx.registry.get(target).id]
+    ids = list(ctx.registry.google()) if target == "all" else [ctx.registry.get(target).id]
+    return _sync(ctx, ids)
+
+
+def run_local(ctx, req: dict) -> dict:
+    """Sync the studio's local contents with their workbooks; never touches Google."""
+    return _sync(ctx, list(ctx.registry.local()), local=True)
+
+
+def _sync(ctx, ids: list[str], *, local: bool = False) -> dict:
+    for cid in ids:
+        _sid(ctx, ctx.registry.contents[cid])  # fail before any work when a needed setting is missing
     results, total = [], 0
     for cid in _order(ctx.registry, ids):
         c = ctx.registry.contents[cid]
+        sid = _sid(ctx, c)
         pushed = 0
         try:
             if c.ensure:
@@ -189,17 +209,19 @@ def run(ctx, req: dict) -> dict:
             )
             results.append({"target": cid, "rows": 0, "ok": False, "pushed": pushed, "message": e.message})
         ctx.db.commit()
-    return {"results": results, "pushed": total, "pendingLeft": dbm.dirty_count(ctx.db, ctx.registry),
+    return {"results": results, "pushed": total, "pendingLeft": dbm.dirty_count(ctx.db, ctx.registry, local=local),
             "quarantined": quarantine.pending_count(ctx.db)}
 
 
 def clear(ctx, req: dict) -> dict:
     """Drop the local copy of every sheet content (and unpushed edits); the next sync rebuilds it from the sheet."""
     discarded = dbm.dirty_count(ctx.db, ctx.registry)
-    for c in ctx.registry.contents.values():
+    for c in ctx.registry.google().values():  # the studio's local contents are not a copy of a sheet
         ctx.db.execute(f"DELETE FROM c_{c.id}")
-    for t in ("sync_meta", "attendance", "quarantine", "project_rows"):
+    for t in ("sync_meta", "attendance", "quarantine"):
         ctx.db.execute(f"DELETE FROM {t}")
+    # company project rows are a copy of their sheets; a studio project's unpushed rows are not, so they stay
+    ctx.db.execute("DELETE FROM project_rows WHERE project_id NOT IN (SELECT id FROM c_studio_projects)")
     ctx.db.commit()
     return {"cleared": True, "discarded": discarded}
 
@@ -207,7 +229,7 @@ def clear(ctx, req: dict) -> dict:
 def status(ctx, req: dict) -> dict:
     meta = {r["content"]: r for r in ctx.db.execute("SELECT * FROM sync_meta")}
     contents = []
-    for cid, c in ctx.registry.contents.items():
+    for cid, c in ctx.registry.google().items():
         m = meta.get(cid)
         ok = bool(m and m["synced_at"] and not m["error"])
         contents.append({"id": cid, "synced": ok, "rowCount": m["row_count"] if m and m["row_count"] is not None else 0,

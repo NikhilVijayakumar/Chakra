@@ -20,7 +20,9 @@ from .googleuser import GoogleUser
 from .mailer import AgentMailer, Mailer
 from .registry import Registry, load
 from .settings import Settings, load_env
+from .localsheets import LocalSheets, RoutingSheets
 from .sheets import GoogleSheets, SheetsClient
+from .studio import studio_root
 
 _LOG = logging.getLogger(__name__)
 
@@ -34,15 +36,19 @@ class Context:
     mailer: Mailer
     now: Any = time.time
     drive: Any = None  # a person's Google account, for creating files only (googleuser.GoogleUser)
+    scope: str | None = None  # the studio app a call is confined to (set from the calling app); None: the CLI on this machine, unconfined
+    space: Any = None  # projects.Space of the project commands being run; None is the company space
 
 
 def default_context() -> Context:
     load_env()
     s = Settings()
     reg = load()
-    return Context(s, reg, dbm.connect(s.home / "chakra.sqlite", reg),
-                   GoogleSheets(s.get("service_account_path") or ""),
-                   AgentMailer(s.get("agentmail_api_key"), s.get("agentmail_inbox_id")), drive=GoogleUser(s))
+    db = dbm.connect(s.home / "chakra.sqlite", reg)
+    ctx = Context(s, reg, db, None, AgentMailer(s.get("agentmail_api_key"), s.get("agentmail_inbox_id")), drive=GoogleUser(s))
+    # local ids (`local:...`) go to the studio workbooks, everything else to Google
+    ctx.sheets = RoutingSheets(GoogleSheets(s.get("service_account_path") or ""), LocalSheets(lambda: studio_root(ctx)))
+    return ctx
 
 
 async def _dispatch(group: str, command: str, req: dict[str, Any], ctx_factory) -> dict[str, Any]:

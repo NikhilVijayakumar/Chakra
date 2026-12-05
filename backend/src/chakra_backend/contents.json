@@ -356,6 +356,335 @@
         }
       ],
       "feature": "projects"
+    },
+    {
+      "id": "role_templates",
+      "tab": "RoleTemplate",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "app",
+        "section",
+        "category",
+        "department",
+        "level",
+        "reports_to_level",
+        "goal_template",
+        "skill_ids",
+        "rubric",
+        "source",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "RT",
+      "required": [
+        "name",
+        "app",
+        "section",
+        "department",
+        "level"
+      ]
+    },
+    {
+      "id": "task_templates",
+      "tab": "TaskTemplate",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "role_template_id",
+        "title",
+        "objective",
+        "skill_ids",
+        "tools",
+        "input_spec",
+        "output_schema",
+        "acceptance",
+        "validation_rules",
+        "runtimes",
+        "retry_max",
+        "reviewer_role_id",
+        "source",
+        "needs_decomposition",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "TT",
+      "required": [
+        "role_template_id",
+        "title"
+      ],
+      "relations": [
+        {
+          "column": "role_template_id",
+          "content": "role_templates"
+        },
+        {
+          "column": "reviewer_role_id",
+          "content": "role_templates"
+        }
+      ],
+      "integers": [
+        "retry_max"
+      ]
+    },
+    {
+      "id": "skills",
+      "tab": "Skill",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "source_path",
+        "description",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "SK",
+      "required": [
+        "name"
+      ]
+    },
+    {
+      "id": "port_map",
+      "tab": "PortMap",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "app",
+        "kind",
+        "name",
+        "source",
+        "description",
+        "disposition",
+        "target",
+        "reason"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "required": [
+        "app",
+        "kind",
+        "name"
+      ],
+      "id_prefix": "PM"
+    },
+    {
+      "id": "genre_packs",
+      "tab": "GenrePack",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "description",
+        "knowledge_path",
+        "parameters",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "GP",
+      "required": [
+        "name"
+      ]
+    },
+    {
+      "id": "divisions",
+      "tab": "Division",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "app",
+        "genre_pack_id",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "DIV",
+      "required": [
+        "name",
+        "app",
+        "genre_pack_id"
+      ],
+      "relations": [
+        {
+          "column": "genre_pack_id",
+          "content": "genre_packs"
+        }
+      ]
+    },
+    {
+      "id": "virtual_employees",
+      "tab": "VirtualEmployee",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "division_id",
+        "role_template_id",
+        "app",
+        "section",
+        "department",
+        "level",
+        "reports_to",
+        "goal",
+        "backstory",
+        "status",
+        "knowledge_path",
+        "portrait_path",
+        "portrait_seed",
+        "portrait_prompt"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "VE",
+      "required": [
+        "name",
+        "role_template_id"
+      ],
+      "relations": [
+        {
+          "column": "division_id",
+          "content": "divisions"
+        },
+        {
+          "column": "role_template_id",
+          "content": "role_templates"
+        }
+      ]
+    },
+    {
+      "id": "studio_projects",
+      "tab": "StudioProject",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "spreadsheet_id",
+        "division_id",
+        "creator_id",
+        "status",
+        "reason",
+        "comment"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "SPRJ",
+      "required": [
+        "name",
+        "division_id"
+      ],
+      "relations": [
+        {
+          "column": "division_id",
+          "content": "divisions"
+        }
+      ]
+    },
+    {
+      "id": "studio_project_members",
+      "tab": "StudioProjectMember",
+      "key": [
+        "project_id",
+        "employee_id"
+      ],
+      "columns": [
+        "project_id",
+        "employee_id",
+        "is_product_owner",
+        "allocation",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "required": [
+        "project_id",
+        "employee_id"
+      ],
+      "relations": [
+        {
+          "column": "project_id",
+          "content": "studio_projects"
+        },
+        {
+          "column": "employee_id",
+          "content": "virtual_employees"
+        }
+      ]
+    },
+    {
+      "id": "workflows",
+      "tab": "Workflow",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "name",
+        "app",
+        "section",
+        "description",
+        "input_spec",
+        "steps",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "WF",
+      "required": [
+        "name",
+        "app"
+      ]
     }
   ],
   "_note": "Mirrors data/schema/*.csv (BAVANSMasterSheets). Header match ignores case, spaces, underscores.",
