@@ -96,7 +96,7 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
       body.actorId = who
     }
     const [group, command] = OPS[op as Op]
-    const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, LONG_OPS.has(op as Op) ? 180_000 : 30_000)
+    const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, op === 'studio.taskRun' || op === 'studio.portraitGenerate' ? 900_000 : LONG_OPS.has(op as Op) ? 180_000 : 30_000)
     let r: Envelope<unknown>
     if (op === 'sync.run' || op === 'attendance.sync' || op === 'project.sync') { // several apps opening at once share one running sync instead of queueing one each
       const key = op + JSON.stringify(body)

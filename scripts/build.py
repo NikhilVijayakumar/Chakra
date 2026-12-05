@@ -338,6 +338,9 @@ def script_command(script: Path) -> list[str]:
     return [str(script)]
 
 
+PLACEHOLDER_APPS = {"naradasutra"}  # no code yet, so nothing to build
+
+
 def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
     """Build each app of the variant with its own script, `<script> --env <env> --out <folder>` run in the app's cwd
     (so an Electron app can use its own CLI inside it), then post-process here: check the entry, copy the result into
@@ -380,8 +383,16 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
         own = {}  # `cli` / `main` the app's build script declared in its own chakra-app.json; name and entry stay with apps.json
         if (dest / "chakra-app.json").is_file():
             declared = json.loads((dest / "chakra-app.json").read_text("utf-8"))
-            own = {k: declared[k] for k in ("cli", "main") if k in declared}
+            own = {k: declared[k] for k in ("cli", "main", "backend") if k in declared}
             version = version or declared.get("version", "")  # an app whose package.json is not beside its build script says its own version
+            backend = declared.get("backend")  # the app's own CLI (its backend), built into its folder: it must be there, or the app opens without one
+            if backend is not None:
+                bpath = backend.get("path") if isinstance(backend, dict) else None
+                if not isinstance(bpath, str) or not bpath or not (dest / bpath).is_dir():
+                    sys.exit(f"{name}: chakra-app.json declares a backend ({backend}) that its build did not put in {dest}")
+                print(f"{name}: backend {bpath} ({sum(f.stat().st_size for f in (dest / bpath).rglob('*') if f.is_file()) // 1_000_000} MB)")
+        if not own.get("backend") and not own.get("cli") and name.lower() not in PLACEHOLDER_APPS:
+            print(f"warning: {name} ships no backend (no `backend` or `cli` in its chakra-app.json); it will need one chosen in its Settings")
         (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, **own}, indent=2), encoding="utf-8")
         done[folder] = dest
         print(f"installed {name} ({env}) into {dest}")
@@ -418,12 +429,12 @@ def build_ui(out: Path, dev: bool, no_installer: bool) -> Path:
                 script = out / f"run-{v}.cmd"
                 script.write_text(
                     f"@echo off\r\nrem Starts {v} from the dev build.\r\n"
-                    f'set "CHAKRA_CLI={cli_dir / "chakra.exe"}"\r\nset "CHAKRA_APPS_DIR={apps_dir}"\r\nset "CHAKRA_VARIANT={v}"\r\n'
+                    f'set "CHAKRA_CLI={cli_dir / "chakra.exe"}"\r\nset "CHAKRA_ENV_FILE={cli_dir / "config" / ".env"}"\r\nset "CHAKRA_APPS_DIR={apps_dir}"\r\nset "CHAKRA_VARIANT={v}"\r\n'
                     f'"{electron}" "{fe}" %*\r\n', encoding="utf-8")
             else:
                 script = out / f"run-{v}.sh"
                 script.write_text(
-                    f'#!/bin/sh\nCHAKRA_VARIANT="{v}" CHAKRA_CLI="{cli_dir / "chakra"}" CHAKRA_APPS_DIR="{apps_dir}" exec "{electron}" "{fe}" "$@"\n', encoding="utf-8")
+                    f'#!/bin/sh\nCHAKRA_VARIANT="{v}" CHAKRA_CLI="{cli_dir / "chakra"}" CHAKRA_ENV_FILE="{cli_dir / "config" / ".env"}" CHAKRA_APPS_DIR="{apps_dir}" exec "{electron}" "{fe}" "$@"\n', encoding="utf-8")
                 script.chmod(0o755)
         return out / "run-<variant>.cmd" if WIN else out / "run-<variant>.sh"
     ui_out = out / "Chakra-App"

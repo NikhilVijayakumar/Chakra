@@ -190,19 +190,37 @@ export const OPS = {
   'time.delete': ['time', 'delete'],
   'report.timesheet': ['report', 'timesheet'],
   'report.sprint': ['report', 'sprint'],
+  'studio.status': ['studio', 'status'],
+  'studio.sync': ['studio', 'sync'],
+  'studio.divisionList': ['studio', 'division-list'],
+  'studio.divisionShow': ['studio', 'division-show'],
+  'studio.employeeGet': ['studio', 'employee-get'],
+  'studio.employeeUpdate': ['studio', 'employee-update'],
+  'studio.projectList': ['studio', 'project-list'],
+  'studio.taskList': ['studio', 'task-list'],
+  'studio.worklogList': ['studio', 'worklog-list'],
+  'studio.taskRun': ['studio', 'task-run'],
+  'studio.taskBrief': ['studio', 'task-brief'],
+  'studio.portraitStatus': ['studio', 'portrait-status'],
+  'studio.portraitPrompts': ['studio', 'portrait-prompts'],
+  'studio.portraitGet': ['studio', 'portrait-get'],
+  'studio.portraitGenerate': ['studio', 'portrait-generate'],
+  'studio.workflowList': ['studio', 'workflow-list'],
+  'studio.projectStart': ['studio', 'project-start'],
+  'studio.worklogReport': ['studio', 'worklog-report'],
   'prefs.get': ['prefs', 'get'],
   'prefs.set': ['prefs', 'set']
 } as const
 export type Op = keyof typeof OPS
 /** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
-export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.']
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
   (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
 )
 /** Operations only the Chakra window may run (never an embedded app). */
 export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout'])
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync'])
 
 export interface ChakraApi {
   cli: {

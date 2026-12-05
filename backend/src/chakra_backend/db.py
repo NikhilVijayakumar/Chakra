@@ -71,5 +71,8 @@ def effective_rows(db: sqlite3.Connection, content, where: dict | None = None, *
     return rows
 
 
-def dirty_count(db: sqlite3.Connection, registry: Registry) -> int:
-    return db.execute("SELECT COUNT(*) FROM attendance WHERE is_dirty=1").fetchone()[0] + sum(db.execute(f"SELECT COUNT(*) FROM c_{c.id} WHERE is_dirty=1").fetchone()[0] for c in registry.contents.values())
+def dirty_count(db: sqlite3.Connection, registry: Registry, *, local: bool = False) -> int:
+    """Rows waiting to be pushed: the Google contents and attendance, or with local=True the studio's local contents."""
+    contents = registry.local() if local else registry.google()
+    own = 0 if local else db.execute("SELECT COUNT(*) FROM attendance WHERE is_dirty=1").fetchone()[0]
+    return own + sum(db.execute(f"SELECT COUNT(*) FROM c_{c.id} WHERE is_dirty=1").fetchone()[0] for c in contents.values())

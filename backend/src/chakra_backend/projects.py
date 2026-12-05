@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 
 from . import appfeatures, writes
@@ -37,6 +39,36 @@ ALLOCATION = (25, 100)  # percent of a person's time given to one project
 TASK_EDIT = ("title", "description", "role_id", "assignee_id", "estimate_h", "priority", "status")
 
 
+@dataclass(frozen=True)
+class Space:
+    """Which contents and tabs a project belongs to. COMPANY is the original behaviour; the studio (studio.py) defines its own."""
+    projects: str = "projects"  # master content listing the projects
+    members: str = "project_members"  # master content listing who is in each project
+    people: str = "employees"  # content the members come from
+    feature: str | None = FEATURE  # app feature needed; None: any enabled app (the studio has its own gate)
+    uses_drive: bool = True  # False: no Drive folder, no index mirror
+    po_manages: bool = True  # a member flagged product owner is a manager (the studio: only the creator, the owner, manages)
+    backlog: tuple = tuple(BACKLOG)
+    extra_tabs: tuple = ()  # ((tab name, columns), ...) after the common tabs
+    task_edit: tuple = TASK_EDIT
+    task_fields: Callable | None = None  # (p, record, current) -> extra validated task fields
+
+    @property
+    def tabs(self) -> dict:
+        return {**TABS, "Backlog": list(self.backlog), "Archive": [*self.backlog, "completed_at"], **{t: list(c) for t, c in self.extra_tabs}}
+
+    @property
+    def push_order(self) -> list[str]:
+        return [*PUSH_ORDER, *(t for t, _ in self.extra_tabs)]
+
+
+COMPANY = Space()
+
+
+def _sp(ctx) -> Space:
+    return getattr(ctx, "space", None) or COMPANY
+
+
 # ---- cache rows
 def _kcol(tab: str) -> str:
     return KEY.get(tab, "id")
@@ -47,7 +79,7 @@ def _rows(ctx, pid: str, tab: str, *, live: bool = True) -> list[dict]:
 
 
 def _put(ctx, pid: str, tab: str, rec: dict, *, deleted: bool = False, commit: bool = True) -> None:
-    rec = {c: str(rec.get(c, "")) for c in TABS[tab]}
+    rec = {c: str(rec.get(c, "")) for c in _sp(ctx).tabs[tab]}
     ctx.db.execute("INSERT OR REPLACE INTO project_rows VALUES (?,?,?,?,?,1,?)", (pid, tab, rec[_kcol(tab)], json.dumps(rec), int(ctx.now()), int(deleted)))
     if commit:
         ctx.db.commit()
@@ -69,7 +101,7 @@ def _active(r: dict) -> bool:
 # ---- who and what
 def _pm(ctx, pid: str) -> list[dict]:
     """The project's rows of master `project_members` (every status; local edits included)."""
-    return [r for r in dbm.effective_rows(ctx.db, ctx.registry.get("project_members")) if r["project_id"] == pid]
+    return [r for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).members)) if r["project_id"] == pid]
 
 
 def _is_active(row: dict) -> bool:
@@ -77,11 +109,11 @@ def _is_active(row: dict) -> bool:
 
 
 def _store_member(ctx, rec: dict) -> None:
-    writes.store(ctx, ctx.registry.get("project_members"), rec)
+    writes.store(ctx, ctx.registry.get(_sp(ctx).members), rec)
 
 
 def _employees(ctx) -> dict[str, dict]:
-    return {r["id"]: r for r in dbm.effective_rows(ctx.db, ctx.registry.get("employees"), hide=True)}
+    return {r["id"]: r for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).people), hide=True)}
 
 
 def _person(ctx, emp_id: str, what: str = "employee") -> dict:
@@ -92,8 +124,13 @@ def _person(ctx, emp_id: str, what: str = "employee") -> dict:
 
 
 def _gate(ctx, req: dict) -> str:
+    feature = _sp(ctx).feature
+    if feature is None and not req.get("appId"):  # the studio runs locally: called without an app, the caller is the owner
+        return str(req.get("actorId") or "owner")
     app_id = appfeatures._need(req, "appId")[0]
-    if FEATURE not in appfeatures.info(ctx, {"appId": app_id})["features"]:
+    if feature is None:
+        appfeatures.need_enabled(ctx, req)
+    elif feature not in appfeatures.info(ctx, {"appId": app_id})["features"]:
         raise ChakraError("feature_denied", f"app '{app_id}' may not use projects")
     actor = req.get("actorId")
     if not isinstance(actor, str) or not actor:
@@ -109,12 +146,18 @@ class P:
         pid = req.get("projectId")
         if not isinstance(pid, str) or not pid:
             raise ChakraError("invalid_request", "projectId is required")
-        row = next((r for r in dbm.effective_rows(ctx.db, ctx.registry.get("projects")) if r["id"] == pid), None)
+        row = next((r for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).projects)) if r["id"] == pid), None)
         if not row:
             raise ChakraError("not_found", f"no project '{pid}'")
+        if getattr(ctx, "scope", None) is not None and _sp(ctx).feature is None:  # a studio project of another app does not exist for this one
+            mine = {d["id"] for d in dbm.effective_rows(ctx.db, ctx.registry.get("divisions")) if d["app"] == ctx.scope}
+            if row.get("division_id") not in mine:
+                raise ChakraError("not_found", f"no project '{pid}'")
         self.row, self.id, self.sid = row, pid, row["spreadsheet_id"]
         self.pm = [m for m in _pm(ctx, pid) if _active(m)]
-        self.manager = self.actor == row["creator_id"] or any(m["employee_id"] == self.actor and _truthy(m["is_product_owner"]) for m in self.pm)
+        self.manager = self.actor == row["creator_id"] or (_sp(ctx).po_manages and any(m["employee_id"] == self.actor and _truthy(m["is_product_owner"]) for m in self.pm))
+        if not self.manager and _sp(ctx).feature is None:  # studio: anyone who is not a virtual employee is the owner (approval by a signed-in person comes later)
+            self.manager = not any(r["id"] == self.actor for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).people)))
         self.member = self.manager or any(m["employee_id"] == self.actor for m in self.pm)
         if not (self.manager if manager else self.member):
             raise ChakraError("project_forbidden", "only the project's creator or product owner may do this" if manager else "you are not a member of this project")
@@ -175,7 +218,7 @@ def list_(ctx, req: dict) -> dict:
     """The actor's projects (creator or active member), every status; clients filter by `status`. Master data only."""
     actor = _gate(ctx, req)
     out = []
-    for r in dbm.effective_rows(ctx.db, ctx.registry.get("projects")):
+    for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).projects)):
         pm = [m for m in _pm(ctx, r["id"]) if _active(m)]
         mine = next((m for m in pm if m["employee_id"] == actor), None)
         manager = actor == r["creator_id"] or bool(mine and _truthy(mine["is_product_owner"]))
@@ -191,13 +234,13 @@ def list_(ctx, req: dict) -> dict:
 
 
 def _prepare_tabs(ctx, sid: str) -> list[str]:
-    return [t for t, cols in TABS.items() if ctx.sheets.ensure_tab(sid, t, [*cols, "sync"])]
+    return [t for t, cols in _sp(ctx).tabs.items() if ctx.sheets.ensure_tab(sid, t, [*cols, "sync"])]
 
 
 def create(ctx, req: dict) -> dict:
     actor = _gate(ctx, req)
     name = _text(req, "name", limit=80)
-    if any(r["name"].strip().lower() == name.lower() for r in dbm.effective_rows(ctx.db, ctx.registry.get("projects"))):
+    if any(r["name"].strip().lower() == name.lower() for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).projects))):
         raise ChakraError("validation_failed", f"a project named '{name}' already exists")
     me = _person(ctx, actor, "you")
     po_id = req.get("productOwnerId") or actor
@@ -212,7 +255,7 @@ def create(ctx, req: dict) -> dict:
         sid = ctx.drive.create_spreadsheet(f"{name} Tracker", folder)
         emails = list(dict.fromkeys(e for e in (ctx.sheets.service_email(), me.get("email"), po.get("email")) if e and "@" in e))
         ctx.drive.share(sid, emails)
-    content = ctx.registry.get("projects")
+    content = ctx.registry.get(_sp(ctx).projects)
     pid = writes.next_id(ctx.db, content)
     writes.store(ctx, content, {"id": pid, "name": name, "spreadsheet_id": sid, "folder_id": folder, "creator_id": actor, "status": "active", "reason": "", "comment": ""})
     _store_member(ctx, {"project_id": pid, "employee_id": po_id, "is_product_owner": "TRUE", "allocation": alloc, "status": "active"})
@@ -250,7 +293,7 @@ def update(ctx, req: dict) -> dict:
             raise ChakraError("validation_failed", "status must be active or inactive")
     if "comment" in req:
         rec["comment"] = _text(req, "comment", required=False, limit=500)
-    writes.store(ctx, ctx.registry.get("projects"), rec)
+    writes.store(ctx, ctx.registry.get(_sp(ctx).projects), rec)
     _mirror(ctx, p.actor)
     return {"project": {k: rec[k] for k in ("id", "name", "status", "reason", "comment")}}
 
@@ -261,12 +304,12 @@ def sync(ctx, req: dict) -> dict:
     if not dirty and sync_mod.fresh(ctx, [f"project:{p.id}"], req.get("maxAgeSeconds")):
         return {"projectId": p.id, "pushed": 0, "errors": [], "pendingLeft": 0, "skipped": True}
     pushed, errors = 0, []
-    for tab in PUSH_ORDER:
+    for tab in _sp(ctx).push_order:
         try:
             pushed += _push(ctx, p, tab)
         except ChakraError as e:
             errors.append({"tab": tab, "message": e.message})
-    for tab in TABS:
+    for tab in _sp(ctx).tabs:
         try:
             _pull(ctx, p, tab)
         except ChakraError as e:
@@ -288,7 +331,7 @@ def _push(ctx, p: P, tab: str) -> int:
     rows = ctx.sheets.read(p.sid, tab)
     if not rows:
         raise ChakraError("sheets_unavailable", f"tab '{tab}' is empty")
-    cols = [*TABS[tab], "sync"]
+    cols = [*_sp(ctx).tabs[tab], "sync"]
     idx = sync_mod._index(rows[0], cols)
     ki = idx[cols.index(_kcol(tab))]
     at = {sync_mod._cell(r, ki): i for i, r in enumerate(rows) if i and sync_mod._cell(r, ki)}
@@ -317,14 +360,14 @@ def _pull(ctx, p: P, tab: str) -> None:
     rows = ctx.sheets.read(p.sid, tab)
     if not rows:
         raise ChakraError("sheets_unavailable", f"tab '{tab}' is empty")
-    cols = [*TABS[tab], "sync"]
+    cols = [*_sp(ctx).tabs[tab], "sync"]
     idx = sync_mod._index(rows[0], cols)
     seen: dict[str, tuple[dict, int]] = {}
     for r in rows[1:]:
         rec = {c: sync_mod._cell(r, i) for c, i in zip(cols, idx)}
         key = rec[_kcol(tab)]
         if key and key not in seen:
-            seen[key] = ({c: rec[c] for c in TABS[tab]}, sync_mod._int(rec["sync"]))
+            seen[key] = ({c: rec[c] for c in _sp(ctx).tabs[tab]}, sync_mod._int(rec["sync"]))
     with ctx.db:  # all or nothing per tab; a locally edited row is kept as it is
         keep = {r[0] for r in ctx.db.execute("SELECT row_id FROM project_rows WHERE project_id=? AND tab=? AND is_dirty=1", (p.id, tab))}
         ctx.db.execute("DELETE FROM project_rows WHERE project_id=? AND tab=? AND is_dirty=0", (p.id, tab))
@@ -346,8 +389,8 @@ def members(ctx, req: dict) -> dict:
     p = P(ctx, req, write=False)
     emp, roles_ = _employees(ctx), {r["id"]: r["name"] for r in p.rows("Roles")}
     role_of = {m["employee_id"]: m["role_id"] for m in p.rows("Members")}
-    live = {r["id"] for r in dbm.effective_rows(ctx.db, ctx.registry.get("projects")) if _is_active(r)}
-    mine = [m for m in dbm.effective_rows(ctx.db, ctx.registry.get("project_members")) if _active(m) and m["project_id"] in live]
+    live = {r["id"] for r in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).projects)) if _is_active(r)}
+    mine = [m for m in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).members)) if _active(m) and m["project_id"] in live]
     out = []
     for m in p.pm:
         e = m["employee_id"]
@@ -376,9 +419,9 @@ def is_listed(cell: str, employee_id: str) -> bool:
 
 def _index_rows(ctx) -> list[list[str]]:
     """One row per project: its tracker and the active members' employee ids (removed members are left out)."""
-    pm_all = dbm.effective_rows(ctx.db, ctx.registry.get("project_members"))
+    pm_all = dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).members))
     out = []
-    for pr in sorted(dbm.effective_rows(ctx.db, ctx.registry.get("projects")), key=lambda r: r["id"]):
+    for pr in sorted(dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).projects)), key=lambda r: r["id"]):
         sid = pr.get("spreadsheet_id", "")
         ids = [m["employee_id"] for m in pm_all if m["project_id"] == pr["id"] and _is_active(m)]
         out.append([pr["id"], pr["name"], pr["status"] or "active", sid, f"https://docs.google.com/spreadsheets/d/{sid}" if sid else "", ",".join(ids)])
@@ -405,6 +448,8 @@ def refresh_index(ctx, owner_email: str = "") -> dict:
 
 def _mirror(ctx, actor: str = "") -> None:
     """After a change: update the index, quietly (offline or signed out just leaves it for the next change)."""
+    if not _sp(ctx).uses_drive:
+        return
     try:
         refresh_index(ctx, _employees(ctx).get(actor, {}).get("email", ""))
     except Exception:
@@ -606,7 +651,8 @@ def _task_fields(p: P, rec: dict, cur: dict | None = None) -> dict:
         if rec["status"] not in STATUSES:
             raise ChakraError("validation_failed", f"status must be one of {', '.join(STATUSES)}")
         out["status"] = rec["status"]
-    return out
+    extra = _sp(p.ctx).task_fields
+    return out | (extra(p, rec, cur) if extra else {})
 
 
 def task_add(ctx, req: dict) -> dict:
@@ -616,7 +662,7 @@ def task_add(ctx, req: dict) -> dict:
         raise ChakraError("invalid_request", "record must be an object")
     if not p.manager and ("assignee_id" in rec or "role_id" in rec):
         raise ChakraError("project_forbidden", "only a manager may assign a task or give it a role")
-    row = {c: "" for c in BACKLOG} | {"status": "todo"} | _task_fields(p, rec)
+    row = {c: "" for c in _sp(ctx).backlog} | {"status": "todo"} | _task_fields(p, rec)
     row |= {"id": _next(ctx, p.id, "T", "Backlog", "Archive"), "sprint_id": "", "created_by": p.actor, "created_at": date.fromtimestamp(ctx.now()).isoformat()}
     p.put("Backlog", row)
     return {"task": row}
@@ -632,7 +678,7 @@ def task_update(ctx, req: dict) -> dict:
         raise ChakraError("invalid_request", "record must be an object")
     if not p.manager and ("assignee_id" in rec or "role_id" in rec):
         raise ChakraError("project_forbidden", "only a manager may assign a task or give it a role")
-    row = {**cur, **_task_fields(p, {k: v for k, v in rec.items() if k in TASK_EDIT}, cur)}
+    row = {**cur, **_task_fields(p, {k: v for k, v in rec.items() if k in _sp(ctx).task_edit}, cur)}
     p.put("Backlog", row)
     return {"task": row}
 
