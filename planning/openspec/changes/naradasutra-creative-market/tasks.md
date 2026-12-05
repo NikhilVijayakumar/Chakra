@@ -20,4 +20,4 @@
 | Check | Result | Notes |
 |---|---|---|
 | Creative, direction, brief in Naradasutra | pass | 117 pass, 27 expected failures: 26 were ported from KathaSutra where they already fail (release types film became film-2d/film-3d; listed in `tests/known_stale.txt`) and 1 waits for the market modules. Three argparse CLI tests replaced by `test_commands.py`. |
-| Finding: agent skills name MCP tools | note | the skills in the kit name tools exposed by KathaSutra's MCP server (`ui/src/main/mcp`); a snapshot of the 187 names is in `tests/exposed_tools.txt`. Who serves those tools after the move is open (new seam 5). |
+| No MCP: skills list no tools | pass | owner decision: agents work through the CLI from the step's own prompt. `tools:` removed from the 8 skill files and from `creative.skills` output; the MCP-name test replaced by `assert "tools" not in fm`; the golden test strips `tools` (the one intended difference). 117 pass, 27 expected failures. |

@@ -27,6 +27,7 @@ Callers inside KathaSutra that must keep working: `creative` is imported by 18 m
 1. **Small shared libraries** (`genres`, `paths`, `stepversions`): used by both sides. Decision: Naradasutra gets its own copy of the three, trimmed to what it uses; they are small and stable. Revisit as one shared package only if they start to diverge.
 2. **Story-side callers of `creative`/`direction`**: replaced by one read-only module in KathaSutra, `creativeview`, with the same function names the 18 modules call, reading Naradasutra's data folder (path from `CHAKRA_COMMON_DATA`, setting in standalone). It never writes.
 3. **Core code that calls story modules** (`drafts`, `forms`, `stages`, `kit`, `pitch`, `knowledge`): each call is looked at one by one. A call that only needs a path or a constant is copied; a call that needs story state (a pitch picked becomes a plot) stays in KathaSutra as a thin command that reads Naradasutra output.
+5. **No MCP (decided by the owner)**: agents get no tool server. A workflow step opens a terminal with its predefined prompt (persona, skill, task) and the agent does everything through the CLI. So the kit's skills list no `tools:`, Naradasutra serves no MCP, and KathaSutra's MCP server is not extended; its creative tools go when the screens leave.
 4. **Terminal and agents**: the `market` terminal scope and the manager agent move with the market code; KathaSutra's terminal keeps plot, comic, film and library scopes.
 
 ## Data
