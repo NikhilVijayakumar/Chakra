@@ -1,11 +1,11 @@
 # Implementation Tasks: naradasutra-creative-market
 
-- **Status:** Step 1.1 done, 1.2 next
+- **Status:** Steps 1.1 and 1.2 done, 1.3 next
 
 ## 1. Backend
 - [x] 1.1 Naradasutra CLI skeleton (`backend/`: adhara-sutra application, `meta version|status`, data folder from `NARADASUTRA_HOME` or `CHAKRA_COMMON_DATA/naradasutra`, 5 tests pass), uncommitted in the Naradasutra repo
 - [ ] 1.1b `scripts/chakra-build.py` for the app (frozen CLI + manifest `cli`), added to `variants/karma/apps.json` in place of the placeholder only once there is a UI
-- [ ] 1.2 Copy `genres`, `paths`, `stepversions` (trimmed) and the core: creative, direction, brief; golden tests against KathaSutra output
+- [x] 1.2 Copied `genres`, `direction`, `brief`, `creative`, `stepversions` (+ `storeio` for the few helpers from drafts and docstore) and the kit (`direction/`, genre packs' `pack.yaml` and `direction/`, 2.6 MB); commands `creative`, `direction`, `brief` (JSON requests); golden test against KathaSutra's own CLI: layers, compose per genre and release, skills, axes, brief defaults identical (32). `genres.py` still carries story-side functions (plots, rules); trim in 1.3 once the market code is in
 - [ ] 1.3 Market modules (market, marketproject, marketcontext, marketplan, marketwork, marketrelease, domainprompts, domainreports, ipstrategy, pitchopts) with each story-side call resolved as in Seams 3
 - [ ] 1.4 `import-from-kathasutra` command
 ## 2. UI
@@ -19,3 +19,5 @@
 ## Verification Record
 | Check | Result | Notes |
 |---|---|---|
+| Creative, direction, brief in Naradasutra | pass | 117 pass, 27 expected failures: 26 were ported from KathaSutra where they already fail (release types film became film-2d/film-3d; listed in `tests/known_stale.txt`) and 1 waits for the market modules. Three argparse CLI tests replaced by `test_commands.py`. |
+| Finding: agent skills name MCP tools | note | the skills in the kit name tools exposed by KathaSutra's MCP server (`ui/src/main/mcp`); a snapshot of the 187 names is in `tests/exposed_tools.txt`. Who serves those tools after the move is open (new seam 5). |
