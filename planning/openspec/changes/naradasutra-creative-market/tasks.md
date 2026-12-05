@@ -10,7 +10,7 @@
 - [ ] 1.3a2 Notes, write side and the market fit: `assets.py` (propose, activate, history of kit assets), `marketcontext.knowledge_fit`, notes in the common data folder so other apps read them; KathaSutra's prompt notes (`prompt_block`, project notes) switch to a reader
 - [ ] 1.3 Market modules (market, marketproject, marketcontext, marketplan, marketwork, marketrelease, domainprompts, domainreports, ipstrategy, pitchopts) with each story-side call resolved as in Seams 3
 - [ ] 1.3b Genre research with freshness (date, refresh due) and notes output
-- [ ] 1.3c Plot research: read-only reader of KathaSutra's pitches and plots in the common data, research by plot area, suggestions with reasons, plot notes for KathaSutra's per-plot propose/activate flow, hard-limit check against the creative layers
+- [ ] 1.3c Project research for every product (plot, comic, film, game, audio, novel): read-only reader of KathaSutra's pitches, plots and product projects in the common data, areas per release type from its creative layer, the owner's comment in the request, research by area, suggestions with reasons, plot notes for KathaSutra's per-plot propose/activate flow, hard-limit check against the creative layers
 - [ ] 1.4 `import-from-kathasutra` command
 ## 2. UI
 - [ ] 2.1 Naradasutra React app (prati, astra, Chakra theme and language), Creative direction screens moved
