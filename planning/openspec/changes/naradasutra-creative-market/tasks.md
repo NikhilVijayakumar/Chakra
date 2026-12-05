@@ -16,6 +16,10 @@
 - [ ] 3.1 `creativeview` read-only reader and golden test; the 18 callers switched
 - [ ] 3.2 Remove the two screens, commands and the market terminal scope; tests green
 
+## 4. Remove MCP from KathaSutra (owner decision: agents use the CLI only)
+- [ ] 4.1 KathaSutra sessions stop writing `.mcp.json`, `opencode.json`, `.gemini/settings.json`, `.codex/config.toml`; step prompts and skills name CLI commands instead of tools (`ui/src/main/agent/session.ts`, `ui/src/main/mcp/*`: 187 tools in `tools.ts`, each backed by a CLI command)
+- [ ] 4.2 Delete `ui/src/main/mcp` and its tests; ChitraKathaSutra's terminal stops passing `--mcp-config`; Vani has none
+
 ## Verification Record
 | Check | Result | Notes |
 |---|---|---|
