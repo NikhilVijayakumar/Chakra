@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Envelope, HelperInfo, HelperInput, TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
+import type { Envelope, AppSetting, DataLocation, HelperInfo, HelperInput, TabsState, LaunchableApp, AttendanceCell, AttendanceSyncResult, Op, QuarantineEntry, Row, SyncResult, SyncStatus, User, VerifyResult } from '../shared/contract'
 import { StateType, useDataState } from '@nikhilvijayakumar/astra'
 import type { ServerResponse } from '@nikhilvijayakumar/astra'
 import { call, callServer, getApi, toServerResponse } from './api'
@@ -268,6 +268,26 @@ export const useHelpers = () => {
     remove: async (id: string) => { apply(await getApi().helpers.remove(id)) },
     pick: async (kind: 'file' | 'folder'): Promise<string | null> => { const r = await getApi().helpers.pick(kind); return r.ok ? r.data : null }
   }
+}
+
+/** What Chakra's registry holds about the apps: the CLI each runs and the one data folder. Reloaded after every change. */
+export const useRegistry = () => {
+  const [apps, setApps] = useState<AppSetting[]>([])
+  const [data, setData] = useState<DataLocation | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const refresh = useCallback(async () => {
+    const [a, d] = await Promise.all([getApi().registry.apps(), getApi().registry.dataGet()])
+    if (a.ok) setApps(a.data)
+    if (d.ok) setData(d.data)
+    setError(!a.ok ? messageFor(a.error.code) : !d.ok ? messageFor(d.error.code) : null)
+  }, [])
+  useEffect(() => { void refresh() }, [refresh])
+  /** The CLI an app runs: a full path, or '' for the one it ships. Resolves to an error message or null. */
+  const setCli = async (slug: string, path: string): Promise<string | null> => { const r = await getApi().registry.setCli(slug, path); if (r.ok) setApps(r.data); return r.ok ? null : r.error.message }
+  /** Moves every app to another data folder; refused while the current one holds anything. Resolves to an error message or null. */
+  const setData_ = async (path: string): Promise<string | null> => { const r = await getApi().registry.dataSet(path); if (r.ok) setData(r.data); return r.ok ? null : r.error.message }
+  const pick = async (kind: 'file' | 'folder'): Promise<string | null> => { const r = await getApi().helpers.pick(kind); return r.ok ? r.data : null }
+  return { apps: apps.filter((a) => a.present), data, error, setCli, setData: setData_, pick, refresh }
 }
 
 /** The window's tabs (launcher first, then open apps) with switch and close. Updates on every change made in main. */

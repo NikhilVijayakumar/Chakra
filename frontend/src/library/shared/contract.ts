@@ -253,6 +253,15 @@ export interface ChakraApi {
     remove(id: string): Promise<Envelope<HelperInfo[]>>
     pick(kind: 'file' | 'folder'): Promise<Envelope<string | null>>
   }
+  /** What Chakra knows about the apps (kept in its database, not the cache): the CLI each runs, and the one data folder they share. Chakra window only. */
+  registry: {
+    apps(): Promise<Envelope<AppSetting[]>>
+    /** A full path to run that app with, or '' to go back to the one it ships. */
+    setCli(slug: string, cliPath: string): Promise<Envelope<AppSetting[]>>
+    dataGet(): Promise<Envelope<DataLocation>>
+    /** Allowed only while the current data folder is empty. */
+    dataSet(path: string): Promise<Envelope<DataLocation>>
+  }
   /** Theme and language. `set` is refused for embedded apps; `onChange` fires in every window after the shell changes them. */
   prefs: {
     get(): Promise<Envelope<Prefs>>
@@ -277,6 +286,10 @@ export interface TabInfo { id: string; name: string }
 /** `active` is an app id, or null for the launcher tab. */
 /** A helper program of the variant (ComfyUI, audio.cpp): started and stopped from the Helpers view, never by an app. */
 export interface HelperInfo { id: string; name: string; description: string; url: string | null; command: string; args: string[]; cwd: string; /** Set up for this machine by the variant: cannot be changed in the app. */ builtin: boolean; state: 'stopped' | 'starting' | 'running' | 'exited'; pid: number | null; exitCode: number | null }
+/** An installed app as Chakra's registry holds it: `cli` is what it runs now (`cliPath` when chosen, else the one it ships). */
+export interface AppSetting { slug: string; name: string; version: string; bundledCli: string; cliPath: string; cli: string; present: boolean }
+/** The data folder every app of the variant shares; `empty` says whether it can be changed. */
+export interface DataLocation { path: string; empty: boolean }
 /** What the External apps form sends; `args` is one line of text. */
 export interface HelperInput { id?: string; name: string; description?: string; command: string; args?: string; cwd?: string; url?: string }
 export interface TabsState { tabs: TabInfo[]; active: string | null }
@@ -291,7 +304,8 @@ export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: '
   appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', appInvoke: 'chakra:app:invoke', appEvent: 'chakra:app:event', session: 'chakra:session',
   tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
   tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed',
-  helpersList: 'chakra:helpers:list', helpersStart: 'chakra:helpers:start', helpersStop: 'chakra:helpers:stop', helpersLog: 'chakra:helpers:log', helpersSave: 'chakra:helpers:save', helpersRemove: 'chakra:helpers:remove', helpersPick: 'chakra:helpers:pick' } as const
+  helpersList: 'chakra:helpers:list', helpersStart: 'chakra:helpers:start', helpersStop: 'chakra:helpers:stop', helpersLog: 'chakra:helpers:log', helpersSave: 'chakra:helpers:save', helpersRemove: 'chakra:helpers:remove', helpersPick: 'chakra:helpers:pick',
+  registryApps: 'chakra:registry:apps', registrySetCli: 'chakra:registry:set-cli', registryDataGet: 'chakra:registry:data-get', registryDataSet: 'chakra:registry:data-set' } as const
 
 declare global {
   interface Window {

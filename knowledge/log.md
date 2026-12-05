@@ -25,3 +25,7 @@ Development builds now supply both a CLI and a consumable npm package without a 
 ## 2026-12-04
 
 Added the project workspaces concept: projects, sprints, tasks and time logs in per-project spreadsheets.
+
+## 2026-12-05
+
+Added the app registry and shared data concept: one data folder for the apps, each app's command line, external programs, none of it cache.

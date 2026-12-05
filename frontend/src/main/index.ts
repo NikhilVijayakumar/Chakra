@@ -3,7 +3,7 @@
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { HelperHost, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers } from '../library/main'
+import { HelperHost, createRegistryClient, importExternalApps, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers, registerRegistry } from '../library/main'
 import type { AppHost } from '../library/main'
 import { SHELL_ONLY } from '../library/shared/contract'
 import type { Op } from '../library/shared/contract'
@@ -51,17 +51,21 @@ const chakra = registerChakra({
     return r.canceled ? null : r.filePaths[0] ?? null
   }
 })
-// Helper programs (ComfyUI, audio.cpp ...) of the variant, from its per-machine helpers.json beside variant.json; they stop with the window
-// and what the owner adds in the External apps tab, kept in this machine's user data
-const helpers = new HelperHost(() => readHelpers(join(appsDir, 'helpers.json')), undefined, join(app.getPath('userData'), 'external-apps.json'))
+// What Chakra knows about the apps lives in its database (not the cache): each app's CLI, the one data folder, and the external programs
+const registry = createRegistryClient(chakra.cliPath)
+registerRegistry(ipcMain, registry, (sender) => !ref.host?.isApp(sender))
+// External programs (ComfyUI, audio.cpp ...): the machine's own from helpers.json beside variant.json (read only), the owner's from the registry; they stop with the window
+const helpers = new HelperHost(() => readHelpers(join(appsDir, 'helpers.json')), undefined, registry.external)
 registerHelpers(ipcMain, helpers, (sender) => !ref.host?.isApp(sender), async (kind) => {
   const options = { properties: [kind === 'folder' ? ('openDirectory' as const) : ('openFile' as const)] }
   const r = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
   return r.canceled ? null : r.filePaths[0] ?? null
 })
 app.on('before-quit', () => { void helpers.stopAll() })
+// programs added before the registry held them (a file in user data) are moved in once
+void importExternalApps(registry.external, join(app.getPath('userData'), 'external-apps.json'))
 let win: BrowserWindow | null = null
-ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
+ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, registry, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
 
 app.whenReady().then(() => {
   win = new BrowserWindow({

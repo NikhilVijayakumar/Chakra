@@ -1,9 +1,9 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { HelperHost, readHelpers, registerHelpers } from './helpers'
-import type { HelperDef } from './helpers'
+import { HelperHost, importExternalApps, readHelpers, registerHelpers } from './helpers'
+import type { ExternalStore, HelperDef } from './helpers'
 
 const dir = mkdtempSync(join(tmpdir(), 'helpers-'))
 const wait = async (cond: () => boolean, ms = 8000): Promise<void> => { const t = Date.now(); while (!cond() && Date.now() - t < ms) await new Promise((r) => setTimeout(r, 50)) }
@@ -66,30 +66,67 @@ describe('registerHelpers', () => {
 })
 
 describe('the owner’s own external apps', () => {
-  const mk = () => { const file = join(mkdtempSync(join(tmpdir(), 'ext-')), 'external-apps.json'); return { file, host: new HelperHost(() => [server], async () => false, file) } }
-  const input = { name: 'Comfy UI', command: node, args: '-e "console.log(1)" --x', url: 'http://127.0.0.1:8188/' }
-  it('adds with a made id, keeps it across a restart, edits and removes', () => {
-    const { file, host } = mk()
-    const r = host.save(input)
+  /** Stands in for Chakra's registry: keeps rows, makes ids, refuses an empty name. */
+  const fakeStore = (): ExternalStore => {
+    let rows: HelperDef[] = []
+    return {
+      list: async () => rows,
+      save: async (i) => {
+        if (!i.name.trim()) return { ok: false, error: { code: 'validation_failed', message: 'name' } }
+        const id = i.id ?? i.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+        const def: HelperDef = { id, name: i.name, command: i.command, args: i.args }
+        rows = i.id ? rows.map((r) => (r.id === id ? def : r)) : [...rows, def]
+        return { ok: true, data: rows }
+      },
+      remove: async (id) => { rows = rows.filter((r) => r.id !== id); return { ok: true, data: rows } }
+    }
+  }
+  const input = { name: 'Comfy UI', command: node, args: '-e "console.log(1)" --x' }
+  it('saves through the store, splits the arguments, and lists seed first with the machine’s own marked builtin', async () => {
+    const store = fakeStore()
+    const host = new HelperHost(() => [server], async () => false, store)
+    const r = await host.save(input)
     expect(r.ok && r.data.map((h) => [h.id, h.builtin])).toEqual([['srv', true], ['comfy-ui', false]])
-    expect(readHelpers(file, 'apps')[0].args).toEqual(['-e', 'console.log(1)', '--x'])
-    expect(new HelperHost(() => [server], undefined, file).list().map((h) => h.id)).toEqual(['srv', 'comfy-ui'])
-    expect(host.save({ ...input, id: 'comfy-ui', name: 'Comfy' }).ok).toBe(true)
+    expect((await store.list())[0].args).toEqual(['-e', 'console.log(1)', '--x'])
+    const again = new HelperHost(() => [server], undefined, store)   // a new window reads the same registry
+    await again.reload()
+    expect(again.list().map((h) => h.id)).toEqual(['srv', 'comfy-ui'])
+    expect((await host.save({ ...input, id: 'comfy-ui', name: 'Comfy' })).ok).toBe(true)
     expect(host.list()[1].name).toBe('Comfy')
-    expect(host.save(input).ok && host.list().map((h) => h.id)).toEqual(['srv', 'comfy-ui', 'comfy-ui-2'])
-    expect(host.remove('comfy-ui').ok).toBe(true)
+    expect((await host.remove('comfy-ui')).ok).toBe(true)
+    expect(host.list().map((h) => h.id)).toEqual(['srv'])
   })
-  it('refuses bad input, changing the machine’s own entries and removing a running one', async () => {
-    const { host } = mk()
-    expect(host.save({ ...input, name: ' ' })).toMatchObject({ ok: false, error: { code: 'invalid' } })
-    expect(host.save({ ...input, command: 'run.bat' })).toMatchObject({ ok: false, error: { code: 'invalid' } })
-    expect(host.save({ ...input, url: 'ftp://x' })).toMatchObject({ ok: false, error: { code: 'invalid' } })
-    expect(host.save({ ...input, id: 'srv' })).toMatchObject({ ok: false, error: { code: 'not_found' } })
-    expect(host.remove('srv')).toMatchObject({ ok: false, error: { code: 'not_found' } })
-    host.save({ name: 'Live', command: node, args: '-e "setInterval(()=>{},1000)"' })
+  it('passes the registry’s refusals on, and refuses changing the machine’s own entries or a running one', async () => {
+    const host = new HelperHost(() => [server], async () => false, fakeStore())
+    expect(await host.save({ ...input, name: ' ' })).toMatchObject({ ok: false, error: { code: 'validation_failed' } })
+    expect(await host.save({ ...input, id: 'srv' })).toMatchObject({ ok: false, error: { code: 'not_found' } })
+    expect(await host.remove('srv')).toMatchObject({ ok: false, error: { code: 'not_found' } })
+    await host.save({ name: 'Live', command: node, args: '-e "setInterval(()=>{},1000)"' })
     host.start('live')
-    expect(host.remove('live')).toMatchObject({ ok: false, error: { code: 'running' } })
+    expect(await host.remove('live')).toMatchObject({ ok: false, error: { code: 'running' } })
+    expect(await host.save({ id: 'live', name: 'Live', command: node })).toMatchObject({ ok: false, error: { code: 'running' } })
     await host.stop('live')
-    expect(host.remove('live').ok).toBe(true)
+    expect((await host.remove('live')).ok).toBe(true)
+  })
+})
+
+describe('importExternalApps', () => {
+  it('moves the old file into an empty registry once and sets the file aside', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'imp-')), 'external-apps.json')
+    writeFileSync(file, JSON.stringify({ apps: [{ id: 'a', name: 'A', command: node, args: ['-x'] }, { id: 'b', name: 'B', command: 'rel.bat' }] }))
+    const saved: string[] = []
+    const store: ExternalStore = { list: async () => [], save: async (i) => { saved.push(i.name); return { ok: true, data: [] } }, remove: async () => ({ ok: true, data: [] }) }
+    expect(await importExternalApps(store, file)).toBe(1)   // the unusable entry is skipped
+    expect(saved).toEqual(['A'])
+    expect(existsSync(file)).toBe(false)
+    expect(existsSync(`${file}.imported`)).toBe(true)
+    expect(await importExternalApps(store, file)).toBe(0)
+  })
+  it('leaves the file when the registry already has programs', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'imp-')), 'external-apps.json')
+    writeFileSync(file, JSON.stringify({ apps: [{ id: 'a', name: 'A', command: node }] }))
+    const store: ExternalStore = { list: async () => [{ id: 'x', name: 'X', command: node }], save: async () => ({ ok: true, data: [] }), remove: async () => ({ ok: true, data: [] }) }
+    expect(await importExternalApps(store, file)).toBe(0)
+    expect(existsSync(file)).toBe(true)
   })
 })

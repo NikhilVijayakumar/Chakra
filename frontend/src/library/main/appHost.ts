@@ -7,6 +7,7 @@ import { runCli } from './cliClient'
 import { AppMain } from './appMain'
 import { ChakraConnection } from './connection'
 import type { IpcLike } from './register'
+import type { RegistryClient } from './registry'
 
 /** Every installed app is a folder with this file next to its built renderer. */
 export const MANIFEST = 'chakra-app.json'
@@ -128,8 +129,10 @@ export interface AppHostOptions {
   views?: TabViews
   /** The Chakra window (Electron `BrowserWindow`); needed by the default views. */
   window?: () => unknown
-  /** Where app data lives: `<dataRoot>/common` for every app of the variant and `<dataRoot>/<app folder>` for each app. Required for apps with their own CLI. */
+  /** The default data folder, `<dataRoot>/common`, used until the owner sets one in the registry: one folder shared by every app of the variant. Required for apps with their own CLI. */
   dataRoot?: string
+  /** Chakra's registry (its database, not the cache): which CLI each app runs and the one data folder. Without it the shipped CLI and the default folder are used. */
+  registry?: RegistryClient
   /** Test seam: starts an app CLI session (default: a persistent adhara-sutra session of the app's `cli`). `hooks` reach the app's tab. */
   connect?: (app: InstalledApp, env: Record<string, string>, hooks: ConnHooks) => AppConn
   /** A dialog the app's module asked for (default: Electron's, on the Chakra window). Returns what the module's dialog call gets back. */
@@ -304,12 +307,15 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (active === id) active = tabs[Math.max(0, i - 1)]?.id ?? null
   }
 
+  let chosen = new Map<string, string>() // slug -> the CLI the owner chose for that app
   const launchable = async (userId: string): Promise<Envelope<{ granted: LaunchableApp[]; installed: InstalledApp[] }>> => {
     const cli = await opts.cliPath()
     if (!cli) return fail('cli_unavailable', 'CLI location is not configured')
     const r = await runCli(cli, 'app', 'list', { appName: opts.hostAppName, employeeId: userId })
     if (!r.ok) return r
     const installed = discoverApps(opts.appsDir)
+    // tell the registry what is installed (it keeps each app's chosen CLI); a registry that cannot answer leaves the shipped CLIs
+    if (opts.registry) { const reg = await opts.registry.register(installed.map((a) => ({ slug: a.slug, name: a.name, version: a.version, bundledCli: a.cli?.command ?? '' }))); if (reg.ok) chosen = new Map(reg.data.filter((x) => x.cliPath).map((x) => [x.slug, x.cliPath])) }
     const byName = new Map(installed.map((a) => [a.name.toLowerCase(), a]))
     const granted = ((r.data as { apps?: { id: string; name: string }[] }).apps ?? [])
       .filter((a) => byName.has(a.name.trim().toLowerCase()))
@@ -343,11 +349,17 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
       let wcId = -1 // the tab's webContents id, known once the view exists; events are for that page only
       if (app.cli || app.main) {
         if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
-        const common = join(opts.dataRoot, 'common')
-        const own = join(opts.dataRoot, app.slug)
-        mkdirSync(common, { recursive: true })
-        mkdirSync(own, { recursive: true })
-        conn = connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: common },
+        // one folder for every app: the registry's, else the default
+        const where = opts.registry ? await opts.registry.dataGet() : null
+        const data = where?.ok && where.data.path ? where.data.path : join(opts.dataRoot, 'common')
+        if (opts.registry && where?.ok && !where.data.path) await opts.registry.dataSet(data)
+        mkdirSync(data, { recursive: true })
+        const pick = chosen.get(app.slug)
+        if (pick && app.cli) {
+          if (!existsSync(pick)) return fail('cli_missing', `The CLI chosen for ${app.name} is not at ${pick}. Choose another in its settings.`)
+          app.cli = { ...app.cli, command: pick }
+        }
+        conn = connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: data, CHAKRA_COMMON_DATA: data },
           { emit: (channel, data) => views.send?.(wcId, channel, data), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) })
       }
       const wc = views.add(app)

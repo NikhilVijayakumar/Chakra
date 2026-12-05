@@ -2,3 +2,4 @@
 - [Build artifacts](build-artifacts.md) - release vs dev outputs and where they go.
 - [Standalone consumers](standalone-consumers.md) - registered app identity and user access boundary.
 - [Project workspaces](project-workspaces.md) - projects, sprints, backlog, archive and time log per project spreadsheet.
+- [App registry and shared data](app-registry-and-shared-data.md) - what Chakra remembers about apps and external programs, the shared data folder.

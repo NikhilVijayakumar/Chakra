@@ -6,6 +6,7 @@ import { IPC, MAX_TABS } from '../shared/contract'
 import type { TabsState } from '../shared/contract'
 import { discoverApps, registerAppHost, resolveAsset } from './appHost'
 import type { AppConn } from './appHost'
+import type { RegistryClient } from './registry'
 import { closeConnection } from './connection'
 import { installNodeLauncher, writeCli } from './testCli'
 
@@ -161,7 +162,7 @@ describe('apps with their own CLI', () => {
     for (const n of ['EscapeCli', 'MissingCli', 'BadArgs', 'BadShape']) expect(apps.find((a) => a.name === n)).toBeUndefined()
   })
 
-  const setup = () => {
+  const setup = (registry?: RegistryClient) => {
     const dir = mkdtempSync(join(tmpdir(), 'chakra-appcli-'))
     const cli = writeCli(dir, 'cli', `if(q.action==='app.list')return ok({apps:[{id:'APP20',name:'Vani'},{id:'APP21',name:'Plain'}]});ok({})`)
     const appsDir = join(dir, 'apps'); const dataRoot = join(dir, 'data')
@@ -175,21 +176,61 @@ describe('apps with their own CLI', () => {
     const closed: string[] = []
     let next = 70
     registerAppHost({
-      ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli, dataRoot,
+      ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli, dataRoot, registry,
       views: { add: () => next++, show: () => undefined, remove: () => undefined, publish: () => undefined },
       connect: (app, env): AppConn => { started.push({ name: app.name, env }); return { invoke: async () => ({ ok: true, data: null }), call: async (...a) => { calls.push(a); return { ok: true, data: { echoed: a[2] } } }, close: async () => { closed.push(app.name) } } }
     })
-    return { h, started, calls, closed, dataRoot }
+    return { h, started, calls, closed, dataRoot, appsDir }
   }
   const user = { id: 'EMP9', email: 'a@b.c', name: 'A', role: null }
 
-  it('starts the app CLI for the tab with the actor and data folders set by the host, and creates the folders', async () => {
+  it('starts the app CLI for the tab with the actor and the one shared data folder set by the host, and creates it', async () => {
     const { h, started, dataRoot } = setup()
     await h[IPC.appsOpen]({}, 'APP20', user)
-    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
-    expect(existsSync(join(dataRoot, 'vani')) && existsSync(join(dataRoot, 'common'))).toBe(true)
+    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'common'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
+    expect(existsSync(join(dataRoot, 'common'))).toBe(true)
     await h[IPC.appsOpen]({}, 'APP21', user)
     expect(started).toHaveLength(1) // an app with no cli starts nothing
+  })
+  /** A registry in memory: the CLI chosen per app and the data folder, as the CLI's database would answer. */
+  const fakeRegistry = (chosen: Record<string, string>, path: string) => {
+    const seen: unknown[] = []
+    const reg = {
+      apps: async () => ({ ok: true, data: [] }),
+      register: async (apps: { slug: string }[]) => { seen.push(apps.map((a) => a.slug)); return { ok: true, data: apps.map((a) => ({ slug: a.slug, cliPath: chosen[a.slug] ?? '' })) } },
+      setCli: async () => ({ ok: true, data: [] }),
+      dataGet: async () => ({ ok: true, data: { path, empty: true } }),
+      dataSet: async (p: string) => { path = p; return { ok: true, data: { path, empty: true } } },
+      external: { list: async () => [], save: async () => ({ ok: true, data: [] }), remove: async () => ({ ok: true, data: [] }) }
+    }
+    return { reg: reg as unknown as RegistryClient, seen }
+  }
+  it('gives every app the registry’s data folder and the CLI chosen for that app only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chakra-reg-'))
+    const mine = join(dir, 'mine.cmd'); writeFileSync(mine, '')
+    const { reg, seen } = fakeRegistry({ vani: mine }, join(dir, 'shared'))
+    const { h, started } = setup(reg)
+    await h[IPC.appsOpen]({}, 'APP20', user)
+    expect(seen).toEqual([['plain', 'vani']])
+    expect(started[0].env.CHAKRA_COMMON_DATA).toBe(join(dir, 'shared'))
+    expect(started[0].env.CHAKRA_APP_DATA).toBe(join(dir, 'shared'))
+    expect(existsSync(join(dir, 'shared'))).toBe(true)
+  })
+  it('does not open an app whose chosen CLI is gone, and says which path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chakra-reg-'))
+    const { reg } = fakeRegistry({ vani: join(dir, 'gone.cmd') }, join(dir, 'shared'))
+    const { h, started } = setup(reg)
+    expect(await h[IPC.appsOpen]({}, 'APP20', user)).toMatchObject({ ok: false, error: { code: 'cli_missing' } })
+    expect(started).toEqual([])
+  })
+  it('starts the data folder at the default and records it when the registry has none yet', async () => {
+    const { reg } = fakeRegistry({}, '')
+    const spy: string[] = []
+    const set = reg.dataSet.bind(reg); reg.dataSet = async (p: string) => { spy.push(p); return set(p) }
+    const { h, started, dataRoot } = setup(reg)
+    await h[IPC.appsOpen]({}, 'APP20', user)
+    expect(started[0].env.CHAKRA_COMMON_DATA).toBe(join(dataRoot, 'common'))
+    expect(spy).toEqual([join(dataRoot, 'common')])
   })
   it('lets only that app call its own CLI, with checked names and an object payload', async () => {
     const { h, calls } = setup()
@@ -249,7 +290,7 @@ describe('apps with their own main module', () => {
     await h[IPC.appsOpen]({}, 'APP31', u) // view 91
     expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'app:version' })).ok).toBe(true) // colon names are fine
     const r = await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'list-projects', args: ['p1'] })
-    expect(r).toMatchObject({ ok: true, data: { c: 'list-projects', a: ['p1'], actor: 'EMP9', data: join(dir, 'data', 'voice') } })
+    expect(r).toMatchObject({ ok: true, data: { c: 'list-projects', a: ['p1'], actor: 'EMP9', data: join(dir, 'data', 'common') } })
     expect((await h[IPC.appInvoke]({ sender: { id: 91 } }, { channel: 'x' })).error.code).toBe('no_app_main')
     expect((await h[IPC.appInvoke]({ sender: { id: 7 } }, { channel: 'x' })).error.code).toBe('no_app_main')
     for (const bad of [{ channel: '../x' }, { channel: 'a..b' }, { channel: 'a b' }, { channel: 5 }, { channel: 'a', args: 'z' }, null]) expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, bad)).error.code).toBe('invalid_request')
