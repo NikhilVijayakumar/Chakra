@@ -102,7 +102,10 @@ def _audit_templates(ctx, p, req: dict) -> list[dict]:
         wfs = [studio._get(ctx, "workflows", req["workflowId"], "workflow")]
     else:
         imported = any(t.get("task_template_id") == IMPORT_FACTS for t in _tasks(p).values())
-        wfs = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["status"] == "active" and ("import" in w["name"].lower()) == imported]
+        div = studio._get(ctx, "divisions", p.row["division_id"], "division")
+        mine = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["status"] == "active" and w["app"] == div["app"]
+                and (not w["section"] or w["section"].lower() == studio.division_section(ctx, div).lower())]
+        wfs = [w for w in mine if ("import" in w["name"].lower()) == imported] or mine  # a section with one audit workflow uses it for both kinds
     if not wfs:
         return list(tpl.values())
     out = []

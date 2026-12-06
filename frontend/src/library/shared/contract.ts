@@ -200,6 +200,8 @@ export const OPS = {
   'studio.taskList': ['studio', 'task-list'],
   'studio.worklogList': ['studio', 'worklog-list'],
   'studio.taskRun': ['studio', 'task-run'],
+  'studio.plotAudit': ['studio', 'plot-audit'],
+  'studio.auditStatus': ['studio', 'audit-status'],
   'studio.taskBrief': ['studio', 'task-brief'],
   'studio.portraitStatus': ['studio', 'portrait-status'],
   'studio.portraitPrompts': ['studio', 'portrait-prompts'],
