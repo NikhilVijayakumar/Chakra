@@ -31,6 +31,8 @@ export interface InstalledApp {
   cli?: { command: string; args: string[] }
   /** The app's own main-process logic (`main: { path, export }`): a module inside `dir` exporting `(channel, ...args) => result`, run by the host in a separate Node process. */
   main?: { module: string; exportName: string; electron: boolean }
+  /** A suite is one app (one tab) that shows other apps, by name, one at a time; those apps are not in the launcher on their own. */
+  suite?: string[]
 }
 
 const fail = (code: string, message: string): Envelope<never> => ({ ok: false, error: { code, message } })
@@ -85,6 +87,10 @@ export const readManifest = (dir: string): InstalledApp | null => {
       if (!module || typeof exportName !== 'string' || !/^[A-Za-z_$][\w$]{0,40}$/.test(exportName)) return null
       app.main = { module, exportName, electron: c.electron === true }
     }
+    if (m.suite !== undefined) {
+      if (!Array.isArray(m.suite) || m.suite.length > 20 || !m.suite.every((n) => typeof n === 'string' && n.trim())) return null
+      app.suite = (m.suite as string[]).map((n) => n.trim().toLowerCase())
+    }
     return app
   } catch {
     return null
@@ -115,6 +121,8 @@ export interface TabViews {
   remove: (id: number) => void
   /** Tell the shell renderer the tab state changed. */
   publish: (state: TabsState) => void
+  /** Load another installed app into an open view (a suite showing a member, or going back home). */
+  go?: (id: number, app: InstalledApp) => void
   /** Send an event from an app's module to that app's page. */
   send?: (id: number, channel: string, data: unknown) => void
 }
@@ -175,6 +183,7 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
   const { WebContentsView, net, protocol, shell } = require('electron')
   type View = { webContents: { id: number; close(): void; loadURL(u: string): Promise<void>; on: (e: string, f: (...a: never[]) => void) => void; setWindowOpenHandler: (f: (d: { url: string }) => { action: string }) => void }; setBounds(b: object): void; setVisible(v: boolean): void }
   const views = new Map<number, View>()
+  const origins = new Map<number, (o: string) => void>() // webContents id -> set the origin its page may navigate within
   let ready = false
   const win = () => getWindow() as { contentView: { addChildView(v: View): void; removeChildView(v: View): void }; getContentSize(): number[]; on(e: string, f: () => void): void; webContents: { send(c: string, s: TabsState): void } }
   const layout = (v: View): void => {
@@ -195,7 +204,8 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
     add: (app) => {
       if (!ready) init()
       const view: View = new WebContentsView({ webPreferences: { preload, contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false, additionalArguments: app.main ? [HOSTED_MAIN_FLAG] : [] } })
-      const origin = `${SCHEME}://${app.slug}/`
+      let origin = `${SCHEME}://${app.slug}/`
+      origins.set(view.webContents.id, (o: string) => { origin = o })
       view.webContents.on('will-navigate', (e: { preventDefault(): void }, to: string) => { if (!to.startsWith(origin)) e.preventDefault() })
       view.webContents.setWindowOpenHandler(({ url }) => {
         if (/^https:\/\//.test(url)) void shell.openExternal(url)
@@ -208,11 +218,17 @@ const electronViews = (appsDir: string, preload: string, getWindow: () => unknow
       views.set(view.webContents.id, view)
       return view.webContents.id
     },
+    go: (id, app) => {
+      const o = `${SCHEME}://${app.slug}/`
+      origins.get(id)?.(o)
+      void views.get(id)?.webContents.loadURL(o + app.entry)
+    },
     show: (id) => views.forEach((v, k) => v.setVisible(k === id)),
     remove: (id) => {
       const v = views.get(id)
       if (!v) return
       views.delete(id)
+      origins.delete(id)
       win().contentView.removeChildView(v)
       v.webContents.close() // frees the renderer process and its memory
     },
@@ -286,9 +302,9 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
         close: async () => { await cli?.close(); await main?.close() }
       }
     })
-  const tabs: { id: string; name: string; wc: number }[] = []
+  const tabs: { id: string; name: string; wc: number; app: InstalledApp; inside?: string; home?: AppConn }[] = []
   let active: string | null = null
-  const state = (): TabsState => ({ tabs: tabs.map(({ id, name }) => ({ id, name })), active })
+  const state = (): TabsState => ({ tabs: tabs.map(({ id, name, inside }) => ({ id, name, ...(inside ? { inside } : {}) })), active })
   const change = (): TabsState => {
     views.show(tabs.find((t) => t.id === active)?.wc ?? null)
     views.publish(state())
@@ -302,13 +318,14 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     const [t] = tabs.splice(i, 1)
     sessions.delete(t.wc)
     void conns.get(t.wc)?.close()
+    void t.home?.close()
     conns.delete(t.wc)
     views.remove(t.wc)
     if (active === id) active = tabs[Math.max(0, i - 1)]?.id ?? null
   }
 
   let chosen = new Map<string, string>() // slug -> the CLI the owner chose for that app
-  const launchable = async (userId: string): Promise<Envelope<{ granted: LaunchableApp[]; installed: InstalledApp[] }>> => {
+  const launchable = async (userId: string): Promise<Envelope<{ granted: LaunchableApp[]; installed: InstalledApp[]; memberApps: LaunchableApp[] }>> => {
     const cli = await opts.cliPath()
     if (!cli) return fail('cli_unavailable', 'CLI location is not configured')
     const r = await runCli(cli, 'app', 'list', { appName: opts.hostAppName, employeeId: userId })
@@ -317,13 +334,34 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     // tell the registry what is installed (it keeps each app's chosen CLI); a registry that cannot answer leaves the shipped CLIs
     if (opts.registry) { const reg = await opts.registry.register(installed.map((a) => ({ slug: a.slug, name: a.name, version: a.version, bundledCli: a.cli?.command ?? '' }))); if (reg.ok) chosen = new Map(reg.data.filter((x) => x.cliPath).map((x) => [x.slug, x.cliPath])) }
     const byName = new Map(installed.map((a) => [a.name.toLowerCase(), a]))
-    const granted = ((r.data as { apps?: { id: string; name: string }[] }).apps ?? [])
-      .filter((a) => byName.has(a.name.trim().toLowerCase()))
+    const members = new Set(installed.flatMap((a) => a.suite ?? [])) // apps a suite shows inside itself are not in the launcher on their own
+    const all = ((r.data as { apps?: { id: string; name: string }[] }).apps ?? []).filter((a) => byName.has(a.name.trim().toLowerCase()))
+    const granted = all
+      .filter((a) => !members.has(a.name.trim().toLowerCase()))
       .map((a) => {
         const i = byName.get(a.name.trim().toLowerCase())!
         return { id: a.id, name: a.name, version: i.version, description: i.description, overview: i.overview, icon: i.icon }
       })
-    return { ok: true, data: { granted, installed } }
+    const memberApps = all.filter((a) => members.has(a.name.trim().toLowerCase())).map((a) => { const i = byName.get(a.name.trim().toLowerCase())!; return { id: a.id, name: a.name, version: i.version, description: i.description, overview: i.overview, icon: i.icon } })
+    return { ok: true, data: { granted, installed, memberApps } }
+  }
+
+  /** The app's own backend, when it has one: run as `u`, in the one shared data folder. */
+  const startConn = async (app: InstalledApp, grant: LaunchableApp, u: User, wcId: () => number): Promise<Envelope<AppConn | undefined>> => {
+    if (!app.cli && !app.main) return { ok: true, data: undefined }
+    if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
+    // one folder for every app: the registry's, else the default
+    const where = opts.registry ? await opts.registry.dataGet() : null
+    const data = where?.ok && where.data.path ? where.data.path : join(opts.dataRoot, 'common')
+    if (opts.registry && where?.ok && !where.data.path) await opts.registry.dataSet(data)
+    mkdirSync(data, { recursive: true })
+    const pick = chosen.get(app.slug)
+    if (pick && app.cli) {
+      if (!existsSync(pick)) return fail('cli_missing', `The CLI chosen for ${app.name} is not at ${pick}. Choose another in its settings.`)
+      app = { ...app, cli: { ...app.cli, command: pick } }
+    }
+    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: data, CHAKRA_COMMON_DATA: data },
+      { emit: (channel, d) => views.send?.(wcId(), channel, d), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) }) }
   }
 
   opts.ipc.handle(IPC.appsList, async (e, userId: unknown) => {
@@ -345,28 +383,15 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (!app || !grant) return fail('app_access_denied', 'You do not have access to this app.')
     if (!tabs.some((t) => t.id === appId)) {
       if (tabs.length >= MAX_TABS) return fail('too_many_tabs', `Close a tab first: at most ${MAX_TABS} apps can be open.`)
-      let conn: AppConn | undefined
       let wcId = -1 // the tab's webContents id, known once the view exists; events are for that page only
-      if (app.cli || app.main) {
-        if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
-        // one folder for every app: the registry's, else the default
-        const where = opts.registry ? await opts.registry.dataGet() : null
-        const data = where?.ok && where.data.path ? where.data.path : join(opts.dataRoot, 'common')
-        if (opts.registry && where?.ok && !where.data.path) await opts.registry.dataSet(data)
-        mkdirSync(data, { recursive: true })
-        const pick = chosen.get(app.slug)
-        if (pick && app.cli) {
-          if (!existsSync(pick)) return fail('cli_missing', `The CLI chosen for ${app.name} is not at ${pick}. Choose another in its settings.`)
-          app.cli = { ...app.cli, command: pick }
-        }
-        conn = connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: data, CHAKRA_COMMON_DATA: data },
-          { emit: (channel, data) => views.send?.(wcId, channel, data), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) })
-      }
+      const made = await startConn(app, grant, u, () => wcId)
+      if (!made.ok) return made
+      const conn = made.data
       const wc = views.add(app)
       wcId = wc
       if (conn) conns.set(wc, conn)
       sessions.set(wc, { appId: grant.id, user: u })
-      tabs.push({ id: grant.id, name: grant.name, wc })
+      tabs.push({ id: grant.id, name: grant.name, wc, app })
     }
     active = appId
     change()
@@ -411,6 +436,48 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (denied) return denied
     for (const t of [...tabs]) close(t.id)
     active = null
+    return { ok: true, data: change() }
+  })
+  /** The suite tab a shell-less sender (the suite's own page, or a member inside it) belongs to. */
+  const suiteTab = (e: unknown) => tabs.find((t) => t.wc === ((e as { sender?: { id?: number } })?.sender?.id ?? -1) && t.app.suite)
+  opts.ipc.handle(IPC.suiteMembers, async (e) => {
+    const t = suiteTab(e)
+    const u = t && sessions.get(t.wc)?.user
+    if (!t || !u) return fail('forbidden', 'Only a suite app can list its apps.')
+    const r = await launchable(u.id)
+    return r.ok ? { ok: true, data: r.data.memberApps.filter((m) => t.app.suite!.includes(m.name.trim().toLowerCase())) } : r
+  })
+  opts.ipc.handle(IPC.suiteOpen, async (e, appId: unknown) => {
+    const t = suiteTab(e)
+    const u = t && sessions.get(t.wc)?.user
+    if (!t || !u || typeof appId !== 'string') return fail('forbidden', 'Only a suite app can open its apps.')
+    const r = await launchable(u.id)
+    if (!r.ok) return r
+    const grant = r.data.memberApps.find((g) => g.id === appId && t.app.suite!.includes(g.name.trim().toLowerCase()))
+    const member = grant && r.data.installed.find((a) => a.name.toLowerCase() === grant.name.trim().toLowerCase())
+    if (!grant || !member) return fail('app_access_denied', 'You do not have access to this app.')
+    const made = await startConn(member, grant, u, () => t.wc)
+    if (!made.ok) return made
+    if (t.inside) { void conns.get(t.wc)?.close(); conns.delete(t.wc) } else if (conns.has(t.wc)) { t.home = conns.get(t.wc); conns.delete(t.wc) } // the suite's own backend waits while a member shows
+    if (made.data) conns.set(t.wc, made.data)
+    sessions.set(t.wc, { appId: grant.id, user: u })
+    t.inside = grant.name
+    views.go?.(t.wc, member)
+    views.publish(state())
+    return { ok: true, data: { opened: true } }
+  })
+  opts.ipc.handle(IPC.tabsHome, (e, id: unknown) => {
+    const denied = shellOnly(e)
+    if (denied) return denied
+    const t = tabs.find((x) => x.id === id && x.app.suite)
+    if (!t) return fail('not_found', 'That tab is not a suite.')
+    if (t.inside) {
+      void conns.get(t.wc)?.close(); conns.delete(t.wc)
+      if (t.home) conns.set(t.wc, t.home)
+      t.home = undefined; t.inside = undefined
+      sessions.set(t.wc, { appId: t.id, user: sessions.get(t.wc)?.user ?? null })
+      views.go?.(t.wc, t.app)
+    }
     return { ok: true, data: change() }
   })
   const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: '', user: null }

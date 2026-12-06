@@ -304,6 +304,7 @@ export const useTabs = () => {
     ...state,
     activate: (id: string | null) => void getApi().tabs.activate(id),
     close: (id: string) => void getApi().tabs.close(id),
+    home: (id: string) => void getApi().tabs.home(id),
     closeAll: () => getApi().tabs.closeAll()
   }
 }

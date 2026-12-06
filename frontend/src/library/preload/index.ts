@@ -20,6 +20,10 @@ export const chakraApi: ChakraApi = {
     list: (userId) => ipcRenderer.invoke(IPC.appsList, userId),
     open: (appId, user) => ipcRenderer.invoke(IPC.appsOpen, appId, user)
   },
+  suite: {
+    members: () => ipcRenderer.invoke(IPC.suiteMembers),
+    open: (id) => ipcRenderer.invoke(IPC.suiteOpen, id)
+  },
   registry: {
     apps: () => ipcRenderer.invoke(IPC.registryApps),
     setCli: (slug, path) => ipcRenderer.invoke(IPC.registrySetCli, slug, path),
@@ -40,6 +44,7 @@ export const chakraApi: ChakraApi = {
     activate: (id) => ipcRenderer.invoke(IPC.tabsActivate, id),
     close: (id) => ipcRenderer.invoke(IPC.tabsClose, id),
     closeAll: () => ipcRenderer.invoke(IPC.tabsCloseAll),
+    home: (id) => ipcRenderer.invoke(IPC.tabsHome, id),
     onChange: (cb) => {
       const h = (_e: unknown, s: Parameters<typeof cb>[0]): void => cb(s)
       ipcRenderer.on(IPC.tabsChanged, h)

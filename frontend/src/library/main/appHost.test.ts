@@ -61,7 +61,7 @@ describe('resolveAsset', () => {
 })
 
 describe('registerAppHost', () => {
-  const setup = (apps: { id: string; name: string }[]) => {
+  const setup = (apps: { id: string; name: string }[], suite?: string[]) => {
     const dir = mkdtempSync(join(tmpdir(), 'chakra-host-'))
     const cli = writeCli(dir, 'cli', `if(q.action==='app.list')return ok({apps:${JSON.stringify(apps)}});ok({})`)
     const appsDir = join(root, 'host-apps-' + Math.random().toString(36).slice(2))
@@ -72,6 +72,11 @@ describe('registerAppHost', () => {
       mkdirSync(join(appsDir, dir)); writeFileSync(join(appsDir, dir, 'index.html'), '<html/>')
       writeFileSync(join(appsDir, dir, 'chakra-app.json'), JSON.stringify({ name }))
     }
+    if (suite) {
+      mkdirSync(join(appsDir, 'riddhi')); writeFileSync(join(appsDir, 'riddhi', 'index.html'), '<html/>')
+      writeFileSync(join(appsDir, 'riddhi', 'chakra-app.json'), JSON.stringify({ name: 'Riddhi', suite }))
+    }
+    const went: string[] = []
     const h: Record<string, (e: unknown, ...a: any[]) => any> = {}
     const opened: string[] = []
     const removed: number[] = []
@@ -80,9 +85,9 @@ describe('registerAppHost', () => {
     let next = 42
     const host = registerAppHost({
       ipc: { handle: (c, f) => { h[c] = f } }, appsDir, hostAppName: 'Chakra', cliPath: async () => cli,
-      views: { add: (app) => { opened.push(app.name); return next++ }, show: (id) => { shown.push(id) }, remove: (id) => { removed.push(id) }, publish: (s) => { published.push(s) } }
+      views: { add: (app) => { opened.push(app.name); return next++ }, show: (id) => { shown.push(id) }, remove: (id) => { removed.push(id) }, go: (id, app) => { went.push(`${id}:${app.name}`) }, publish: (s) => { published.push(s) } }
     })
-    return { h, host, opened, removed, shown, published }
+    return { h, host, opened, removed, shown, published, went }
   }
   const user = { id: 'EMP1', email: 'a@b.c', name: 'A', role: null }
 
@@ -103,6 +108,24 @@ describe('registerAppHost', () => {
   })
 
   const grants = [{ id: 'APP003', name: 'Rita' }, { id: 'APP008', name: 'Mula' }, { id: 'APP011', name: 'Arpana' }]
+  it('a suite shows its apps inside its own tab: they are not in the launcher, open without a new tab, and Home comes back', async () => {
+    const { h, host, opened, went } = setup([{ id: 'APP020', name: 'Riddhi' }, ...grants], ['rita', 'mula'])
+    expect((await h[IPC.appsList]({}, 'EMP1')).data.map((a: { name: string }) => a.name)).toEqual(['Riddhi', 'Arpana'])
+    await h[IPC.appsOpen]({}, 'APP020', user)
+    const wc = { sender: { id: 42 } }
+    expect((await h[IPC.suiteMembers](wc)).data.map((a: { name: string }) => a.name)).toEqual(['Rita', 'Mula'])
+    expect((await h[IPC.suiteOpen](wc, 'APP011')).error.code).toBe('app_access_denied') // Arpana is not one of Riddhi's apps
+    expect((await h[IPC.suiteOpen](wc, 'APP003')).data).toEqual({ opened: true })
+    expect(opened).toEqual(['Riddhi']) // no new tab or view
+    expect(went).toEqual(['42:Rita'])
+    expect(host.appIdFor({ id: 42 })).toBe('APP003')
+    expect((await h[IPC.tabsState]({})).tabs).toEqual([{ id: 'APP020', name: 'Riddhi', inside: 'Rita' }])
+    expect((await h[IPC.tabsHome]({}, 'APP020')).data.tabs).toEqual([{ id: 'APP020', name: 'Riddhi' }])
+    expect(went).toEqual(['42:Rita', '42:Riddhi'])
+    expect(host.appIdFor({ id: 42 })).toBe('APP020')
+    expect((await h[IPC.suiteMembers]({ sender: { id: 7 } })).error.code).toBe('forbidden') // not a suite page
+    expect((await h[IPC.tabsHome]({ sender: { id: 42 } }, 'APP020')).error.code).toBe('forbidden') // Home is the shell's button
+  })
   it('shows an already open app instead of opening it twice', async () => {
     const { h, opened, shown } = setup(grants)
     await h[IPC.appsOpen]({}, 'APP003', user)

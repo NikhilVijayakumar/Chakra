@@ -279,8 +279,18 @@ export interface ChakraApi {
     /** Close an app's tab and free its memory; shows the tab to its left, or the launcher. */
     close(appId: string): Promise<Envelope<TabsState>>
     closeAll(): Promise<Envelope<TabsState>>
+    /** A suite tab showing one of its apps goes back to the suite's own home page (the app selector), in the same tab. */
+    home(appId: string): Promise<Envelope<TabsState>>
     /** Called after every change (open, close, switch). Returns the unsubscribe function. */
     onChange(cb: (state: TabsState) => void): () => void
+  }
+  /**
+   * For a suite app (`suite` in its chakra-app.json, e.g. Riddhi): the member apps this user may open, and opening one in the suite's own tab
+   * (no new tab). From then on the page is that member and calls are made as it; the tab strip's Home button comes back to the suite.
+   */
+  suite: {
+    members(): Promise<Envelope<LaunchableApp[]>>
+    open(appId: string): Promise<Envelope<{ opened: true }>>
   }
   /** Helper programs of the variant: list, start, stop and the last log lines. Chakra window only. */
   helpers: {
@@ -322,7 +332,8 @@ export const LANGUAGES: readonly { code: string; label: string }[] = [
   { code: 'ml', label: 'മലയാളം' }
 ]
 
-export interface TabInfo { id: string; name: string }
+/** `inside`: for a suite app (one tab that holds several apps), the member app showing now; the tab strip then offers a way back to the suite's home. */
+export interface TabInfo { id: string; name: string; inside?: string }
 /** `active` is an app id, or null for the launcher tab. */
 /** A helper program of the variant (ComfyUI, audio.cpp): started and stopped from the Helpers view, never by an app. */
 export interface HelperInfo { id: string; name: string; description: string; url: string | null; command: string; args: string[]; cwd: string; /** Set up for this machine by the variant: cannot be changed in the app. */ builtin: boolean; state: 'stopped' | 'starting' | 'running' | 'exited'; pid: number | null; exitCode: number | null }
@@ -343,6 +354,7 @@ export const HOSTED_MAIN_FLAG = '--chakra-app-main'
 export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: 'chakra:cli:verify', cliSave: 'chakra:cli:save', cliStatus: 'chakra:cli:status', cliChoose: 'chakra:cli:choose',
   appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', appInvoke: 'chakra:app:invoke', appEvent: 'chakra:app:event', session: 'chakra:session',
   tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
+  tabsHome: 'chakra:tabs:home', suiteMembers: 'chakra:suite:members', suiteOpen: 'chakra:suite:open',
   tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed',
   helpersList: 'chakra:helpers:list', helpersStart: 'chakra:helpers:start', helpersStop: 'chakra:helpers:stop', helpersLog: 'chakra:helpers:log', helpersSave: 'chakra:helpers:save', helpersRemove: 'chakra:helpers:remove', helpersPick: 'chakra:helpers:pick',
   registryApps: 'chakra:registry:apps', registrySetCli: 'chakra:registry:set-cli', registryDataGet: 'chakra:registry:data-get', registryDataSet: 'chakra:registry:data-set' } as const

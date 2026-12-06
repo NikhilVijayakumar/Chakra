@@ -1,5 +1,6 @@
 import CloseIcon from '@mui/icons-material/Close'
-import { Box, IconButton, Tab, Tabs } from '@mui/material'
+import HomeIcon from '@mui/icons-material/Home'
+import { Box, Button, IconButton, Tab, Tabs } from '@mui/material'
 import type { ReactNode } from 'react'
 import { TAB_BAR_HEIGHT } from '../shared/contract'
 import type { TabsState } from '../shared/contract'
@@ -10,11 +11,13 @@ import type { Strings } from './strings'
  * Browser-style tabs: the launcher first (it has no close button), then each open app with its own. Closing an app
  * destroys it, which frees its memory, and shows the tab to its left.
  */
-export const TabBar = ({ tabs, active, onActivate, onClose, trailing, strings: stringsProp }: TabsState & {
+export const TabBar = ({ tabs, active, onActivate, onClose, onHome, trailing, strings: stringsProp }: TabsState & {
   /** Shown at the right end of the strip (preferences). */
   trailing?: ReactNode
   onActivate: (id: string | null) => void
   onClose: (id: string) => void
+  /** A suite tab showing one of its apps: back to the suite's own home page, in the same tab. */
+  onHome?: (id: string) => void
   strings?: Strings
 }) => {
   const strings = useStrings(stringsProp)
@@ -36,6 +39,11 @@ export const TabBar = ({ tabs, active, onActivate, onClose, trailing, strings: s
           } />
       ))}
     </Tabs>
+    {onHome && tabs.find((t) => t.id === active)?.inside && (
+      <Button size="small" startIcon={<HomeIcon />} onClick={() => onHome(active!)} sx={{ textTransform: 'none', flexShrink: 0 }}>
+        {strings.suiteHome.replace('{name}', tabs.find((t) => t.id === active)!.name)}
+      </Button>
+    )}
     {trailing}
   </Box>
   )

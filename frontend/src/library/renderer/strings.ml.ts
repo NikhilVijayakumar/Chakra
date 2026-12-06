@@ -80,6 +80,7 @@ export const ml: LanguagePack = {
     open: 'തുറക്കുക',
     launcherTab: 'ആപ്പുകൾ',
     closeTab: '{name} അടയ്ക്കുക',
+    suiteHome: '{name} ഹോമിലേക്ക് മടങ്ങുക',
     tabs: 'തുറന്ന ആപ്പുകൾ',
     language: 'ഭാഷ',
     lightTheme: 'ലൈറ്റ് തീമിലേക്ക് മാറുക',

@@ -80,6 +80,7 @@ export const hi: LanguagePack = {
     open: 'खोलें',
     launcherTab: 'ऐप्स',
     closeTab: '{name} बंद करें',
+    suiteHome: '{name} होम पर वापस',
     tabs: 'खुले ऐप्स',
     language: 'भाषा',
     lightTheme: 'हल्की थीम पर जाएँ',

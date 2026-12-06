@@ -80,6 +80,7 @@ export const defaultStrings = {
   noOverview: 'No overview has been written for this app yet.',
   launcherTab: 'Apps',
   closeTab: 'Close {name}',
+  suiteHome: 'Back to {name} home',
   tabs: 'Open apps',
   language: 'Language',
   lightTheme: 'Switch to light theme',
