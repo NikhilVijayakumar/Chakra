@@ -22,6 +22,7 @@ from .errors import ChakraError
 KINDS = ("audit", "audit_report")
 SEVERITIES = ("high", "medium", "low")
 MAX_ROUNDS = 3
+IMPORT_FACTS = "TT098"  # the first step of the import workflow: the facts of an existing story
 FIXES = re.compile(r"^Fixes: (\S+)", re.M)
 
 
@@ -93,6 +94,25 @@ def step_map(ctx, p, limit: int = 7000) -> str:
     return text if len(text) <= limit else text[:limit] + "\n... (map cut)"
 
 
+def _audit_templates(ctx, p, req: dict) -> list[dict]:
+    """The audit tasks of the round: the steps of an audit workflow (`workflowId`, else the active audit workflow of the app: the imported one when the project
+    began with the facts of an imported story, the generated one otherwise); every audit task template when no workflow is defined."""
+    tpl = {t["id"]: t for t in studio._rows(ctx, "task_templates") if t["kind"] in KINDS and t["status"] != "retired"}
+    if req.get("workflowId"):
+        wfs = [studio._get(ctx, "workflows", req["workflowId"], "workflow")]
+    else:
+        imported = any(t.get("task_template_id") == IMPORT_FACTS for t in _tasks(p).values())
+        wfs = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["status"] == "active" and ("import" in w["name"].lower()) == imported]
+    if not wfs:
+        return list(tpl.values())
+    out = []
+    for st in json.loads(wfs[0]["steps"]):
+        t = tpl.get(st["taskTemplateId"])
+        if t:
+            out.append(t | ({"input_spec": t["input_spec"] + chr(10) * 2 + st["note"]} if st.get("note") else {}))  # a step's note joins its input
+    return out
+
+
 def start(ctx, req: dict) -> dict:
     """Start an audit round on a finished project: `{projectId, force?}`. Refused while the previous round still has open tasks."""
     studio._owner(ctx, req)
@@ -110,7 +130,7 @@ def start(ctx, req: dict) -> dict:
     n = len(data["rounds"]) + 1
     team = studio.team_of(ctx, div)
     _members(ctx, p, team)
-    tpls = [t for t in studio._rows(ctx, "task_templates") if t["kind"] in KINDS and t["status"] != "retired" and (not studio._split(t["genres"]) or pack["id"] in studio._split(t["genres"]))]
+    tpls = [t for t in _audit_templates(ctx, p, req) if (not studio._split(t["genres"]) or pack["id"] in studio._split(t["genres"]))]
     who = {t["id"]: next((e for e in team if e["role_template_id"] == t["role_template_id"]), None) for t in tpls}
     lacking = sorted({t["title"] for t in tpls if not who[t["id"]]})
     if not tpls or lacking:

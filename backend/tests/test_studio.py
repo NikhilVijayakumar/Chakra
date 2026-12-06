@@ -993,6 +993,21 @@ def test_qa_specialist_review_goes_to_the_maker_of_the_work_it_targets(st, lm):
     assert len(fb) == 1 and fb[0]["task_id"] == task["id"] and fb[0]["source"] == "qa" and "Open on the threat." in fb[0]["text"]
 
 
+def test_audit_round_takes_its_tasks_from_the_audit_workflow_and_notes_join_the_input(st, lm):
+    d, pid, task, spec = work(st)
+    role = spec["role_template_id"]
+    schema = '{"type":"object","required":["verdict","score","summary","weakSteps","issues"]}'
+    keep = tpl(st, role, title="Audit A", kind="audit", outputSchema=schema)
+    tpl(st, role, title="Audit B (not in the workflow)", kind="audit", outputSchema=schema)
+    chief = tpl(st, role, title="Consolidate the audit", kind="audit_report", outputSchema=schema)
+    steps = [{"key": "a", "taskTemplateId": keep, "dependsOn": [], "note": "Judge faithfulness to the source."}, {"key": "chief", "taskTemplateId": chief, "dependsOn": ["a"]}]
+    call(st, "workflow-add", {"name": "Post-audit of a generated plot", "app": "kathasutra", "kind": "audit", "steps": steps})
+    started = call(st, "plot-audit", {"projectId": pid})["data"]
+    assert len(started["auditTasks"]) == 2  # A and the chief; B is not a step
+    aud = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == started["auditTasks"][0])
+    assert "Judge faithfulness to the source." in aud["inputs"]
+
+
 def test_audit_round_opens_fix_and_verify_tasks_and_a_fixed_output_replaces_the_weak_one(st, lm):
     d, pid, task, spec = work(st)
     lm.replies = ['{"title": "T", "beats": [1]}']
