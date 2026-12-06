@@ -214,6 +214,7 @@ export const OPS = {
   'studio.memoryAdd': ['studio', 'memory-add'],
   'studio.workflowShow': ['studio', 'workflow-show'],
   'studio.profileGet': ['studio', 'profile-get'],
+  'studio.employeeHire': ['studio', 'employee-hire'],
   'studio.workflowGet': ['studio', 'workflow-get'],
   'studio.stageWorkflows': ['studio', 'stage-workflows'],
   'studio.graphQuery': ['studio', 'graph-query'],

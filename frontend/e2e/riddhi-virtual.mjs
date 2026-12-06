@@ -47,21 +47,14 @@ try {
   await w.getByRole('tab', { name: /Riddhi/ }).waitFor({ timeout: t })
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
 
-  // ---- Rita inside Riddhi: the virtual workforce
   let p = await view(/chakra-app:\/\/riddhi/)
   p.on('console', (m) => { if (m.type() === 'error') log('console error: ' + m.text()) })
-  await p.getByText('Rita', { exact: false }).first().click()
-  p = await view(/chakra-app:\/\/rita/)
-  await p.waitForTimeout(5000)
-  await p.screenshot({ path: join(shots, '30-rita-virtual.png') })
-  let txt = await body(p)
-  log('Rita: ' + txt.slice(0, 500))
+  assert(!/Rita|Kaala/.test(await body(p)), 'attendance tools are not in Riddhi')
   // ---- Mula inside Riddhi: the master data (employees, departments, designations, teams)
-  await w.getByRole('button', { name: /Back to Riddhi home/ }).click()
-  p = await view(/chakra-app:\/\/riddhi/)
   await p.getByText('Mula', { exact: false }).first().click()
   p = await view(/chakra-app:\/\/mula/)
   await p.waitForTimeout(5000)
+  await p.getByRole('button', { name: 'Hire AI employee' }).waitFor({ timeout: t }) // Riddhi only
   await p.screenshot({ path: join(shots, '31-mula.png') })
   log('Mula: ' + (await body(p)).slice(0, 700))
   for (const n of ['Employees', 'Departments', 'Designations', 'Teams']) {

@@ -1341,3 +1341,17 @@ def test_riddhi_attendance_is_days_worked_with_hours_and_tokens(st):
     cells = vcall(st, "attendance", "get", {"year": year})["data"]["cells"]
     assert len(cells) == 1 and cells[0]["employeeId"] == spec["id"] and cells[0]["key"] == "W" and cells[0]["runs"] == 1 and cells[0]["tokens"] == 12
     assert vcall(st, "attendance", "get", {"year": year, "employeeId": "nobody"})["data"]["cells"] == []
+
+
+def test_employee_hire_adds_one_person_under_the_right_boss_and_app_info_tells_riddhi_apart(st):
+    d = make(st)["data"]
+    div = d["employees"][0]["division_id"]
+    spec = next(e for e in d["employees"] if e["level"] == "specialist")
+    before = len(call(st, "employee-list", {"divisionId": div})["data"]["items"])
+    out = call(st, "employee-hire", {"divisionId": div, "roleTemplateId": spec["role_template_id"], "name": "Zed Test"})["data"]["employee"]
+    lead = next(e for e in d["employees"] if e["level"] == "lead" and e["department"] == spec["department"])
+    assert out["name"] == "Zed Test" and out["reports_to"] == lead["id"] and out["division_id"] == div and out["status"] == "active"
+    assert len(call(st, "employee-list", {"divisionId": div})["data"]["items"]) == before + 1
+    owner_role = next(e for e in d["employees"] if e["level"] == "owner")["role_template_id"]
+    assert not call(st, "employee-hire", {"divisionId": div, "roleTemplateId": owner_role})["ok"]  # only lead and specialist roles can be hired
+    assert "dataSource" not in st.call("app", "info", OWNER)["data"] and vcall(st, "app", "info")["data"]["dataSource"] == "virtual"

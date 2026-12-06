@@ -514,6 +514,33 @@ def division_grow(ctx, req: dict) -> dict:
     return {"divisionId": div["id"], "employees": [_emp(e) for e in out]}
 
 
+def employee_hire(ctx, req: dict) -> dict:
+    """`{divisionId, roleTemplateId, name?}`: one more person in a division, in a lead or specialist role of its section (a second person in a role is fine: that is
+    how a team scales). A lead reports to the owner, a specialist to the lead of the role's department (else the owner)."""
+    _owner(ctx, req)
+    div = _get(ctx, "divisions", _t(req, "divisionId", required=True), "division")
+    if div["status"] != "active":
+        raise ChakraError("validation_failed", "the division is retired")
+    role = _get(ctx, "role_templates", _t(req, "roleTemplateId", required=True), "role template")
+    people = [e for e in _rows(ctx, "virtual_employees") if e["division_id"] == div["id"] and e["status"] == "active"]
+    owner = next((e for e in people if e["level"] == "owner"), None)
+    if not owner:
+        raise ChakraError("validation_failed", "the division has no owner")
+    pack = _get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")
+    if role["app"] != div["app"] or role["section"] != owner["section"] or role["status"] != "active" or role["level"] not in ("lead", "specialist"):
+        raise ChakraError("validation_failed", "that role is not an active lead or specialist role of this division's section")
+    if _split(role["genres"]) and pack["id"] not in _split(role["genres"]):
+        raise ChakraError("validation_failed", f"that role does not suit {pack['name']}")
+    lead = next((e for e in people if e["level"] == "lead" and e["department"] == role["department"]), None)
+    reports = owner["id"] if role["level"] == "lead" or not lead else lead["id"]
+    name = _t(req, "name", limit=80) or _pick_names(ctx, 1, f"{div['name']}{len(people)}")[0]
+    content = ctx.registry.get("virtual_employees")
+    rec = _person(content, writes.next_id(ctx.db, content), name, div, role, pack, reports)
+    _store_no_commit(ctx, content, rec)
+    ctx.db.commit()
+    return {"employee": _emp(rec)}
+
+
 def genre_onboard(ctx, req: dict) -> dict:
     """A new genre for an app: register its genre pack (or reuse the one with that name) and build a division for it from the app's
     existing role templates, with its own people. `section` limits the roles; `roleTemplateIds` picks them exactly."""
@@ -739,7 +766,7 @@ COMMANDS = {
     ("studio", "genre-add"): _simple_add("genre_packs"), ("studio", "genre-update"): _simple_update("genre_packs"),
     ("studio", "genre-list"): _simple_list("genre_packs"),
     ("studio", "division-create"): division_create, ("studio", "division-grow"): division_grow, ("studio", "genre-onboard"): genre_onboard, ("studio", "division-list"): division_list, ("studio", "division-show"): division_show,
-    ("studio", "app-team-create"): app_team_create, ("studio", "employee-list"): employee_list, ("studio", "employee-get"): employee_get,
+    ("studio", "app-team-create"): app_team_create, ("studio", "employee-list"): employee_list, ("studio", "employee-hire"): employee_hire, ("studio", "employee-get"): employee_get,
     ("studio", "employee-update"): employee_update, ("studio", "employee-retire"): employee_retire,
     ("studio", "skill-add"): skill_add, ("studio", "skill-update"): skill_update, ("studio", "division-retire"): division_retire, ("studio", "skill-list"): skill_list, ("studio", "sync"): sync, ("studio", "status"): status,
 }

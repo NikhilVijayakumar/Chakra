@@ -66,7 +66,7 @@ try {
     await app.close()
     process.exit(0)
   }
-  assert.equal(await w.getByText('Rita', { exact: true }).count(), 0, 'Rita must be inside Riddhi, not in the launcher')
+  assert.equal(await w.getByText('Mula', { exact: true }).count(), 0, 'Mula must be inside Riddhi, not in the launcher')
   await w.getByText('Riddhi', { exact: true }).first().waitFor({ timeout: t })
   await w.getByTestId('launcher').getByText('Riddhi', { exact: true }).first().click() // the whole card opens the app
   const opened = await w.getByRole('tab', { name: /Riddhi/ }).waitFor({ timeout: 10_000 }).then(() => true, () => false)
@@ -79,16 +79,17 @@ try {
   const text = () => app.evaluate(({ webContents }, id) => webContents.fromId(id).executeJavaScript('document.body.innerText'), vs[0].id)
   const t1 = (await text()).replace(/\s+/g, ' ')
   log('Riddhi page: ' + t1.slice(0, 300))
-  for (const n of ['Rita', 'Mula', 'Arpana', 'Yojana', 'Kaala', 'Samanvaya']) assert(t1.toLowerCase().includes(n.toLowerCase()), `Riddhi should list ${n}`)
-  // open Rita inside the same tab
-  await clickIn(vs[0].id, 'rita')
+  for (const n of ['Mula', 'Arpana', 'Yojana', 'Samanvaya']) assert(t1.toLowerCase().includes(n.toLowerCase()), `Riddhi should list ${n}`)
+  for (const n of ['Rita', 'Kaala']) assert(!t1.toLowerCase().includes(n.toLowerCase()), `${n} is attendance: not in Riddhi`)
+  // open Mula inside the same tab
+  await clickIn(vs[0].id, 'mula')
   await w.waitForTimeout(3500)
   const after = await views()
-  log('views after opening Rita: ' + JSON.stringify(after))
+  log('views after opening Mula: ' + JSON.stringify(after))
   assert.equal(after.length, 1, 'still one view (no new tab)')
-  assert.match(after[0].url, /chakra-app:\/\/rita\//, 'the same view now shows Rita')
+  assert.match(after[0].url, /chakra-app:\/\/mula\//, 'the same view now shows Mula')
   assert.equal(await w.getByRole('tab').count(), 2, 'tabs: Apps + Riddhi only')
-  await shot('04-rita-inside-riddhi'); await shotView(after[0].id, '04-rita-view')
+  await shot('04-mula-inside-riddhi'); await shotView(after[0].id, '04-mula-view')
   const home = w.getByRole('button', { name: /Back to Riddhi home/ })
   await home.waitFor({ timeout: t })
   await home.click()

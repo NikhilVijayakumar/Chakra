@@ -173,6 +173,13 @@ def _quarantine(fn, command: str):
     return run
 
 
+def _info(fn):
+    def run(ctx, req: dict):
+        out = fn(ctx, req)
+        return {**out, "dataSource": SOURCE} if on(req) else out  # a tool can tell it runs inside Riddhi (to offer "hire an AI employee")
+    return run
+
+
 def wrap(key: tuple[str, str], fn):
     """A command as it answers when the session's data source is virtual; unchanged otherwise."""
     group, command = key
@@ -184,4 +191,6 @@ def wrap(key: tuple[str, str], fn):
         return _attendance(fn, command)
     if group == "quarantine":
         return _quarantine(fn, command)
+    if key == ("app", "info"):
+        return _info(fn)
     return fn
