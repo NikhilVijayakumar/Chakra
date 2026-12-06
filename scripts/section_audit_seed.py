@@ -73,12 +73,12 @@ def main() -> int:
                            f"Read the auditors' findings. Merge duplicates, drop what is polish, rank by how much the result gains, give one verdict, a score 0-100, the weak steps and the issues to work. {FOCUS}",
                            "The findings of every auditor of this round and the map of the steps.", [])
             made = []
-            for name, view, look in ((f"{sec} Craft Auditor", craft, f"Does the finished {sec.lower()} work well in its medium? Where does it fail a reader, viewer, listener or player?"),
-                                     (f"{sec} Continuity Auditor", cont, "Is anything contradicted or dropped between parts? Do the later outputs keep what the earlier ones set up?")):
+            for name, label, view, look in ((f"{sec} Craft Auditor", "craft", craft, f"Does the finished {sec.lower()} work well in its medium? Where does it fail a reader, viewer, listener or player?"),
+                                     (f"{sec} Continuity Auditor", "continuity", cont, "Is anything contradicted or dropped between parts? Do the later outputs keep what the earlier ones set up?")):
                 resp = f"Audit the finished {sec.lower()} project for {view}; point at the weak steps so the team can fix them."
-                made.append(task(put(name, sec, "specialist", resp), f"Audit the result: {view.split(':')[0]}", "audit", f"{resp} {look} {FOCUS}",
+                made.append(task(put(name, sec, "specialist", resp), f"Audit the result: {label}", "audit", f"{resp} {look} {FOCUS}",
                                  "The finished outputs you are aimed at, and the map of the steps.", work))
-            name = f"Post-audit of a {sec.lower()} project"
+            name = f"Post-audit of {'an' if sec[0] in 'AEIOU' else 'a'} {sec.lower()} project"
             if not any(w["name"] == name for w in wfs):
                 steps = [{"key": f"audit-{i + 1}", "taskTemplateId": t, "dependsOn": []} for i, t in enumerate(made)]
                 steps.append({"key": "audit-report", "taskTemplateId": chief_t, "dependsOn": [s["key"] for s in steps]})
