@@ -253,3 +253,29 @@ def test_a_variant_may_bring_its_own_shell_ui_and_without_one_chakras_stays(tmp_
     monkeypatch.setattr(build, "variant_config", lambda v: {"name": "Dharma", "hostApp": "Chakra", "apps": apps, "shell": None})
     build.build_apps(out, "dharma", "pro")
     assert not (out / "apps" / "dharma" / "shell").exists()  # taken out of apps.json: Chakra's own UI again
+
+
+def test_plan_asks_what_to_rebuild_then_the_cli_and_recommends_all_uis_after_a_cli_rebuild(monkeypatch):
+    monkeypatch.setattr(build, "variants", lambda: ["dharma", "karma"])
+    answers = iter([2, 0, 0])  # step 1: karma only; step 2: rebuild the CLI; then accept "rebuild all"
+    seen = []
+    monkeypatch.setattr(build, "ask", lambda q, o, d: _next(answers, seen, q, d))
+    assert build.plan(cli_exists=True) == (["dharma", "karma", "riddhi"], True)  # asked about the others, and kept the recommendation
+    assert seen[1][1] == 1  # an existing CLI build is the default for step 2
+
+
+def _next(answers, seen, q, d):
+    seen.append((q, d))
+    return next(answers)
+
+
+def test_rebuilding_one_wrapper_leaves_the_rest_of_the_variant_alone(tmp_path, monkeypatch):
+    rita = _app(tmp_path, "rita")
+    monkeypatch.setattr(build, "variant_config", lambda v: {"name": "Karma", "hostApp": "Chakra", "apps": [{"name": "Rita", "script": str(_script(rita))}], "shell": None})
+    monkeypatch.setattr(build, "run", _fake_run([]))
+    out = tmp_path / "out"
+    kept = out / "apps" / "karma"
+    (kept / "shell").mkdir(parents=True); (kept / "shell" / "index.html").write_text("ui", encoding="utf-8")
+    (kept / "vani").mkdir(); (kept / "vani" / "index.html").write_text("app", encoding="utf-8")
+    build.build_apps(out, "karma", "pro", only="riddhi")
+    assert (kept / "shell" / "index.html").is_file() and (kept / "vani" / "index.html").is_file()  # neither the window UI nor other apps removed

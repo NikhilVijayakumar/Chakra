@@ -50,7 +50,7 @@ def collect(wrapper: Path, seen: set[Path] | None = None) -> tuple[str, list[dic
     if not f.is_file():
         sys.exit(f"{f} not found")
     data = json.loads(f.read_text("utf-8-sig"))
-    apps = list(data.get("apps", []))
+    apps = [{**a, "source": str(data.get("name") or wrapper.name)} for a in data.get("apps", [])]  # which wrapper declared the app
     for inc in data.get("includes", []):
         apps += collect((wrapper / inc), seen)[1]
     out, names = [], set()
@@ -127,8 +127,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("wrapper", type=Path, help="the wrapper folder (holds wrapper.json)")
     ap.add_argument("--env", required=True, choices=["dev", "pre", "prp", "pro"])
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--only", help="build only the apps declared by this wrapper (e.g. riddhi inside karma)")
     a = ap.parse_args(argv)
     name, apps = collect(a.wrapper)
+    if a.only:
+        apps = [x for x in apps if str(x.get("source", "")).lower() == a.only.lower()]
     a.out.mkdir(parents=True, exist_ok=True)
     jobs = max(1, int(os.environ.get("CHAKRA_BUILD_JOBS") or 4))
     with ThreadPoolExecutor(max_workers=jobs) as pool:

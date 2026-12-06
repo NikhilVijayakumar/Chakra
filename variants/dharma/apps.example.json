@@ -5,5 +5,8 @@
     {
       "wrapper": "E:/Workspace/InternalTools/dharma/scripts/chakra-build.py"
     }
-  ]
+  ],
+  "shell": {
+    "script": "E:/Workspace/InternalTools/dharma/scripts/chakra-shell-build.py"
+  }
 }
