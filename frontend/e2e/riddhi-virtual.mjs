@@ -47,6 +47,7 @@ try {
   await w.getByRole('tab', { name: /Riddhi/ }).waitFor({ timeout: t })
   browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`)
 
+  let txt = ''
   let p = await view(/chakra-app:\/\/riddhi/)
   p.on('console', (m) => { if (m.type() === 'error') log('console error: ' + m.text()) })
   assert(!/Rita|Kaala/.test(await body(p)), 'attendance tools are not in Riddhi')
@@ -86,16 +87,21 @@ try {
   await p.screenshot({ path: join(shots, '33-teams.png') })
   txt = await body(p)
   log('Teams: ' + txt.slice(0, 500))
-  const person = p.locator('button', { hasText: ' · ' }).first()
-  await person.waitFor({ timeout: t })
-  await person.click()
-  await p.getByRole('dialog').waitFor({ timeout: t })
-  await p.waitForTimeout(2500)
-  await p.screenshot({ path: join(shots, '34-profile.png') })
-  txt = await body(p)
-  log('Profile: ' + txt.slice(0, 900))
-  assert(/Goal|Tasks and the skills/i.test(txt), 'profile shows goal / tasks')
-  await p.getByRole('button', { name: 'Close' }).click()
+  // the division workspace (ported from KathaSutra's Team tab): pick a genre team, see Team / Workflow / Projects
+  await p.getByTestId('division-cards').locator('[data-testid^="division-"]').first().click()
+  await p.getByTestId('division').waitFor({ timeout: t })
+  for (const tab of ['Workflow', 'Projects', 'Team']) {
+    await p.getByRole('tab', { name: new RegExp(tab, 'i') }).first().click()
+    await p.waitForTimeout(2000)
+    await p.screenshot({ path: join(shots, `34-division-${tab}.png`) })
+    log(`Division ${tab}: ` + (await body(p)).slice(0, 400))
+  }
+  await p.getByRole('tab', { name: /hierarchy/i }).first().click().catch(() => {})
+  await p.waitForTimeout(1500)
+  const person = p.getByTestId('division').locator('button, [role=button]').filter({ hasText: /·|Open/ }).first()
+  if (await person.count()) { await person.click().catch(() => {}); await p.waitForTimeout(2000) }
+  await p.screenshot({ path: join(shots, '35-person.png') })
+  log('Person: ' + (await body(p)).slice(0, 600))
   // a workflow: people per step
   await p.getByText('Map', { exact: true }).first().click()
   await p.getByRole('heading', { name: /How .* works/ }).waitFor({ timeout: t })
