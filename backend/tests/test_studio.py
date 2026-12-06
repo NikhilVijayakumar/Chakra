@@ -1,9 +1,14 @@
+from pathlib import Path
+import dataclasses
+import hashlib
 import json
 import os
 
 import pytest
 
 from chakra_backend.localsheets import LocalSheets, RoutingSheets
+from chakra_backend import portraits
+from chakra_backend import vfs
 from chakra_backend.studio import studio_root
 
 OWNER = {"appId": "app1", "actorId": "e1"}
@@ -76,7 +81,7 @@ def test_division_hierarchy_names_goals_and_folders(st):
         if e["level"] == "specialist":
             lead = next(x for x in out["employees"] if x["level"] == "lead" and x["department"] == e["department"])
             assert e["reports_to"] == lead["id"]
-        assert (st.studio / "employees" / e["id"] / "knowledge").is_dir()
+        assert e["knowledge_path"] == f"employees/{e['id']}/knowledge"
         assert e["goal"].startswith("Own ") and "Psychological thriller" in e["goal"]
     names = [e["name"] for e in out["employees"]]
     assert len(set(names)) == 6 and len({n.split()[0] for n in names}) == 6 and all(len(n.split()) == 2 for n in names)
@@ -95,8 +100,7 @@ def test_specialist_without_lead_creates_nothing(st):
 
 def test_names_exhausted_creates_nothing(st):
     ids = team(st)
-    (st.studio).mkdir(parents=True, exist_ok=True)
-    (st.studio / "names.json").write_text(json.dumps({"first": ["Asha", "Bina"], "last": ["Rao"]}))
+    vfs.write(dataclasses.replace(st.ctx(), db=sdb(st)), "names.json", json.dumps({"first": ["Asha", "Bina"], "last": ["Rao"]}))
     bad = make(st, ids=ids)
     assert not bad["ok"] and "4 more" in bad["error"]["message"]
     assert call(st, "employee-list")["data"]["items"] == [] and not (st.studio / "employees").exists()
@@ -144,25 +148,52 @@ def test_update_cycle_retire_and_actor_limits(st):
     assert call(st, "employee-get", {"employeeId": "VE001"}, who={"appId": "app1", "actorId": "nobody"})["error"]["code"] == "forbidden"
 
 
-def test_studio_sync_needs_no_google_and_writes_workbooks(st):
-    make(st)
-    out = call(st, "sync")["data"]
-    assert out["pushed"] > 0 and out["pendingLeft"] == 0 and all(r["ok"] for r in out["results"])
-    ws = LocalSheets(st.studio)
-    rows = ws.read("local:studio.xlsx", "VirtualEmployee")
-    assert rows[0][:3] == ["id", "name", "division_id"] and len(rows) == 7
-    assert call(st, "status")["data"]["dirty"] == 0
+def sdb(st):
+    from chakra_backend import studio as studio_mod
+    return studio_mod.studio_db(st.ctx())
 
 
-def test_locked_workbook_keeps_rows_dirty_then_syncs_later(st, monkeypatch):
+def test_studio_lives_in_its_own_database_and_needs_no_sync_or_workbook(st):
     make(st)
-    real = os.replace
-    monkeypatch.setattr(os, "replace", lambda *_: (_ for _ in ()).throw(PermissionError("locked")))
     out = call(st, "sync")["data"]
-    assert not all(r["ok"] for r in out["results"]) and out["pendingLeft"] > 0
-    monkeypatch.setattr(os, "replace", real)
-    out = call(st, "sync")["data"]
-    assert all(r["ok"] for r in out["results"]) and out["pendingLeft"] == 0
+    assert out["synced"] is False and out["pushed"] == 0 and out["pendingLeft"] > 0  # rows wait, flagged, for a remote that does not exist yet
+    assert sdb(st).execute("SELECT COUNT(*) FROM c_virtual_employees").fetchone()[0] == 6
+    assert (st.studio / "dharma.sqlite").is_file() and not list(st.studio.rglob("*.xlsx"))
+    cols = {r[1] for r in sdb(st).execute("PRAGMA table_info(c_virtual_employees)")}
+    assert {"sync", "is_dirty", "is_deleted"} <= cols  # what a later sync works from
+    assert "c_virtual_employees_division_id" in {r[1] for r in sdb(st).execute("PRAGMA index_list(c_virtual_employees)")}
+    assert st._db.execute("SELECT COUNT(*) FROM c_virtual_employees").fetchone()[0] == 0  # the company database holds none of it
+
+
+@pytest.mark.skipif(__import__("shutil").which("git") is None, reason="git not installed")
+def test_first_open_takes_over_earlier_files_and_company_rows(st):
+    import subprocess
+    root = st.studio
+    (root / "skills").mkdir(parents=True)
+    (root / "skills" / "SK009.md").write_text("Old skill text.", "utf-8")
+    (root / "projects" / "SPRJ001" / "runs").mkdir(parents=True)
+    (root / "projects" / "SPRJ001" / "runs" / "T001-1.json").write_text('{"id": "T001-1"}', "utf-8")
+    (root / "portraits").mkdir()
+    (root / "portraits" / "VE001.png").write_bytes(b"png")
+    art = root / "projects" / "SPRJ001" / "artifacts"
+    art.mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(art), *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    for text, why in (("one", "first"), ("two", "second")):
+        (art / "a.md").write_text(text, "utf-8")
+        git("add", "a.md")
+        git("commit", "-q", "-m", f"a.md: {why}")
+    # an earlier company-database copy of a studio row
+    ctx, content = st.ctx(), st.registry.get("skills")
+    from chakra_backend import writes
+    writes.store(ctx, content, {c: "" for c in content.columns} | {"id": "SK001", "name": "old row", "status": "active"})
+    assert call(st, "status")["ok"]  # the first studio call creates the database and imports
+    db = sdb(st)
+    assert db.execute("SELECT name FROM c_skills WHERE id='SK001'").fetchone()[0] == "old row"
+    assert vfs.read(dataclasses.replace(st.ctx(), db=db), "skills/SK009.md") == "Old skill text."
+    assert db.execute("SELECT project_id, kind FROM docs WHERE path='projects/SPRJ001/runs/T001-1.json'").fetchone()[:] == ("SPRJ001", "runs")
+    assert [tuple(r) for r in db.execute("SELECT version, reason, body FROM artifact_versions WHERE path='a.md' ORDER BY version")] == [(1, "first", "one"), (2, "second", "two")]
+    assert (root / "images" / "portraits" / "VE001.png").read_bytes() == b"png" and (root / "skills" / "SK009.md").exists()  # copied, the originals stay
 
 
 def test_company_sync_ignores_studio_contents(st):
@@ -196,8 +227,8 @@ def test_project_from_division_without_google(st):
     shown = call(st, "project-show", {"projectId": pid})["data"]
     assert len(shown["members"]) == 6 and sum(m["isProductOwner"] for m in shown["members"]) == 1
     assert {r["name"] for r in shown["roles"]} == {"Plot Product Owner", "Character Lead", "Plot Lead", "Motivation Specialist", "Arc Specialist", "Beats Specialist"}
-    ws = LocalSheets(st.studio)
-    assert ws.tab_names(f"local:projects/{pid}/project.xlsx") == ["Roles", "Members", "Sprints", "Backlog", "Archive", "TimeLog", "WorkLog", "Reviews"]
+    tabs = {r[0] for r in sdb(st).execute("SELECT DISTINCT tab FROM project_rows WHERE project_id=?", (pid,))}
+    assert {"Roles", "Members"} <= tabs and not (st.studio / "projects" / pid / "project.xlsx").exists()
     dup = call(st, "project-create", {"name": "thriller one", "divisionId": d["divisionId"]})
     assert not dup["ok"] and dup["error"]["code"] == "validation_failed"
 
@@ -298,19 +329,14 @@ def test_company_project_rules_apply_in_studio(st):
     assert call(st, "task-add", {"projectId": pid, "record": {"title": "x"}})["error"]["code"] == "project_inactive"
 
 
-def test_project_rows_reach_the_local_workbook_and_survive_a_lock(st, monkeypatch):
+def test_project_rows_stay_in_the_studio_database_and_survive_a_reopen(st):
     d, pid = project(st)
     call(st, "task-add", {"projectId": pid, "record": {"title": "Pitch check"}})
-    real = os.replace
-    monkeypatch.setattr(os, "replace", lambda *_: (_ for _ in ()).throw(PermissionError("locked")))
     out = call(st, "project-sync", {"projectId": pid})["data"]
-    assert out["errors"] and out["pendingLeft"] > 0
-    monkeypatch.setattr(os, "replace", real)
-    out = call(st, "project-sync", {"projectId": pid})["data"]
-    assert not out["errors"] and out["pendingLeft"] == 0
-    rows = LocalSheets(st.studio).read(f"local:projects/{pid}/project.xlsx", "Backlog")
-    assert rows[0][:2] == ["id", "title"] and rows[1][1] == "Pitch check"
-    assert len(LocalSheets(st.studio).read(f"local:projects/{pid}/project.xlsx", "Members")) == 7
+    assert out["skipped"] and not out["errors"]
+    import sqlite3
+    again = sqlite3.connect(st.studio / "dharma.sqlite")
+    assert again.execute("SELECT COUNT(*) FROM project_rows WHERE project_id=? AND tab='Backlog'", (pid,)).fetchone()[0] == 1
 
 
 def test_cache_clear_keeps_studio_rows(st):
@@ -325,7 +351,6 @@ def test_cache_clear_keeps_studio_rows(st):
     assert [t["title"] for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]] == ["Unpushed"]
 
 
-@pytest.mark.skipif(__import__("shutil").which("git") is None, reason="git not installed")
 def test_artifact_versions_with_reasons(st):
     d, pid = project(st)
     spec = specialist(d)
@@ -346,17 +371,11 @@ def test_artifact_versions_with_reasons(st):
     assert call(st, "artifact-save", {"projectId": pid, "path": "x.md", "content": "m", "reason": "r"}, who=me)["error"]["code"] in ("invalid_request", "not_found", "forbidden")
 
 
-def test_artifact_save_without_git(st, monkeypatch):
+def test_artifacts_are_rows_of_the_studio_database_not_files(st):
     d, pid = project(st)
-    monkeypatch.setattr("shutil.which", lambda _n: None)
-    out = call(st, "artifact-save", {"projectId": pid, "path": "a.md", "content": "x", "reason": "r"})
-    assert out["error"]["code"] == "git_unavailable"
+    call(st, "artifact-save", {"projectId": pid, "path": "a.md", "content": "x", "reason": "r"})
+    assert sdb(st).execute("SELECT COUNT(*) FROM artifact_versions WHERE project_id=?", (pid,)).fetchone()[0] == 1
     assert not (st.studio / "projects" / pid / "artifacts").exists()
-
-
-# ---- porting
-import hashlib  # noqa: E402
-from pathlib import Path  # noqa: E402
 
 
 def fixture_repo(root: Path) -> Path:
@@ -398,12 +417,12 @@ def dispose(st, name_part, **cols):
     content = st.registry.get("port_map")
     for r in dbm_rows(st):
         if name_part in r["source"]:
-            writes.store(st.ctx(), content, {**r, **cols})
+            writes.store(dataclasses.replace(st.ctx(), db=sdb(st)), content, {**r, **cols})
 
 
 def dbm_rows(st):
     from chakra_backend import db as dbm
-    return dbm.effective_rows(st._db, st.registry.get("port_map"))
+    return dbm.effective_rows(sdb(st), st.registry.get("port_map"))
 
 
 def full_mapping(st):
@@ -472,7 +491,7 @@ def test_report_lists_every_asset_once(st, tmp_path):
     full_mapping(st)
     call(st, "port-apply", {"app": "kathasutra", "repoPath": str(repo)})
     rep = call(st, "port-report", {"app": "kathasutra"})["data"]
-    assert rep["assets"] == 9 and Path(rep["path"]).is_file()
+    assert rep["assets"] == 9 and vfs.exists(dataclasses.replace(st.ctx(), db=sdb(st)), rep["path"])
     for r in dbm_rows(st):
         assert rep["text"].count(f"`{r['source']}`") == 1
     assert "left in place" in rep["text"] and "replaced by a rubric" in rep["text"]
@@ -506,9 +525,7 @@ def test_studio_follows_the_app_registry_data_folder(st, tmp_path):
     st._db.execute("INSERT INTO data_root (id, path) VALUES (1, ?)", (str(moved),))
     st._db.commit()
     make(st)
-    assert call(st, "sync")["data"]["pendingLeft"] == 0
-    assert (moved / "studio" / "studio.xlsx").is_file() and not (tmp_path / "studio" / "studio.xlsx").exists()
-    assert (moved / "studio" / "employees").is_dir() is True
+    assert (moved / "studio" / "dharma.sqlite").is_file() and not (tmp_path / "studio" / "dharma.sqlite").exists()
     assert call(st, "status")["data"]["folder"] == str(moved / "studio")
 
 
@@ -569,7 +586,7 @@ class FakeLmStudio:
     """A local HTTP server speaking LM Studio's chat API: replies come from a queue, requests are kept."""
 
     def __init__(self):
-        self.replies, self.requests = [], []
+        self.replies, self.requests, self.finishes = [], [], []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -577,7 +594,7 @@ class FakeLmStudio:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.requests.append(body)
                 text = outer.replies.pop(0) if outer.replies else "{}"
-                data = json.dumps({"model": body["model"] + "-q4", "choices": [{"message": {"role": "assistant", "content": text}}], "usage": {"total_tokens": 100}}).encode()
+                data = json.dumps({"model": body["model"] + "-q4", "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": outer.finishes.pop(0) if outer.finishes else "stop"}], "usage": {"total_tokens": 100}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -607,17 +624,14 @@ def lm(monkeypatch):
 def work(st, schema='{"type":"object","required":["title","beats"]}', **tkw):
     """A division whose specialist has a skill and a genre rules file, and one task from a template."""
     d = make(st)["data"]
-    ctx, content = st.ctx(), st.registry.get("skills")
+    ctx, content = dataclasses.replace(st.ctx(), db=sdb(st)), st.registry.get("skills")
     sk = {c: "" for c in content.columns} | {"id": "SK001", "name": "five-point-beats", "status": "active"}
     from chakra_backend import studio as stu
     stu._store_no_commit(ctx, content, sk)
     ctx.db.commit()
-    root = studio_root(st.ctx())
-    (root / "skills").mkdir(parents=True, exist_ok=True)
-    (root / "skills" / "SK001.md").write_text("Write five beats.", "utf-8")
+    vfs.write(ctx, "skills/SK001.md", "Write five beats.")
     pack_id = call(st, "division-show", {"divisionId": d["divisionId"]})["data"]["division"]["genre_pack_id"]
-    (root / "genres" / pack_id).mkdir(parents=True)
-    (root / "genres" / pack_id / "rules.md").write_text("Pressure on perception.", "utf-8")
+    vfs.write(ctx, f"genres/{pack_id}/rules.md", "Pressure on perception.")
     spec = specialist(d, "Plot")
     t = tpl(st, spec["role_template_id"], outputSchema=schema, skillIds="SK001", **tkw)
     pid = call(st, "project-create", {"name": "Run", "divisionId": d["divisionId"]})["data"]["projectId"]
@@ -650,7 +664,8 @@ def test_brief_fills_placeholders_and_includes_earlier_work(st, lm):
 def test_run_success_saves_artifact_logs_and_awaits_review(st, lm):
     d, pid, task, spec = work(st)
     lm.replies = ['{"title": "T", "beats": [1]}']
-    out = call(st, "task-run", {"projectId": pid, "taskId": task["id"]})["data"]
+    _r = call(st, "task-run", {"projectId": pid, "taskId": task["id"]}); assert _r["ok"], _r
+    out = _r["data"]
     assert (out["outcome"], out["status"], out["attempts"], out["model"]) == ("success", "done", 1, "qwen-q4")
     req = lm.requests[0]
     assert req["model"] == "qwen" and req["messages"][0]["role"] == "system" and req["response_format"]["json_schema"]["schema"]["required"] == ["title", "beats"]
@@ -765,6 +780,9 @@ def test_portraits_prompt_saved_picture_cached_and_profile_lists_tasks(st):
     emps = call(st, "division-show", {"divisionId": d["divisionId"]})["data"]["employees"]
     out = call(st, "portrait-prompts", {"divisionId": d["divisionId"]})["data"]["items"]
     assert len(out) == len(emps) and len({o["prompt"] for o in out}) > 1  # one prompt each, small changes between people
+    # every prompt names a European hair colour and style, and both vary between people
+    assert all(any(c in o["prompt"] for c in portraits.HAIR_COLORS) and any(s in o["prompt"] for s in portraits.HAIR_STYLES) for o in out)
+    assert len({next(c for c in portraits.HAIR_COLORS if c in o["prompt"]) for o in out}) > 1
     assert call(st, "portrait-prompts", {"divisionId": d["divisionId"]})["data"]["items"] == out  # repeatable
     comfy = FakeComfy()
     try:
@@ -815,10 +833,375 @@ def test_directors_and_section_head_are_shared_by_every_division(st):
 
 def test_skills_are_added_with_their_text_and_divisions_retire_with_their_people(st):
     s = call(st, "skill-add", {"name": "Review feedback", "description": "How to review", "text": "Say pass or rework.\nName the place."})["data"]["skill"]
-    assert (studio_root(st.ctx()) / "skills" / f"{s['id']}.md").read_text("utf-8").startswith("Say pass or rework.")
+    assert vfs.read(dataclasses.replace(st.ctx(), db=sdb(st)), f"skills/{s['id']}.md").startswith("Say pass or rework.")
     call(st, "skill-update", {"skillId": s["id"], "text": "New text."})
-    assert (studio_root(st.ctx()) / "skills" / f"{s['id']}.md").read_text("utf-8") == "New text.\n"
+    assert vfs.read(dataclasses.replace(st.ctx(), db=sdb(st)), f"skills/{s['id']}.md") == "New text.\n"
     d = make(st)["data"]
     gone = call(st, "division-retire", {"divisionId": d["divisionId"]})["data"]["division"]
     assert gone["status"] == "retired" and all(e["status"] == "retired" for e in call(st, "employee-list", {"divisionId": d["divisionId"], "includeRetired": True})["data"]["items"])
     assert d["divisionId"] not in [x["id"] for x in call(st, "division-list")["data"]["items"] if x["status"] == "active"]
+
+
+def test_profile_shows_responsibility_stages_and_genre_tasks(st):
+    thriller, romance = pack(st), pack(st, "Romantic drama")
+    ids = team(st)
+    call(st, "template-update", {"id": ids[3], "responsibility": "Give every character a believable motive."})
+    s1 = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 1, "name": "Pitch"})["data"]["stage"]["id"]
+    s2 = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 2, "name": "Bible"})["data"]["stage"]["id"]
+    call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 3, "name": "Events"})
+    add = lambda title, **kw: call(st, "tasktemplate-add", {"roleTemplateId": ids[3], "title": title, **kw})["data"]["task_template"]["id"]  # noqa: E731
+    a, b = add("Name the motive", stage=[s2]), add("Plan the crime", stage=[s2], genres=[thriller])
+    c = add("Plan the love story", stage=[s1, s2], genres=[romance])
+    make(st, "Thriller", ids, thriller)
+    emp = next(e for e in call(st, "employee-list")["data"]["items"] if e["role_template_id"] == ids[3])
+    p = call(st, "employee-get", {"employeeId": emp["id"]})["data"]["employee"]
+    assert p["responsibility"] == "Give every character a believable motive." and p["active"] is True
+    assert [t["id"] for t in p["tasks"]] == [a, b] and c not in [t["id"] for t in p["tasks"]]  # the romance task is not shown to a thriller person
+    assert [(s["name"], s["active"], s["tasks"]) for s in p["stages"]] == [("Pitch", False, 0), ("Bible", True, 2), ("Events", False, 0)]
+    assert p["tasks"][0]["stages"] == [s2] and p["tasks"][0]["active"] is True
+
+
+def test_name_list_refuses_special_characters(st):
+    vfs.write(dataclasses.replace(st.ctx(), db=sdb(st)), "names.json", json.dumps({"first": ["Zoë", "Eva"], "last": ["O'Neil", "Black"]}))
+    bad = make(st)
+    assert not bad["ok"] and "no spaces or special characters" in bad["error"]["message"]
+
+
+def test_division_grow_adds_missing_roles_for_the_genre_only(st):
+    thriller, romance = pack(st), pack(st, "Romantic drama")
+    ids = team(st)
+    a, b = make(st, "Thriller", ids, thriller)["data"], make(st, "Romance", ids, romance)["data"]  # two more roles appear after both exist
+    lead = role(st, "Setting Lead", "lead", "Setting")
+    spec = role(st, "Location Specialist", "specialist", "Setting")
+    heat = role(st, "Heat Specialist", "specialist", "Character", genres=[romance])
+    out = call(st, "division-grow", {"divisionId": a["divisionId"]})["data"]["employees"]
+    assert sorted(e["role_template_id"] for e in out) == sorted([lead, spec])
+    boss = {e["role_template_id"]: e for e in out}
+    assert boss[spec]["reports_to"] == boss[lead]["id"] and boss[lead]["level"] == "lead"
+    out2 = call(st, "division-grow", {"divisionId": b["divisionId"]})["data"]["employees"]
+    assert sorted(e["role_template_id"] for e in out2) == sorted([lead, spec, heat])
+    assert call(st, "division-grow", {"divisionId": a["divisionId"]})["data"]["employees"] == []  # nothing left to add
+
+
+def test_docs_are_okf_markdown_and_the_bundle_verifies(st, tmp_path):
+    import subprocess, sys
+    d = make(st)["data"]
+    emp = d["employees"][3]  # a specialist
+    skill = call(st, "skill-add", {"name": "Plot craft", "description": "How to plot.", "text": "Place each beat."})["data"]["skill"]["id"]
+    call(st, "template-update", {"id": emp["role_template_id"], "responsibility": "Make motives believable.", "skillIds": [skill]})
+    tid = call(st, "tasktemplate-add", {"roleTemplateId": emp["role_template_id"], "title": "Name the motive", "objective": "Find why.", "inputSpec": "a scene", "outputSchema": "one line"})["data"]["task_template"]["id"]
+    md = call(st, "doc-get", {"kind": "employee", "id": emp["id"]})["data"]["markdown"]
+    assert md.startswith("---\ntype: Employee\n") and "# Core responsibility\nMake motives believable." in md and "# Portrait prompt\n" in md
+    assert f"[Name the motive](../tasks/{tid}.md)" in md and f"(../skills/{skill}.md)" in md
+    task = call(st, "doc-get", {"kind": "task", "id": tid})["data"]["markdown"]
+    assert "type: Task" in task and f"(../employees/{emp['id']}.md)" in task and "# Input\na scene" in task and "# Expected output\none line" in task
+    assert "type: Skill" in call(st, "doc-get", {"kind": "skill", "id": skill})["data"]["markdown"]
+    assert call(st, "doc-get", {"kind": "pet", "id": "x"})["ok"] is False
+    out = call(st, "docs-export", {"app": "kathasutra"})["data"]
+    assert out["employees"] == len(d["employees"]) and out["tasks"] >= 1 and out["skills"] >= 1
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[2] / "scripts" / "verify_knowledge.py"), out["folder"]], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_project_memory_is_appended_and_workflow_show_lists_steps(st):
+    d = make(st)["data"]
+    emps = {e["role_template_id"]: e for e in d["employees"]}
+    rids = list(emps)[:2]
+    stage = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 1, "name": "Pitch"})["data"]["stage"]["id"]
+    tts = [call(st, "tasktemplate-add", {"roleTemplateId": r, "title": f"Step {i}", "objective": "o", "inputSpec": "in", "outputSchema": "out", "stage": [stage]})["data"]["task_template"]["id"] for i, r in enumerate(rids)]
+    wf = call(st, "workflow-add", {"name": "Flow", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tts[0]}, {"key": "b", "taskTemplateId": tts[1], "dependsOn": ["a"], "stage": stage}]})["data"]["workflow"]["id"]
+    shown = call(st, "workflow-show", {"workflowId": wf, "divisionId": d["divisionId"]})["data"]
+    assert [(s["order"], s["key"], s["stage"], s["who"]["id"], s["input"], s["output"], s["dependsOn"]) for s in shown["steps"]] == [
+        (1, "a", "Pitch", emps[rids[0]]["id"], "in", "out", []), (2, "b", "Pitch", emps[rids[1]]["id"], "in", "out", ["a"])]
+    assert [s["name"] for s in shown["stages"]] == ["Pitch"]
+    pid = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "P"})["data"]["projectId"]
+    assert [t["stage"] for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]] == [stage, stage]  # a step's stage is kept on its task
+    assert call(st, "memory-get", {"projectId": pid})["data"]["content"] == ""
+    call(st, "memory-add", {"projectId": pid, "text": "The lead is a nurse.", "by": "Eva Black"})
+    call(st, "memory-add", {"projectId": pid, "text": "No guns."})
+    mem = call(st, "memory-get", {"projectId": pid})["data"]["content"]
+    assert mem.startswith("# Project memory") and "Eva Black: The lead is a nurse." in mem and mem.rstrip().endswith("No guns.")
+    first = call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"][0]
+    assert "# Project memory" in call(st, "task-brief", {"projectId": pid, "taskId": first["id"]})["data"]["user"]
+
+
+def test_every_run_is_logged_with_its_prompt_attempts_and_cut_off_answers(st, lm):
+    d, pid, task, spec = work(st)
+    lm.replies = ['{"title": "T"', '{"title": "T", "beats": []}']
+    lm.finishes = ["length", "stop"]  # the first answer ran out of tokens
+    out = call(st, "task-run", {"projectId": pid, "taskId": task["id"]})["data"]
+    runs = call(st, "run-list", {"projectId": pid})["data"]["runs"]
+    assert [(r["id"], r["outcome"], r["attempts"], r["cutOff"], r["employee"]["id"]) for r in runs] == [(out["runId"], "success", 2, True, spec["id"])]
+    run = call(st, "run-get", {"projectId": pid, "runId": out["runId"]})["data"]["run"]
+    assert run["system"] and run["user"] and run["model"] and run["endpoint"] and [s[0] for s in run["sections"]["user"]][0] == "The task" and run["sections"]["system"][0][0] == "The employee and the rules"
+    a1, a2 = run["attempts"]
+    assert a1["finishReason"] == "length" and a1["cutOff"] and any("cut off" in f for f in a1["findings"]) and a1["usage"]["total"] == 100
+    assert a2["finishReason"] == "stop" and a2["findings"] == [] and [m["role"] for m in a2["sent"]] == ["assistant", "user"] and a2["answer"].startswith('{"title"')
+    assert call(st, "run-get", {"projectId": pid, "runId": "../x"})["ok"] is False
+
+
+def test_qa_measures_signoff_and_feedback_are_kept_with_who_and_which_harness(st, lm):
+    d, pid, task, spec = work(st)
+    lm.replies = ['{"title": "T", "beats": [1]}']
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    role = spec["role_template_id"]
+    check_t = tpl(st, role, title="Measure the stage", kind="qa_check", runtimes="deterministic", outputSchema="json report")
+    sign_t = tpl(st, role, title="Sign off the stage", kind="qa_signoff", outputSchema='{"type":"object","required":["verdict","score","summary","problems"]}')
+    add = lambda t, deps: call(st, "task-add", {"projectId": pid, "fromTemplateId": t, "record": {"assignee_id": spec["id"], "depends_on": deps, "stage": "ST9"}})["data"]["task"]  # noqa: E731
+    check, sign = add(check_t, [task["id"]]), None
+    sign = add(sign_t, [check["id"]])
+    assert check["kind"] == "qa_check"
+    out = call(st, "task-run", {"projectId": pid, "taskId": check["id"]})["data"]
+    assert (out["model"], out["status"], out["attempts"]) == ("qa-measures", "done", 0)
+    report = json.loads(call(st, "artifact-read", {"projectId": pid, "path": out["outputRef"]})["data"]["content"])
+    item = report["items"][0]
+    assert report["checked"] == 1 and item["taskId"] == task["id"] and {m["id"] for m in item["metrics"]} >= {"present", "json", "cut_off", "retries", "repeat_lines"}
+    assert next(m for m in item["metrics"] if m["id"] == "cut_off")["pass"] is True and item["excerpt"].startswith('{"title"')
+    lm.replies = [json.dumps({"verdict": "rework", "score": 55, "summary": "Flat beats.", "problems": [{"taskId": task["id"], "what": "Beats are flat.", "fix": "Raise the stakes."}]})]
+    done = call(st, "task-run", {"projectId": pid, "taskId": sign["id"]})["data"]
+    assert done["status"] == "blocked" and "rework" in done["findings"][0]
+    so = call(st, "signoff-list", {"projectId": pid})["data"]["signoffs"]
+    assert len(so) == 1 and (so[0]["verdict"], so[0]["score"], so[0]["stage"], so[0]["by"]["employeeId"], so[0]["harness"]["runtime"]) == ("rework", 55, "ST9", spec["id"], "lmstudio") and so[0]["at"]
+    fb = call(st, "feedback-list", {"employeeId": spec["id"]})["data"]
+    assert fb["summary"]["bySource"] == {"qa": 1} and "Beats are flat. Fix: Raise the stakes." in fb["items"][0]["text"] and fb["items"][0]["task_id"] == task["id"]
+    assert next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == task["id"])["status"] == "todo"  # QA reopened it
+    brief = call(st, "task-brief", {"projectId": pid, "taskId": task["id"]})["data"]
+    assert "Raise the stakes." in brief["user"] and "Feedback to act on" in [n for n, _ in brief["sections"]["user"]]
+    lm.replies = ['{"title": "T2", "beats": [1, 2]}']
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    assert call(st, "feedback-list", {"employeeId": spec["id"], "status": "open"})["data"]["items"] == []  # passed again: the note counts as acted on
+    mine = call(st, "feedback-add", {"employeeId": spec["id"], "text": "Too slow to start.", "rating": 2, "category": "quality"})["data"]["feedback"]
+    assert mine["source"] == "user" and mine["status"] == "open"
+    assert not call(st, "feedback-add", {"employeeId": spec["id"], "text": "x", "rating": 9})["ok"] and not call(st, "feedback-add", {"text": "nobody"})["ok"]
+    call(st, "feedback-update", {"feedbackId": mine["id"], "status": "applied"})
+    after = call(st, "feedback-list", {"employeeId": spec["id"]})["data"]["summary"]
+    assert after["total"] == 2 and after["open"] == 0  # the QA note was applied by the rerun, mine was just marked applied
+
+
+def test_qa_specialist_review_goes_to_the_maker_of_the_work_it_targets(st, lm):
+    d, pid, task, spec = work(st)
+    lm.replies = ['{"title": "T", "beats": [1]}']
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    role = spec["role_template_id"]
+    work_t = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == task["id"])["task_template_id"]
+    rev_t = tpl(st, role, title="Review the beats", kind="qa_review", reviews=[work_t], outputSchema='{"type":"object","required":["scores","strengths","problems"]}')
+    assert call(st, "tasktemplate-list", {})["data"]["items"][-1]["reviews"] == work_t
+    rev = call(st, "task-add", {"projectId": pid, "fromTemplateId": rev_t, "record": {"assignee_id": spec["id"], "depends_on": [task["id"]]}})["data"]["task"]
+    lm.replies = [json.dumps({"scores": {"hook": 4}, "strengths": [], "problems": [{"taskId": task["id"], "what": "No hook.", "fix": "Open on the threat."}]})]
+    call(st, "task-run", {"projectId": pid, "taskId": rev["id"]})
+    fb = call(st, "feedback-list", {"employeeId": spec["id"]})["data"]["items"]
+    assert len(fb) == 1 and fb[0]["task_id"] == task["id"] and fb[0]["source"] == "qa" and "Open on the threat." in fb[0]["text"]
+
+
+def test_audit_round_opens_fix_and_verify_tasks_and_a_fixed_output_replaces_the_weak_one(st, lm):
+    d, pid, task, spec = work(st)
+    lm.replies = ['{"title": "T", "beats": [1]}']
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    role = spec["role_template_id"]
+    tasks = lambda: call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]  # noqa: E731
+    work_t = next(t for t in tasks() if t["id"] == task["id"])["task_template_id"]
+    out_schema = '{"type":"object","required":["verdict","score","summary","weakSteps","issues"]}'
+    tpl(st, role, title="Audit the result", kind="audit", reviews=[work_t], outputSchema=out_schema)
+    tpl(st, role, title="Consolidate the audit", kind="audit_report", outputSchema=out_schema)
+    rev_t = tpl(st, role, title="Review the beats in depth", kind="qa_review", reviews=[work_t], outputSchema='{"type":"object","required":["scores","strengths","problems"]}')
+    rev = call(st, "task-add", {"projectId": pid, "fromTemplateId": rev_t, "record": {"assignee_id": spec["id"], "depends_on": [task["id"]]}})["data"]["task"]
+    lm.replies = ['{"scores": {}, "strengths": ["ok"], "problems": []}']  # QA passes the weak work
+    call(st, "task-run", {"projectId": pid, "taskId": rev["id"]})
+    started = call(st, "plot-audit", {"projectId": pid})["data"]
+    aud, chief = started["auditTasks"]
+    assert started["round"] == 1 and next(t for t in tasks() if t["id"] == chief)["depends_on"] == aud
+    assert task["id"] in next(t for t in tasks() if t["id"] == aud)["depends_on"]  # aimed at the work it is for
+    assert not call(st, "plot-audit", {"projectId": pid})["ok"]  # the round is still open
+    issue = {"taskId": task["id"], "severity": "high", "what": "Beats are flat.", "fix": "Raise the stakes.", "alsoUpdate": []}
+    low = {"taskId": task["id"], "severity": "low", "what": "Word choice.", "fix": "Polish."}
+    lm.replies = [json.dumps({"verdict": "fix", "score": 60, "summary": "Weak beats.", "weakSteps": [{"taskId": task["id"], "why": "flat"}], "issues": [issue]})]
+    call(st, "task-run", {"projectId": pid, "taskId": aud})
+    assert [t for t in tasks() if t.get("kind") == "fix"] == []  # specialists only report; the chief opens the backlog
+    lm.replies = [json.dumps({"verdict": "fix", "score": 60, "summary": "Weak beats.", "weakSteps": [], "issues": [issue, low]})]
+    call(st, "task-run", {"projectId": pid, "taskId": chief})
+    fb = call(st, "feedback-list", {"source": "audit"})["data"]["items"]
+    assert sorted(r["category"] for r in fb) == ["missed", "quality"] and all("Beats are flat." in r["text"] for r in fb)  # the maker and the QA that passed it are both told
+    assert "Missed by your check" in next(r for r in fb if r["category"] == "missed")["text"]
+    fixes = [t for t in tasks() if t.get("kind") == "fix"]
+    verify = [t for t in tasks() if t["title"].startswith("Verify the fix")]
+    assert len(fixes) == 1 and len(verify) == 1 and verify[0]["depends_on"] == fixes[0]["id"]  # the low issue is polish: not worked
+    assert fixes[0]["depends_on"] == task["id"] and f"Fixes: {task['id']}" in fixes[0]["inputs"] and fixes[0]["assignee_id"] == spec["id"]
+    lm.replies = ['{"title": "T2", "beats": [1, 2, 3]}']
+    assert call(st, "task-run", {"projectId": pid, "taskId": fixes[0]["id"]})["ok"]
+    now = next(t for t in tasks() if t["id"] == task["id"])
+    assert "T2" in call(st, "artifact-read", {"projectId": pid, "path": now["output_ref"]})["data"]["content"]  # the fix replaced the weak output
+    lm.replies = [json.dumps({"scores": {}, "strengths": [], "problems": [{"taskId": fixes[0]["id"], "what": "Still flat.", "fix": "More."}]})]
+    call(st, "task-run", {"projectId": pid, "taskId": verify[0]["id"]})
+    assert next(t for t in tasks() if t["id"] == fixes[0]["id"])["status"] == "todo"  # QA sent the fix back
+    rounds = call(st, "audit-status", {"projectId": pid})["data"]["rounds"]
+    assert rounds[0]["verdict"] == "fix" and len(rounds[0]["issues"]) == 2 and rounds[0]["open"]
+
+
+def test_hr_metrics_and_plan_come_from_the_work_log(st, lm):
+    d, pid, task, spec = work(st)
+    lm.replies = ['{"title": "T", "beats": [1]}']
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    m = call(st, "hr-metrics", {})["data"]
+    e = next(x for x in m["employees"] if x["employeeId"] == spec["id"])
+    assert e["runs"] == 1 and e["tasks"] == 1 and e["firstTimeRate"] == 1.0 and e["feedback"]["open"] == 0 and m["totals"]["runs"] == 1
+    assert [x["key"] for x in m["model"]] and [x["key"] for x in m["project"]][0].startswith(pid)
+    assert call(st, "hr-settings-get", {})["data"] == {"hourlyCost": 10.0, "currency": "INR"}
+    assert not call(st, "hr-settings-set", {"hourlyCost": -1})["ok"] and not call(st, "hr-settings-set", {"currency": "rupee"})["ok"]
+    assert call(st, "hr-settings-set", {"hourlyCost": 36, "currency": "inr"})["data"] == {"hourlyCost": 36.0, "currency": "INR"}
+    wl = call(st, "worklog-list", {"projectId": pid})["data"]["entries"][0]
+    assert wl["tokens"] == "100" and wl["tokens_in"] == "" and wl["tokens_out"] == "" and wl["started_at"] and wl["ended_at"]  # in and out were not reported: blank, not 0
+    tl = call(st, "time-list", {"projectId": pid})["data"]["entries"]
+    assert len(tl) == 1 and tl[0]["employee_id"] == spec["id"] and tl[0]["task_id"] == task["id"] and "lmstudio" in tl[0]["note"]  # an AI employee's time sits in the same TimeLog as a person's
+    assert call(st, "report-timesheet", {"projectId": pid, "groupBy": "person"})["ok"]
+    assert e["avgTokens"] == 100 and call(st, "hr-metrics", {})["data"]["totals"]["localCost"] >= 0
+    tt = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == task["id"])["task_template_id"]
+    rev = tpl(st, spec["role_template_id"], title="Review the beats in depth", kind="qa_review", reviews=[tt], outputSchema="{}")
+    wf = call(st, "workflow-add", {"name": "Flow", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tt}, {"key": "b", "taskTemplateId": rev, "dependsOn": ["a"]}]})["data"]["workflow"]["id"]
+    paths = call(st, "hr-plan", {"workflowId": wf})["data"]["paths"]
+    assert paths["fast"]["steps"] == 1 and paths["balanced"]["steps"] == 1 and paths["full"]["steps"] == 2 and paths["full"]["tokens"] >= paths["fast"]["tokens"]
+    assert paths["full"]["longestChainS"] >= paths["fast"]["longestChainS"]
+
+
+def test_hr_review_evidence_findings_register_and_owner_decision(st, lm):
+    d, pid, task, spec = work(st)
+    lm.replies = ['{"title": "T", "beats": [1]}']
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    role = spec["role_template_id"]
+    ev_t = tpl(st, role, title="Collect the evidence", kind="hr_evidence", runtimes="deterministic", outputSchema="json")
+    rep_t = tpl(st, role, title="Consolidate the HR review", kind="hr_report", outputSchema='{"type":"object","required":["summary","findings"]}')
+    add = lambda t, deps, inputs="": call(st, "task-add", {"projectId": pid, "fromTemplateId": t, "record": {"assignee_id": spec["id"], "depends_on": deps, "inputs": inputs}})["data"]["task"]  # noqa: E731
+    ev = add(ev_t, [], f"Review project {pid}. Scope: the whole project.")
+    out = call(st, "task-run", {"projectId": pid, "taskId": ev["id"]})["data"]
+    data = json.loads(call(st, "artifact-read", {"projectId": pid, "path": out["outputRef"]})["data"]["content"])
+    assert data["project"]["id"] == pid and data["totals"]["runs"] >= 1 and data["hourlyCost"] == 10.0 and data["sample"]["runs"] >= 1 and data["stages"] is not None
+    rep = add(rep_t, [ev["id"]])
+    lm.replies = [json.dumps({"summary": "Fine.", "findings": [{"priority": "high", "area": "Character", "what": "Motivation drift.", "evidence": "3 notes", "recommend": "Tighten the task."},
+                                                                  {"priority": "weird", "area": "Flow", "what": "Slow.", "evidence": "x", "recommend": "y"}]})]
+    call(st, "task-run", {"projectId": pid, "taskId": rep["id"]})
+    items = call(st, "hr-register-list", {})["data"]["items"]
+    assert [i["priority"] for i in items] == ["high", "medium"] and items[0]["status"] == "proposed" and items[0]["by"] == spec["id"]  # unknown priority becomes medium
+    assert not call(st, "hr-register-update", {"itemId": items[0]["id"], "status": "proposed"})["ok"]
+    assert call(st, "hr-register-update", {"itemId": items[0]["id"], "status": "approved", "note": "Do it this week."})["data"]["item"]["status"] == "approved"
+    fb = call(st, "feedback-list", {"employeeId": spec["id"], "source": "user"})["data"]["items"]
+    assert any("Owner approved" in r["text"] and "this week" in r["text"] for r in fb)  # the director is told the decision
+    assert "no HR division" in call(st, "hr-review", {"projectId": pid})["error"]["message"]
+
+
+CLAUDE_OUT = '{"type":"system","subtype":"init"}'+'\n' + json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "duration_api_ms": 1201, "num_turns": 1, "session_id": "s1", "total_cost_usd": 0.1,
+    "usage": {"input_tokens": 2, "output_tokens": 4, "cache_creation_input_tokens": 24763, "cache_read_input_tokens": 15195, "output_tokens_details": {"thinking_tokens": 0}}, "modelUsage": {"claude-sonnet-5-5": {}}})
+CODEX_OUT = "\n".join(json.dumps(x) for x in [{"type": "thread.started", "thread_id": "t1"}, {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 18862, "cached_input_tokens": 15488, "output_tokens": 5, "reasoning_output_tokens": 0}}])
+AGY_OUT = json.dumps({"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "response": "ok\n", "duration_seconds": 3.4, "num_turns": 1,
+                                                     "usage": {"input_tokens": 11235, "output_tokens": 22, "thinking_tokens": 20, "cache_read_tokens": 0, "total_tokens": 11257}}})
+
+
+def test_harness_output_is_normalised_per_harness_and_missing_is_none():
+    from chakra_backend import harness
+    from chakra_backend.errors import ChakraError
+    c = harness.parse_claude(CLAUDE_OUT)
+    assert (c["answer"], c["model"], c["tokens"]["in"], c["tokens"]["total"], c["reportedCostUsd"]) == ("ok", "claude-sonnet-5-5", 2, 2 + 4 + 24763 + 15195, 0.1)  # Claude counts its cache apart
+    x = harness.parse_codex(CODEX_OUT)
+    assert (x["tokens"]["in"], x["tokens"]["cacheRead"], x["tokens"]["total"], x["model"]) == (18862 - 15488, 15488, 18862 + 5, None)  # Codex has the cache inside its input
+    a = harness.parse_agy(AGY_OUT)
+    assert (a["answer"], a["tokens"]["total"], a["tokens"]["reasoning"], a["tokens"]["cacheWrite"], a["apiMs"]) == ("ok", 11257, 20, None, 3400)
+    for bad, fn in (("not json", harness.parse_claude), ("{}", harness.parse_codex), ("", harness.parse_agy)):
+        with pytest.raises(ChakraError):
+            fn(bad)
+
+
+def test_task_runs_on_a_cli_harness_with_its_own_telemetry(st, lm, monkeypatch):
+    from chakra_backend import harness
+    d, pid, task, spec = work(st)
+    seen = {}
+
+    def fake(h, prompt, model, workdir, timeout):
+        seen.update(h=h, prompt=prompt, model=model, workdir=str(workdir))
+        return harness.parse_claude(CLAUDE_OUT) | {"elapsedMs": 2500, "harness": h}
+    monkeypatch.setattr(harness, "execute", fake)
+    assert not call(st, "task-run", {"projectId": pid, "taskId": task["id"], "harness": "vim"})["ok"]
+    out = call(st, "task-run", {"projectId": pid, "taskId": task["id"], "harness": "claude", "model": "sonnet"})["data"]
+    assert seen["h"] == "claude" and seen["model"] == "sonnet" and "Pressure on perception." in seen["prompt"] and task["id"] in seen["workdir"]
+    assert out["outcome"] == "needs_fix" and out["model"] == "claude-sonnet-5-5"  # "ok" is not the JSON the task asked for: the usual checks apply to every harness
+    wl = call(st, "worklog-list", {"projectId": pid})["data"]["entries"]
+    assert [w["runtime"] for w in wl] == ["claude"] and wl[0]["tokens"] == str(3 * (2 + 4 + 24763 + 15195)) and wl[0]["tokens_in"] == "6" and wl[0]["tokens_out"] == "12" and wl[0]["retries"] == "2"  # one row per run, its attempts summed
+
+
+def test_a_cli_harness_starts_and_finishes_a_task_and_the_sheet_gets_time_and_tokens(st, tmp_path):
+    d, pid, task, spec = work(st)
+    tasks = lambda: call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]  # noqa: E731
+    me = {"projectId": pid, "actorId": spec["id"]}
+    assert not call(st, "task-start", me | {"taskId": task["id"], "harness": "vim"})["ok"]
+    ex = call(st, "task-start", me | {"taskId": task["id"], "harness": "claude", "model": "sonnet"})["data"]["executionId"]
+    assert next(t for t in tasks() if t["id"] == task["id"])["status"] == "doing"
+    assert not call(st, "task-start", me | {"taskId": task["id"], "harness": "claude"})["ok"]  # one running execution per task
+    call(st, "artifact-save", me | {"taskId": task["id"], "path": f"{task['id']}/out.json", "content": '{"title": "T", "beats": [1]}', "reason": "claude run"})
+    sess = tmp_path / "s.jsonl"  # a message repeats while it streams: counted once
+    msg = {"type": "assistant", "message": {"id": "m1", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 3, "output_tokens": 50, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}}}
+    sess.write_text("\n".join(json.dumps(x) for x in [{"type": "user"}, msg, msg, {"type": "assistant", "message": {"id": "m2", "model": "claude-sonnet-5-5", "usage": {"input_tokens": 1, "output_tokens": 10}}}]), "utf-8")
+    assert not call(st, "task-finish", me | {"executionId": ex, "outcome": "done"})["ok"]
+    out = call(st, "task-finish", me | {"executionId": ex, "outcome": "success", "sessionFile": str(sess), "outputRef": f"{task['id']}/out.json", "summary": "wrote beats"})["data"]
+    assert out["status"] == "done" and out["tokens"] == {"in": 4, "out": 60, "cacheRead": 1000, "cacheWrite": 200, "total": 1264} and out["tokenSource"] == "session file"
+    row = next(r for r in call(st, "worklog-list", {"projectId": pid})["data"]["entries"] if r["harness_ref"] == ex)
+    assert (row["runtime"], row["model"], row["tokens"], row["outcome"]) == ("claude", "claude-sonnet-5-5", "1264", "success") and "started" in row["note"] and "ended" in row["note"] and "out 60" in row["note"]
+    assert next(t for t in tasks() if t["id"] == task["id"])["output_ref"] == f"{task['id']}/out.json"
+    assert row["tokens_in"] == "4" and row["tokens_out"] == "60" and row["started_at"] and row["ended_at"] >= row["started_at"]
+    assert any(t["employee_id"] == spec["id"] and "claude" in t["note"] for t in call(st, "time-list", {"projectId": pid})["data"]["entries"])  # and the hours are in the TimeLog
+    assert not call(st, "task-finish", me | {"executionId": ex, "outcome": "success"})["ok"]  # already finished
+    # no session file and no numbers: the tokens are unknown, not 0
+    t2 = call(st, "task-add", {"projectId": pid, "fromTemplateId": task["task_template_id"], "record": {"assignee_id": spec["id"]}})["data"]["task"]
+    ex2 = call(st, "task-start", me | {"taskId": t2["id"], "harness": "codex"})["data"]["executionId"]
+    r2 = call(st, "task-finish", me | {"executionId": ex2, "outcome": "failed"})["data"]
+    assert r2["tokens"]["total"] is None and r2["status"] == "todo" and r2["tokenSource"] == "unavailable"
+    assert not call(st, "task-finish", me | {"executionId": call(st, "task-start", me | {"taskId": t2["id"], "harness": "codex"})["data"]["executionId"], "outcome": "success", "sessionFile": str(sess)})["ok"]  # no codex reader yet
+
+
+def test_any_harness_can_hand_in_a_qa_signoff(st):
+    d, pid, task, spec = work(st)
+    t = tpl(st, spec["role_template_id"], title="Sign off", kind="qa_signoff", runtimes="claude;human", outputSchema="{}")
+    sign = call(st, "task-add", {"projectId": pid, "fromTemplateId": t, "record": {"assignee_id": spec["id"], "depends_on": [task["id"]]}})["data"]["task"]
+    ans = json.dumps({"verdict": "pass", "score": 91, "summary": "Good.", "problems": []})
+    out = call(st, "signoff-record", {"projectId": pid, "taskId": sign["id"], "answer": ans, "runtime": "claude", "model": "opus"})["data"]["signoff"]
+    assert (out["verdict"], out["harness"]) == ("pass", {"runtime": "claude", "model": "opus"})
+    assert not call(st, "signoff-record", {"projectId": pid, "taskId": task["id"], "answer": ans, "runtime": "claude"})["ok"]
+
+
+def test_studio_map_and_dharma_sees_every_app(st):
+    d = make(st)["data"]
+    emps = {e["role_template_id"]: e for e in d["employees"]}
+    rids = list(emps)[:2]
+    stage = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 1, "name": "Pitch"})["data"]["stage"]["id"]
+    tts = [call(st, "tasktemplate-add", {"roleTemplateId": r, "title": f"Step {i}", "objective": "o", "inputSpec": "in", "outputSchema": "out", "stage": [stage]})["data"]["task_template"]["id"] for i, r in enumerate(rids)]
+    call(st, "workflow-add", {"name": "Flow", "app": "kathasutra", "section": "Plot", "steps": [{"key": "a", "taskTemplateId": tts[0]}, {"key": "b", "taskTemplateId": tts[1], "dependsOn": ["a"]}]})
+    mine = call(st, "studio-map")["data"]["apps"]
+    assert [a["app"] for a in mine] == ["kathasutra"]  # a product app sees only its own
+    plot = next(x for x in mine[0]["sections"] if x["section"] == "Plot")
+    assert [s["name"] for s in plot["stages"]] == ["Pitch"] and plot["workflows"][0]["steps"] == 2 and plot["workflows"][0]["stages"] == [{"id": stage, "name": "Pitch", "steps": 2}]
+    assert plot["divisions"][0]["people"] == len([e for e in d["employees"] if e["division_id"]]) and plot["workflows"][0]["kinds"] == {"work": 2}
+    dharma = {"appId": "app2", "actorId": "e1"}
+    for name in ("Dharma", "Riddhi", "Samanvaya"):  # the apps that manage every app's studio
+        st._db.execute("UPDATE c_apps SET name = ? WHERE id = 'app2'", (name,))
+        st._db.commit()
+        assert [a["app"] for a in call(st, "studio-map", who=dharma)["data"]["apps"]] == ["kathasutra", "chitrakathasutra", "vani", "naradasutra"]
+    assert len(call(st, "employee-list", who=dharma)["data"]["items"]) == len(call(st, "employee-list")["data"]["items"]) > 0  # Dharma sees the people of every app
+    assert [a["app"] for a in call(st, "studio-map", {"app": "vani"}, who=dharma)["data"]["apps"]] == ["vani"]
+
+
+def test_codex_session_file_is_read_with_cached_input_split_out(tmp_path):
+    from chakra_backend import execution
+    f = tmp_path / "rollout.jsonl"
+    ev = lambda tot: json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": tot}}})  # noqa: E731
+    f.write_text("\n".join([json.dumps({"type": "turn_context", "payload": {"model": "gpt-x"}}),
+                            ev({"input_tokens": 100, "cached_input_tokens": 40, "output_tokens": 5, "total_tokens": 105}),
+                            ev({"input_tokens": 250, "cached_input_tokens": 190, "cache_write_input_tokens": 0, "output_tokens": 30, "total_tokens": 280})]), "utf-8")
+    assert execution.read_codex_session(str(f)) == {"in": 60, "out": 30, "cacheRead": 190, "cacheWrite": 0, "total": 280, "model": "gpt-x"}
+
+
+def test_every_registered_app_can_have_a_studio_and_is_listed(st):
+    st._db.execute("UPDATE c_apps SET name = 'Arpana' WHERE id = 'app2'")  # an internal app in the app master data
+    st._db.commit()
+    assert call(st, "stage-add", {"app": "arpana", "section": "Ops", "position": 1, "name": "Intake"}, who={})["ok"]
+    assert not call(st, "stage-add", {"app": "unknownapp", "section": "Ops", "position": 1, "name": "x"}, who={})["ok"]  # not registered
+    apps = [a["app"] for a in call(st, "studio-map", who={})["data"]["apps"]]
+    assert "arpana" in apps and {"kathasutra", "vani"} <= set(apps)
+    ops = next(a for a in call(st, "studio-map", {"app": "arpana"}, who={})["data"]["apps"])["sections"]
+    assert [x["section"] for x in ops] == ["Ops"] and ops[0]["stages"][0]["name"] == "Intake"

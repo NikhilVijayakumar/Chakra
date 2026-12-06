@@ -36,6 +36,7 @@ class Context:
     mailer: Mailer
     now: Any = time.time
     drive: Any = None  # a person's Google account, for creating files only (googleuser.GoogleUser)
+    cdb: Any = None  # the company database while a studio command runs (db is then the studio database); None otherwise
     scope: str | None = None  # the studio app a call is confined to (set from the calling app); None: the CLI on this machine, unconfined
     space: Any = None  # projects.Space of the project commands being run; None is the company space
 

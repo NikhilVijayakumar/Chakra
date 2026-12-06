@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
+
 from pathlib import Path
 
-from . import studio, studioprojects
+from . import qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 CONTEXT_TOKENS = 40000  # what the local models are run with
 ANSWER_TOKENS = 6000  # kept free for the reply
+MEMORY_CHARS = 4000  # the newest part of the project memory a brief carries
 CHARS_PER_TOKEN = 3  # a cautious estimate for mixed text
 CUT = "\n[... cut to fit the context ...]"
 
@@ -30,12 +31,12 @@ def _body(text: str) -> str:
     return text[m.end():].strip() if m else text.strip()
 
 
-def skill_file(ctx, skill_id: str) -> Path:
-    return studio.studio_root(ctx) / "skills" / f"{skill_id}.md"
+def skill_file(ctx, skill_id: str) -> str:
+    return f"skills/{skill_id}.md"
 
 
-def genre_rules_file(ctx, pack_id: str) -> Path:
-    return studio.studio_root(ctx) / "genres" / pack_id / "rules.md"
+def genre_rules_file(ctx, pack_id: str) -> str:
+    return f"genres/{pack_id}/rules.md"
 
 
 def import_assets(ctx, app: str, repo: Path) -> dict:
@@ -46,23 +47,19 @@ def import_assets(ctx, app: str, repo: Path) -> dict:
         prefix = f"{app}:"
         src = repo / s["source_path"][len(prefix):] if s["source_path"].startswith(prefix) else None
         if src and src.is_file():
-            dest = skill_file(ctx, s["id"])
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(_body(src.read_text("utf-8")), encoding="utf-8", newline="\n")
+            vfs.write(ctx, skill_file(ctx, s["id"]), _body(src.read_text("utf-8")))
             skills += 1
     for g in studio._rows(ctx, "genre_packs"):
         m = re.search(rf'"source": "{re.escape(app)}:([^"]+)"', g["parameters"] or "")
         src = (repo / m.group(1)).parent / "rules.md" if m else None
         if src and src.is_file():
-            dest = genre_rules_file(ctx, g["id"])
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, dest)
+            vfs.write(ctx, genre_rules_file(ctx, g["id"]), src.read_text("utf-8"))
             rules += 1
     return {"skills": skills, "genreRules": rules}
 
 
 def asset_import(ctx, req: dict) -> dict:
-    app = studio._one_of(studio._t(req, "app", required=True), studio.APPS, "app")
+    app = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     repo = Path(studio._t(req, "repoPath", required=True))
     if not repo.is_dir():
         raise ChakraError("not_found", f"no repository folder at {repo}")
@@ -113,19 +110,24 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": dep["output_ref"]})["content"]
         earlier.append([f"{dep['title']} ({dep['output_ref']})", text])
 
-    rules = genre_rules_file(ctx, pack["id"])
-    rules_text = rules.read_text("utf-8").strip() if rules.is_file() else ""
+    memory = studiodocs.memory_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id}).strip()  # what the project has decided and finished so far
+
+    lessons = qa.lessons(ctx, emp["id"], task.get("task_template_id", ""), task["id"])  # what QA, agents and the owner said about this work: acted on, not just kept
+
+    rules_text = (vfs.read(ctx, genre_rules_file(ctx, pack["id"])) or "").strip()
     if not rules_text:
         warnings.append(f"genre '{pack['name']}' has no rules text (run asset-import)")
     skill_texts = []
     for sid in skill_ids:
-        f = skill_file(ctx, sid)
+        text = vfs.read(ctx, skill_file(ctx, sid))
         if sid not in skills:
             continue
-        if f.is_file():
-            skill_texts.append([skills[sid]["name"], f.read_text("utf-8").strip(), sid])
+        if text is not None:
+            skill_texts.append([skills[sid]["name"], text.strip(), sid])
         else:
             warnings.append(f"skill '{skills[sid]['name']}' has no text (run asset-import)")
+
+    sections: dict = {}  # what each part of the prompt is and how long, for the run log
 
     def system(rules_t: str, skill_t: list) -> str:
         head = (f"You are {emp['name']}, {role['name']} in the {div['name']} division ({pack['name']}).\nGoal: {emp['goal']}\nBackground: {emp['backstory']}\n\n"
@@ -133,22 +135,36 @@ def build(ctx, p, task: dict, req: dict) -> dict:
                 "- If something you need is missing, say so in your answer instead of guessing.\n"
                 + ("- Reply in exactly the output format given, with nothing before or after it.\n" if parts["output_schema"] else ""))
         out = head
+        sections["system"] = [["The employee and the rules", len(head)]]
         if rules_t:
             out += f"\n# Genre rules: {pack['name']}\n{rules_t}\n"
+            sections["system"].append([f"Genre rules: {pack['name']}", len(rules_t)])
         for name, text, *_ in skill_t:
             out += f"\n# Skill: {name}\n{text}\n"
+            sections["system"].append([f"Skill: {name}", len(text)])
         return out.strip()
 
     def user(earlier_t: list) -> str:
         out = f"# Task: {task['title']}\n{parts['objective']}\n"
+        sections["user"] = [["The task", len(out)]]
         if parts["inputs"]:
             out += f"\n# Input\n{parts['inputs']}\n"
+            sections["user"].append(["Input", len(parts["inputs"])])
+        if memory:
+            out += f"\n# Project memory\n{memory[-MEMORY_CHARS:]}\n"
+            sections["user"].append(["Project memory", len(memory[-MEMORY_CHARS:])])
+        if lessons:
+            out += f"\n# Feedback to act on\n{lessons}\n"
+            sections["user"].append(["Feedback to act on", len(lessons)])
         for title, text in earlier_t:
             out += f"\n# Earlier work: {title}\n{text}\n"
+            sections["user"].append([f"Earlier work: {title}", len(text)])
         if parts["output_schema"]:
             out += f"\n# Output format\n{parts['output_schema']}\n"
+            sections["user"].append(["Output format", len(parts["output_schema"])])
         if parts["acceptance"]:
             out += f"\n# It is accepted when\n{parts['acceptance']}\n"
+            sections["user"].append(["Acceptance rules", len(parts["acceptance"])])
         return out.strip()
 
     limit = (int(req.get("contextTokens") or CONTEXT_TOKENS) - ANSWER_TOKENS) * CHARS_PER_TOKEN
@@ -169,7 +185,9 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         raise ChakraError("validation_failed", f"task {task['id']} does not fit the {limit // CHARS_PER_TOKEN + ANSWER_TOKENS}-token context even after cutting; split it into smaller tasks")
     return {"system": sys_t, "user": usr_t, "schema": parts["output_schema"], "tools": (tpl["tools"] if tpl else ""),
             "skills": [{"id": s[2], "name": s[0], "chars": len(s[1])} for s in skill_texts], "tokensEstimate": (len(sys_t) + len(usr_t)) // CHARS_PER_TOKEN,
-            "promptVersion": hashlib.sha256((sys_t + "\0" + usr_t).encode()).hexdigest()[:12], "warnings": warnings}
+            "promptVersion": hashlib.sha256((sys_t + "\0" + usr_t).encode()).hexdigest()[:12], "warnings": warnings,
+            "sections": sections, "contextTokens": limit // CHARS_PER_TOKEN + ANSWER_TOKENS, "answerTokens": ANSWER_TOKENS,
+            "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]}, "taskTemplateId": task.get("task_template_id", "")}
 
 
 def task_brief(ctx, req: dict) -> dict:

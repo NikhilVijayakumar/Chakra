@@ -18,7 +18,7 @@ def resolve_app(ctx, req: dict) -> dict:
     if req.get("appId") or not isinstance(name, str) or not name.strip():
         return req
     c = ctx.registry.apps
-    rows = dbm.effective_rows(ctx.db, ctx.registry.get(c["app_content"]))
+    rows = dbm.effective_rows((ctx.cdb or ctx.db), ctx.registry.get(c["app_content"]))
     if not rows:
         raise ChakraError("not_synced", "app data has not been synced")
     row = next((r for r in rows if str(r[c["app_name"]]).strip().lower() == name.strip().lower()
@@ -32,15 +32,15 @@ def info(ctx, req: dict) -> dict:
     (app_id,) = _need(req, "appId")
     c = ctx.registry.apps
     active = c["active_value"]
-    synced = ctx.db.execute("SELECT COUNT(*) FROM c_" + c["app_content"]).fetchone()[0]
+    synced = (ctx.cdb or ctx.db).execute("SELECT COUNT(*) FROM c_" + c["app_content"]).fetchone()[0]
     if not synced:
         raise ChakraError("not_synced", "app data has not been synced")
-    app = next((r for r in dbm.effective_rows(ctx.db, ctx.registry.get(c["app_content"]))
+    app = next((r for r in dbm.effective_rows((ctx.cdb or ctx.db), ctx.registry.get(c["app_content"]))
                 if r[c["app_id"]] == app_id and r[c["app_status"]].lower() == active), None)
     if not app:
         raise ChakraError("app_not_enabled", f"app '{app_id}' is not enabled")
     if "feature_content" in c:
-        feats = sorted({r[c["feature_name"]] for r in dbm.effective_rows(ctx.db, ctx.registry.get(c["feature_content"]))
+        feats = sorted({r[c["feature_name"]] for r in dbm.effective_rows((ctx.cdb or ctx.db), ctx.registry.get(c["feature_content"]))
                         if r[c["feature_app_id"]] == app_id and r[c["feature_status"]].lower() == active})
     else:  # ponytail: no per-app feature sheet yet (deferred), so an enabled app gets every feature-tagged content
         feats = sorted({x.feature for x in ctx.registry.contents.values() if x.feature} | set(ctx.registry.extra_features))
@@ -67,12 +67,12 @@ def content_get(ctx, req: dict) -> dict:
     where = req.get("where")
     if where is not None and not isinstance(where, dict):
         raise ChakraError("invalid_request", "where must be an object")
-    return {"rows": dbm.effective_rows(ctx.db, content, where, hide=True)}
+    return {"rows": dbm.effective_rows((ctx.cdb or ctx.db), content, where, hide=True)}
 
 
 def _granted(ctx, employee_id: str, app_id: str) -> bool:
     """Does an active direct or team grant give this employee the app? Raises not_synced when grant data is missing."""
-    metadata = {r["content"]: r for r in ctx.db.execute("SELECT * FROM sync_meta")}
+    metadata = {r["content"]: r for r in (ctx.cdb or ctx.db).execute("SELECT * FROM sync_meta")}
 
     def synced(*contents):
         return all(cid in metadata and metadata[cid]["synced_at"] for cid in contents)
@@ -84,7 +84,7 @@ def _granted(ctx, employee_id: str, app_id: str) -> bool:
         return str(row.get("status", "")).strip().lower() == "active"
 
     def rows(content):
-        return dbm.effective_rows(ctx.db, ctx.registry.get(content))
+        return dbm.effective_rows((ctx.cdb or ctx.db), ctx.registry.get(content))
 
     direct_ready = synced("app_employees")
     team_ready = synced("app_teams", "employee_teams", "teams")
@@ -114,5 +114,5 @@ def list_for_user(ctx, req: dict) -> dict:
     app_id, employee_id = _need(req, "appId", "employeeId")
     info(ctx, {"appId": app_id})
     c = ctx.registry.apps
-    apps = [r for r in dbm.effective_rows(ctx.db, ctx.registry.get(c["app_content"])) if r[c["app_status"]].lower() == c["active_value"]]
+    apps = [r for r in dbm.effective_rows((ctx.cdb or ctx.db), ctx.registry.get(c["app_content"])) if r[c["app_status"]].lower() == c["active_value"]]
     return {"apps": [{"id": r["id"], "name": r["name"]} for r in apps if r["id"] != app_id and _granted(ctx, employee_id, r["id"])]}

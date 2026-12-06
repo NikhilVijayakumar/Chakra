@@ -1,0 +1,267 @@
+"""Audit of a finished result: a second team, apart from the team that did the work and from QA.
+
+QA checks every step while it is made (qa.py). Audit comes once the work is complete, whether it was made here or imported. Auditors read the
+final result (and the map of steps), judge it as a whole, and point at the steps that are weak. They do not polish.
+- `plot-audit` starts a round: one audit task per auditor (each aimed at the work that matters to its aspect), then the chief auditor's task that consolidates them;
+- the chief's answer becomes issues in the backlog: a fix task for the person who made the weak step, and a QA task that verifies the fix;
+- a fixed output replaces the weak one (same path, new version), and anything named as affected is fixed after it;
+- when every task of the round is done, `plot-audit` starts the next round, until the result passes.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import time
+from datetime import date, timedelta
+from pathlib import Path
+
+from . import projects, qa, studio, studioprojects, vfs
+from .errors import ChakraError
+
+KINDS = ("audit", "audit_report")
+SEVERITIES = ("high", "medium", "low")
+MAX_ROUNDS = 3
+FIXES = re.compile(r"^Fixes: (\S+)", re.M)
+
+
+def _file(ctx, p) -> str:
+    return f"projects/{p.id}/qa/audits.json"
+
+
+def _load(ctx, p) -> dict:
+    return vfs.read_json(ctx, _file(ctx, p), {"rounds": [], "applied": [], "findings": []})
+
+
+def _save(ctx, p, data: dict) -> None:
+    vfs.write_json(ctx, _file(ctx, p), data)
+
+
+def _tasks(p) -> dict:
+    return {t["id"]: t for t in [*p.rows("Archive"), *p.rows("Backlog")]}
+
+
+def _base(req: dict, p) -> dict:
+    return {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
+
+
+def _sprint(ctx, p, base: dict, name: str) -> str:
+    """The running sprint, or a new one for this round."""
+    cur = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
+    if cur:
+        return cur["id"]
+    start = date.today()
+    s = studioprojects._via(projects.sprint_create)(ctx, base | {"name": name, "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": name})["sprint"]
+    studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": s["id"]})
+    return s["id"]
+
+
+def _members(ctx, p, team: list[dict]) -> None:
+    """People grown into the division after the project started join it."""
+    have = {m["employee_id"] for m in p.rows("Members")}
+    roles = {r["id"]: r for r in studio._rows(ctx, "role_templates")}
+    rid = {r["name"]: r["id"] for r in p.rows("Roles")}
+    for e in team:
+        if e["id"] in have:
+            continue
+        rt = roles[e["role_template_id"]]
+        if rt["name"] not in rid:
+            rid[rt["name"]] = f"R{len(rid) + 1:03d}"
+            projects._put(studioprojects._sctx(ctx), p.id, "Roles", {"id": rid[rt["name"]], "name": rt["name"]})
+        projects._store_member(studioprojects._sctx(ctx), {"project_id": p.id, "employee_id": e["id"], "is_product_owner": "FALSE", "allocation": "50", "status": "active"})
+        projects._put(studioprojects._sctx(ctx), p.id, "Members", {"employee_id": e["id"], "role_id": rid[rt["name"]]})
+
+
+def step_map(ctx, p, limit: int = 7000) -> str:
+    """Every task of the project in a line, so an auditor can name the weak step: stage, who, and what hints at trouble (retries, cut off, open notes)."""
+    stages = {s["id"]: s["name"] for s in studio._rows(ctx, "stages")}
+    people = {e["id"]: e["name"] for e in studio._rows(ctx, "virtual_employees")}
+    open_fb = {}
+    for r in studio._rows(ctx, "feedback"):
+        if r["status"] == "open" and r["task_id"]:
+            open_fb[r["task_id"]] = open_fb.get(r["task_id"], 0) + 1
+    lines = []
+    for t in sorted(_tasks(p).values(), key=lambda t: t["id"]):
+        if t.get("kind") in ("qa_check", "qa_review", "qa_signoff") or t.get("kind") in KINDS:
+            continue
+        run = qa._latest_run(ctx, p, t["id"])
+        att = (run or {}).get("attempts") or []
+        flags = [x for x in (f"retries {len(att) - 1}" if len(att) > 1 else "", "cut off" if any(a.get("cutOff") for a in att) else "",
+                             f"{open_fb[t['id']]} open notes" if t["id"] in open_fb else "") if x]
+        lines.append(f"{t['id']} · {stages.get(t.get('stage', ''), '-')} · {t['title'][:70]} · {people.get(t.get('assignee_id', ''), '-')} · {t['status']}" + (f" · {', '.join(flags)}" if flags else ""))
+    text = "\n".join(lines)
+    return text if len(text) <= limit else text[:limit] + "\n... (map cut)"
+
+
+def start(ctx, req: dict) -> dict:
+    """Start an audit round on a finished project: `{projectId, force?}`. Refused while the previous round still has open tasks."""
+    studio._owner(ctx, req)
+    p = studioprojects._p(ctx, req, manager=True)
+    div = studio._get(ctx, "divisions", p.row["division_id"], "division")
+    pack = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")
+    apply_fixes(ctx, p, req)
+    data = _load(ctx, p)
+    tasks = _tasks(p)
+    open_ = [i for r in data["rounds"] for i in r["tasks"] if tasks.get(i, {}).get("status") != "done"]
+    if open_ and not req.get("force"):
+        raise ChakraError("validation_failed", f"the last audit round still has open tasks: {', '.join(open_[:8])}")
+    if len(data["rounds"]) >= MAX_ROUNDS and not req.get("force"):
+        raise ChakraError("validation_failed", f"{MAX_ROUNDS} audit rounds are done; the owner decides what is left (force=true runs another)")
+    n = len(data["rounds"]) + 1
+    team = studio.team_of(ctx, div)
+    _members(ctx, p, team)
+    tpls = [t for t in studio._rows(ctx, "task_templates") if t["kind"] in KINDS and t["status"] != "retired" and (not studio._split(t["genres"]) or pack["id"] in studio._split(t["genres"]))]
+    who = {t["id"]: next((e for e in team if e["role_template_id"] == t["role_template_id"]), None) for t in tpls}
+    lacking = sorted({t["title"] for t in tpls if not who[t["id"]]})
+    if not tpls or lacking:
+        raise ChakraError("validation_failed", "the division has no auditors" + (f" for: {', '.join(lacking)}" if lacking else " (run scripts/plot_audit_seed.py --grow)"))
+    base = _base(req, p)
+    sprint = _sprint(ctx, p, base, f"Audit round {n}")
+    mapped = step_map(ctx, p)
+    made, specialists = [], []
+    for t in sorted((t for t in tpls if t["kind"] == "audit"), key=lambda t: t["id"]):
+        aimed = [i for i, x in tasks.items() if x.get("task_template_id") in studio._split(t["reviews"]) and x["status"] == "done" and x.get("output_ref")]
+        rec = {"assignee_id": who[t["id"]]["id"], "depends_on": aimed, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
+        specialists.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
+    made += specialists
+    for t in (t for t in tpls if t["kind"] == "audit_report"):
+        rec = {"assignee_id": who[t["id"]]["id"], "depends_on": specialists, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
+        made.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
+    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": made})
+    data["rounds"].append({"n": n, "at": qa._now(), "tasks": made, "issues": [], "verdict": ""})
+    _save(ctx, p, data)
+    return {"projectId": p.id, "round": n, "sprintId": sprint, "auditTasks": made}
+
+
+def _json(answer: str) -> dict:
+    return qa._json_of(answer)
+
+
+def record(ctx, p, task: dict, answer: str, run: dict) -> dict:
+    """An auditor's answer is kept. The chief auditor's answer also opens the issues: a fix task for each real problem, a QA task to verify it."""
+    data = _load(ctx, p)
+    res = _json(answer)
+    rnd = next((r for r in data["rounds"] if task["id"] in r["tasks"]), None)
+    row = {"taskId": task["id"], "round": rnd["n"] if rnd else 0, "at": qa._now(), "kind": task["kind"], "verdict": "pass" if str(res.get("verdict", "")).lower() == "pass" else "fix",
+           "score": int(res["score"]) if str(res.get("score", "")).isdigit() else None, "summary": str(res.get("summary", ""))[:1500],
+           "weakSteps": [x for x in res.get("weakSteps", []) if isinstance(x, dict)], "issues": [x for x in res.get("issues", []) if isinstance(x, dict)],
+           "by": {"employeeId": task["assignee_id"], "role": run["employee"]["role"]}, "harness": {"runtime": run["runtime"], "model": run["model"]}}
+    data["findings"] = [f for f in data["findings"] if f["taskId"] != task["id"]] + [row]
+    opened = []
+    if task["kind"] == "audit_report" and rnd and row["verdict"] != "pass":
+        opened = [i for x in row["issues"] for i in _open_issue(ctx, p, rnd["n"], x)]
+    if rnd:
+        rnd["issues"] += opened
+        rnd["tasks"] += opened
+        if task["kind"] == "audit_report":
+            rnd["verdict"], rnd["score"] = row["verdict"], row["score"]
+    _save(ctx, p, data)
+    return row | {"opened": opened}
+
+
+def _open_issue(ctx, p, n: int, x: dict) -> list[str]:
+    """One audit issue into the backlog. Low severity is polish: kept in the report, not worked. Returns the ids of the tasks made."""
+    tasks = _tasks(p)
+    target = tasks.get(str(x.get("taskId", "")))
+    sev = str(x.get("severity", "")).lower()
+    if not target or not target.get("assignee_id") or sev not in ("high", "medium"):
+        return []
+    div = studio._get(ctx, "divisions", p.row["division_id"], "division")
+    team = studio.team_of(ctx, div)
+    base = {"projectId": p.id}
+    sprint = _sprint(ctx, p, base, f"Audit round {n}")
+    what, fix = str(x.get("what", ""))[:700], str(x.get("fix", ""))[:700]
+    made = []
+
+    def fix_task(t: dict, why: str, after: list[str]) -> str:
+        rec = {"assignee_id": t["assignee_id"], "title": f"Fix {t['id']} ({sev}): {why[:60]}", "depends_on": [t["id"], *after], "kind": "fix", "stage": t.get("stage", ""),
+               "inputs": f"Fixes: {t['id']}\nAudit round {n}, {sev}.\nWhat is wrong: {why}\nWhat to do: {fix or 'fix it'}\nRewrite the whole output in the same format; keep what is right.",
+               "objective": f"{t.get('objective', '')}\n\nThis is a fix of an earlier output found by the audit: remove the problem named in the inputs, change nothing else."}
+        out = studioprojects.task_add(ctx, base | {"fromTemplateId": t["task_template_id"], "record": rec})["task"] if t.get("task_template_id") else studioprojects.task_add(ctx, base | {"record": {**rec, "objective": rec["objective"]}})["task"]
+        return out["id"]
+
+    main = fix_task(target, what, [])
+    made.append(main)
+    _feedback(ctx, p, n, target, sev, what, fix, tasks, team)
+    for oid in (str(i) for i in x.get("alsoUpdate", []) if str(i) in tasks and str(i) != target["id"]):
+        other = tasks[oid]
+        if other.get("assignee_id"):
+            made.append(fix_task(other, f"update to match the fix of {target['id']}: {what}", [main]))
+    verify_tpl = next((t for t in studio._rows(ctx, "task_templates") if t["kind"] == "qa_review" and target.get("task_template_id") in studio._split(t["reviews"]) and "in depth" in t["title"]), None) \
+        or next((t for t in studio._rows(ctx, "task_templates") if t["kind"] == "qa_review" and target.get("task_template_id") in studio._split(t["reviews"])), None)
+    qa_emp = next((e for e in team if verify_tpl and e["role_template_id"] == verify_tpl["role_template_id"]), None)
+    if verify_tpl and qa_emp:
+        v = studioprojects.task_add(ctx, base | {"fromTemplateId": verify_tpl["id"], "record": {
+            "assignee_id": qa_emp["id"], "depends_on": made[:1], "title": f"Verify the fix of {target['id']}", "stage": target.get("stage", ""),
+            "inputs": f"Verify the fix of {target['id']}. The audit said: {what} It asked for: {fix or 'a fix'}. Say whether the problem is gone and whether the fix broke anything. "
+                      f"Name {made[0]} as the task of every problem you find."}})["task"]
+        made.append(v["id"])
+    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": made})
+    return made
+
+
+def _feedback(ctx, p, n: int, target: dict, sev: str, what: str, fix: str, tasks: dict, team: list[dict]) -> None:
+    """What the audit found goes back to both: the person who made the step (it got past them) and the QA people who checked it (it got past them too).
+    Kept as lasting notes on the person and the kind of task, so the next brief of each carries it."""
+    note = f"Audit round {n} ({sev}) on {target['id']} '{target['title']}': {what}" + (f" Fix: {fix}" if fix else "")
+    common = {"app": studio._get(ctx, "divisions", p.row["division_id"], "division")["app"], "projectId": p.id, "source": "audit", "author": f"Audit round {n}", "rating": 2}
+    qa.feedback_add(ctx, common | {"employeeId": target["assignee_id"], "taskTemplateId": target.get("task_template_id", ""), "category": "quality", "text": note[:1900]})
+    seen = set()
+    for t in tasks.values():  # the QA tasks that read this step: measure, benchmark, in-depth review
+        if t.get("kind") in ("qa_check", "qa_review") and target["id"] in t.get("depends_on", "").split(";") and t["status"] == "done" and t.get("assignee_id")                 and (t["assignee_id"], t.get("task_template_id", "")) not in seen:
+            seen.add((t["assignee_id"], t.get("task_template_id", "")))
+            qa.feedback_add(ctx, common | {"employeeId": t["assignee_id"], "taskTemplateId": t.get("task_template_id", ""), "category": "missed",
+                                           "text": f"Missed by your check '{t['title']}': " + note[:1800]})
+
+
+def apply_fixes(ctx, p, req: dict | None = None) -> list[str]:
+    """A fix that is done and verified by its own work replaces the weak output: same path, new version, so every task that reads it sees the fix."""
+    data = _load(ctx, p)
+    tasks = _tasks(p)
+    out = []
+    for t in tasks.values():
+        if t.get("kind") != "fix" or t["status"] != "done" or not t.get("output_ref"):
+            continue
+        m = FIXES.search(t.get("inputs", ""))
+        orig = tasks.get(m.group(1)) if m else None
+        if orig and orig.get("output_ref"):
+            me = {k: (req or {})[k] for k in ("appId",) if k in (req or {})} | {"projectId": p.id, "actorId": t["assignee_id"]}  # the fix and the weak step have the same maker
+            content = studioprojects.artifact_read(ctx, me | {"path": t["output_ref"]})["content"]
+            key = f"{t['id']}:{hashlib.md5(content.encode()).hexdigest()[:10]}"  # a fix sent back and redone is applied again
+            if key in data["applied"]:
+                continue
+            data["applied"].append(key)
+            studioprojects.artifact_save(ctx, me | {"taskId": orig["id"], "path": orig["output_ref"], "content": content, "reason": f"audit fix {t['id']}"})
+            qa.close_feedback(ctx, orig["id"])
+            out.append(orig["id"])
+    if out:
+        _save(ctx, p, data)
+    return out
+
+
+def status(ctx, req: dict) -> dict:
+    """Rounds of a project: verdict, score, the issues opened and how many tasks of each round are done; the findings of every auditor."""
+    studioprojects._actor(ctx, req)
+    p = studioprojects._p(ctx, req, write=False)
+    data = _load(ctx, p)
+    tasks = _tasks(p)
+    rounds = [r | {"done": sum(tasks.get(i, {}).get("status") == "done" for i in r["tasks"]), "total": len(r["tasks"]), "open": [i for i in r["tasks"] if tasks.get(i, {}).get("status") != "done"]} for r in data["rounds"]]
+    return {"rounds": rounds, "findings": data["findings"], "applied": data["applied"]}
+
+
+def record_cmd(ctx, req: dict) -> dict:
+    """An auditor on any harness (claude, codex, a person...) hands in its answer: `{projectId, taskId, answer, runtime, model}`."""
+    actor, kind = studioprojects._actor(ctx, req)
+    p = studioprojects._p(ctx, req)
+    task = studioprojects._own_task(p, req.get("taskId"))
+    studioprojects._need_owner_or_assignee(p, kind, task)
+    if task.get("kind") not in KINDS:
+        raise ChakraError("validation_failed", f"task {task['id']} is not an audit task")
+    emp = studio._get(ctx, "virtual_employees", task["assignee_id"], "employee")
+    role = studio._get(ctx, "role_templates", emp["role_template_id"], "role template")
+    runtime = studio._one_of(studio._t(req, "runtime", required=True), studio.RUNTIMES, "runtime")
+    run = {"id": f"{task['id']}-{int(time.time())}", "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"]}, "runtime": runtime, "model": studio._t(req, "model", limit=120) or runtime}
+    return {"audit": record(ctx, p, task, studio._t(req, "answer", required=True, limit=40000), run), "by": actor}
+
+
+COMMANDS = {("studio", "plot-audit"): start, ("studio", "audit-status"): status, ("studio", "audit-record"): record_cmd}

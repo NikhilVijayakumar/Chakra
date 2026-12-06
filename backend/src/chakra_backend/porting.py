@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from . import briefs, studio, writes
+from . import briefs, studio, vfs, writes
 from .errors import ChakraError
 
 DISPOSITIONS = ("role", "task-of", "shared-skill", "genre-pack", "dev-tooling", "discard")
@@ -87,7 +87,7 @@ def _classify(path: Path, rel: str):
 
 
 def inventory(ctx, req: dict) -> dict:
-    app = studio._one_of(studio._t(req, "app", required=True), studio.APPS, "app")
+    app = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     root = Path(studio._t(req, "repoPath", required=True))
     if not root.is_dir():
         raise ChakraError("not_found", f"no repository folder at {root}")
@@ -141,13 +141,13 @@ def _problems(ctx, app: str) -> list[dict]:
 
 
 def validate(ctx, req: dict) -> dict:
-    app = studio._one_of(studio._t(req, "app", required=True), studio.APPS, "app")
+    app = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     bad = _problems(ctx, app)
     return {"complete": not bad and bool(studio._rows(ctx, "port_map", app=app)), "missing": bad}
 
 
 def apply(ctx, req: dict) -> dict:
-    app = studio._one_of(studio._t(req, "app", required=True), studio.APPS, "app")
+    app = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     repo = Path(studio._t(req, "repoPath", required=True)) if req.get("repoPath") else None
     rows = studio._rows(ctx, "port_map", app=app)
     if not rows:
@@ -237,7 +237,7 @@ def _detail(repo: Path | None, rel: str, kind: str) -> dict:
 
 
 def report(ctx, req: dict) -> dict:
-    app = studio._one_of(studio._t(req, "app", required=True), studio.APPS, "app")
+    app = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     rows = studio._rows(ctx, "port_map", app=app)
     if not rows:
         raise ChakraError("not_found", f"nothing was inventoried for {app}")
@@ -258,11 +258,10 @@ def report(ctx, req: dict) -> dict:
     pending = [r for r in rows if r["disposition"] not in DISPOSITIONS]
     if pending:
         lines += [f"## no disposition yet ({len(pending)})", ""] + [f"- {r['name']} (`{r['source']}`)" for r in pending] + [""]
-    path = studio.studio_root(ctx) / "porting" / f"report-{app}.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path = f"porting/report-{app}.md"
     text = "\n".join(lines)
-    path.write_text(text, "utf-8")
-    return {"path": str(path), "text": text, "assets": len(rows)}
+    vfs.write(ctx, path, text)
+    return {"path": path, "text": text, "assets": len(rows)}
 
 
 COMMANDS = {

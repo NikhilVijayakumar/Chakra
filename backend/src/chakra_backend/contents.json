@@ -373,6 +373,8 @@
         "level",
         "reports_to_level",
         "goal_template",
+        "responsibility",
+        "genres",
         "skill_ids",
         "rubric",
         "source",
@@ -414,6 +416,10 @@
         "reviewer_role_id",
         "source",
         "needs_decomposition",
+        "stage",
+        "genres",
+        "kind",
+        "reviews",
         "status"
       ],
       "writable": true,
@@ -438,6 +444,75 @@
       ],
       "integers": [
         "retry_max"
+      ]
+    },
+    {
+      "id": "feedback",
+      "tab": "Feedback",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "app",
+        "employee_id",
+        "role_template_id",
+        "task_template_id",
+        "skill_ids",
+        "project_id",
+        "task_id",
+        "run_id",
+        "source",
+        "author",
+        "rating",
+        "category",
+        "text",
+        "status",
+        "created_at"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "FB",
+      "required": [
+        "app",
+        "text"
+      ],
+      "integers": [
+        "rating"
+      ]
+    },
+    {
+      "id": "stages",
+      "tab": "Stage",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "app",
+        "section",
+        "position",
+        "name",
+        "description",
+        "output",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "ST",
+      "required": [
+        "app",
+        "section",
+        "name"
+      ],
+      "integers": [
+        "position"
       ]
     },
     {

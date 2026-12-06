@@ -7,12 +7,14 @@ status. The model never calls a tool; whatever a task needs is already in its br
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
 
-from . import briefs, studio, studioprojects
+from . import audit, briefs, harness, hr, qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -29,6 +31,23 @@ def _post(url: str, body: dict, timeout: float) -> dict:
         raise ChakraError("runtime_error", f"LM Studio answered {e.code}: {detail}") from e
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise ChakraError("runtime_error", f"cannot reach LM Studio at {url}: {getattr(e, 'reason', e)}") from e
+
+
+def _sheet(log: dict, began: str) -> dict:
+    """Start, end and tokens for the work log row. A token count nobody reported stays blank (unknown), never 0."""
+    use = [a.get("usage") or {} for a in log["attempts"]]
+    got = lambda k: str(sum(u[k] for u in use if u.get(k) is not None)) if any(u.get(k) is not None for u in use) else ""  # noqa: E731
+    return {"startedAt": began, "endedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "tokens": got("total"), "tokensIn": got("prompt"), "tokensOut": got("completion")}
+
+
+def _cold(base: str, model: str):
+    """Whether LM Studio has to load the model for this run (its time then includes the load): True, False, or None when it cannot be told."""
+    try:
+        with urllib.request.urlopen(base.rsplit("/v1", 1)[0] + "/api/v1/models", timeout=3) as r:
+            rows = json.loads(r.read()).get("models") or []
+        return not any(m.get("key") == model and m.get("loaded_instances") for m in rows)
+    except (urllib.error.URLError, OSError, ValueError, AttributeError):
+        return None
 
 
 def _json_schema(schema_text: str) -> dict | None:
@@ -59,16 +78,57 @@ def _slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60] or "output"
 
 
+def _runs(ctx, p) -> str:
+    return f"projects/{p.id}/runs"
+
+
+def _save_run(ctx, p, rec: dict) -> str:
+    """Write the log of one run: who, which task, what the prompt was made of, every attempt with the model's raw reply."""
+    d = _runs(ctx, p)
+    n = sum(1 for f in vfs.listing(ctx, d) if re.fullmatch(rf"{re.escape(rec['taskId'])}-\d+\.json", f.rsplit("/", 1)[-1])) + 1
+    rec["id"] = f"{rec['taskId']}-{n}"
+    rec["runNo"] = n
+    vfs.write_json(ctx, f"{d}/{rec['id']}.json", rec)
+    return rec["id"]
+
+
+def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
+    """A QA check: plain code measures the outputs this task waits for. No model, so no prompt; the report is the task's output."""
+    me = {k: req[k] for k in ("appId",) if k in req} | {"projectId": p.id, "actorId": task["assignee_id"]}
+    emp = studio._get(ctx, "virtual_employees", task["assignee_id"], "employee")
+    role = studio._get(ctx, "role_templates", emp["role_template_id"], "role template")
+    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
+    t0 = time.monotonic()
+    report = hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me)
+    path = f"{task['id']}/{_slug(task['title'])}.json"
+    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": json.dumps(report, ensure_ascii=False, indent=1), "reason": f"deterministic checks: score {report['score']}, {report['failures']} failures"})
+    summary = f"{report['checked']} outputs measured, score {report['score']}, {report['failures']} failed measures"
+    studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": "deterministic", "model": "qa-measures", "outcome": "success", "outputRef": path, "summary": summary,
+                                          "durationS": f"{time.monotonic() - t0:.1f}", "tokens": "0"})
+    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "done", "output_ref": path}})
+    studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task["assignee_id"], "text": f"QA measures for '{task['title']}': {summary}."})
+    log = {"taskId": task["id"], "title": task["title"], "taskTemplateId": task.get("task_template_id", ""), "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]},
+           "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "runtime": "deterministic", "model": "qa-measures", "endpoint": "", "temperature": 0, "timeoutS": 0, "structuredOutput": False,
+           "skills": [], "sections": {"system": [], "user": []}, "contextTokens": 1, "answerTokens": 0, "tokensEstimate": 0, "promptVersion": "", "warnings": [],
+           "system": "", "user": "No model was used: plain code measured the outputs this task waits for.", "attempts": [], "outputRef": path, "outcome": "success", "status": "done",
+           "tokens": 0, "durationS": round(time.monotonic() - t0, 1), "findings": [], "error": "", "report": {k: report[k] for k in ("checked", "score", "failures", "failed")}}
+    run_id = _save_run(ctx, p, log)
+    return {"taskId": task["id"], "runId": run_id, "outcome": "success", "status": "done", "attempts": 0, "model": "qa-measures", "outputRef": path, "findings": [], "tokens": 0, "promptVersion": "", "warnings": []}
+
+
 def run_task(ctx, req: dict) -> dict:
     p = studioprojects._p(ctx, req)
     task = studioprojects._own_task(p, req.get("taskId"))
     if task["status"] == "done":
         raise ChakraError("validation_failed", f"task {task['id']} is already done")
     runtimes = [r for r in task.get("runtimes", "").split(";") if r]
-    if runtimes and RUNTIME not in runtimes:
+    if "deterministic" in runtimes:
+        return _run_deterministic(ctx, p, task, req)
+    rt = studio._one_of(studio._t(req, "harness") or RUNTIME, (RUNTIME, *harness.HARNESSES), "harness")  # lmstudio, or a CLI harness run by Chakra
+    if runtimes and rt not in runtimes:
         raise ChakraError("validation_failed", f"task {task['id']} may only run on {', '.join(runtimes)}")
-    model = studio._t(req, "model") or task.get("model") or str(ctx.settings.get("lmstudio_model") or "")
-    if not model:
+    model = studio._t(req, "model") or ((task.get("model") or str(ctx.settings.get("lmstudio_model") or "")) if rt == RUNTIME else "")
+    if rt == RUNTIME and not model:
         raise ChakraError("validation_failed", "model is required (in the request, on the task, or as the lmstudio_model setting)")
     base = str(req.get("baseUrl") or ctx.settings.get("lmstudio_url") or DEFAULT_URL).rstrip("/")
     timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
@@ -80,38 +140,115 @@ def run_task(ctx, req: dict) -> dict:
     messages = [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["user"]}]
     attempts = int(task.get("retry_max") or 2) + 1
     tokens, started, answer, findings, used = 0, time.monotonic(), "", [], model
+    began = time.strftime("%Y-%m-%dT%H:%M:%S")
     path = f"{task['id']}/{_slug(task['title'])}.{'json' if fmt or re.search(r'json', brief['schema'], re.I) else 'md'}"
+    temperature = float(req.get("temperature", 0.3))
+    log: dict = {"taskId": task["id"], "title": task["title"], "taskTemplateId": brief["taskTemplateId"], "employee": brief["employee"], "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                 "runtime": rt, "model": model, "endpoint": base if rt == RUNTIME else "", "temperature": temperature, "timeoutS": timeout, "structuredOutput": bool(fmt),
+                 "skills": brief["skills"], "sections": brief["sections"], "contextTokens": brief["contextTokens"], "answerTokens": brief["answerTokens"],
+                 "tokensEstimate": brief["tokensEstimate"], "promptVersion": brief["promptVersion"], "warnings": list(brief["warnings"]),
+                 "system": brief["system"], "user": brief["user"], "attempts": [], "outputRef": path, "coldStart": _cold(base, model) if rt == RUNTIME else None}
     n = 0
     try:
         for n in range(1, attempts + 1):
-            body = {"model": model, "messages": messages, "temperature": float(req.get("temperature", 0.3))}
-            if fmt:
-                body["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "strict": True, "schema": fmt}}
-            reply = _post(f"{base}/chat/completions", body, timeout)
-            used = reply.get("model") or model
-            tokens += int((reply.get("usage") or {}).get("total_tokens") or 0)
-            answer = ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            t0 = time.monotonic()
+            if rt == RUNTIME:
+                body = {"model": model, "messages": messages, "temperature": temperature}
+                if fmt:
+                    body["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "strict": True, "schema": fmt}}
+                reply = _post(f"{base}/chat/completions", body, timeout)
+                used = reply.get("model") or model
+                usage = reply.get("usage") or {}
+                choice = (reply.get("choices") or [{}])[0]
+                answer = (choice.get("message") or {}).get("content") or ""
+                finish, cut, stats, extra = choice.get("finish_reason") or "", choice.get("finish_reason") == "length", reply.get("stats") or {}, {}
+                u = {"prompt": usage.get("prompt_tokens"), "completion": usage.get("completion_tokens"), "total": usage.get("total_tokens"),
+                     "reasoning": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")}
+            else:  # a CLI harness: the brief on standard input, isolated, timed here; a retry sends the problems along because there is no conversation to continue
+                prompt = brief["system"] + "\n\n" + brief["user"] + ("" if n == 1 else "\n\nYour previous answer had these problems:\n- " + "\n- ".join(findings) + "\nAnswer again in the same output format, fixing them.")
+                res = harness.execute(rt, prompt, model, Path(tempfile.gettempdir()) / "chakra-harness" / f"{p.id}-{task['id']}", timeout)
+                used, answer, finish, cut, stats = res["model"] or rt, res["answer"], "stop", False, {}
+                tk = res["tokens"]
+                u = {"prompt": tk["in"], "completion": tk["out"], "total": tk["total"], "reasoning": tk["reasoning"]}
+                extra = {"harness": {k: res[k] for k in ("sessionId", "apiMs", "turns", "reportedCostUsd", "costBasis")} | {"cacheRead": tk["cacheRead"], "cacheWrite": tk["cacheWrite"]}}
+            tokens += int(u["total"] or 0)
             findings = check(answer, brief["schema"])
+            if cut:  # the model ran out of tokens in the middle of its answer
+                findings = [*findings, "the answer was cut off: the model ran out of tokens before it finished"]
+            dur = round(time.monotonic() - t0, 1)
+            log["attempts"].append({"n": n, "durationS": dur, "model": used, "finishReason": finish, "cutOff": cut, "usage": u, "stats": stats, **extra,
+                                    "sentMessages": len(messages), "sent": messages[-2:] if n > 1 else [], "answer": answer, "findings": findings})
             studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": answer,
-                                                    "reason": f"{RUNTIME} {used} attempt {n}: " + ("passed the checks" if not findings else "; ".join(findings))[:300]})
+                                                    "reason": f"{rt} {used} attempt {n}: " + ("passed the checks" if not findings else "; ".join(findings))[:300]})
             if not findings:
                 break
             messages += [{"role": "assistant", "content": answer},
                          {"role": "user", "content": "Your answer has these problems:\n- " + "\n- ".join(findings) + "\nAnswer again in the same output format, fixing them."}]
     except ChakraError as e:  # the model could not be used: record it, hand the task back
-        studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": RUNTIME, "model": model, "outcome": "failed", "blockers": e.message, "inputVersions": brief["promptVersion"],
-                                              "durationS": f"{time.monotonic() - started:.1f}", "tokens": str(tokens), "retries": str(max(0, n - 1))})
+        log.update(outcome="failed", status="todo", error=e.message, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[])
+        _save_run(ctx, p, log)
+        studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rt, "model": model, "outcome": "failed", "blockers": e.message, "inputVersions": brief["promptVersion"],
+                                              "durationS": f"{time.monotonic() - started:.3f}", "retries": str(max(0, n - 1)), **_sheet(log, began)})
         studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "todo"}})
         raise
     outcome = "success" if not findings else "needs_fix"
     studioprojects.worklog_add(ctx, me | {
-        "taskId": task["id"], "runtime": RUNTIME, "model": used, "outcome": outcome, "inputVersions": brief["promptVersion"], "outputRef": path,
-        "validation": "ok" if not findings else "; ".join(findings), "retries": str(n - 1), "durationS": f"{time.monotonic() - started:.1f}", "tokens": str(tokens),
+        "taskId": task["id"], "runtime": rt, "model": used, "outcome": outcome, "inputVersions": brief["promptVersion"], "outputRef": path,
+        "validation": "ok" if not findings else "; ".join(findings), "retries": str(n - 1), "durationS": f"{time.monotonic() - started:.3f}", **_sheet(log, began),
         "summary": f"{'answered' if not findings else 'answered, checks still failing'} in {n} attempt{'s' if n > 1 else ''}"})
     status = "done" if not findings else "blocked"  # done goes to review; blocked waits for the owner or another harness
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status, "output_ref": path}})
-    return {"taskId": task["id"], "outcome": outcome, "status": status, "attempts": n, "model": used, "outputRef": path, "findings": findings,
+    if not findings:
+        qa.close_feedback(ctx, task["id"])
+    if not findings:  # the project remembers what was finished: the first lines of the answer, for the tasks that come after
+        gist = " ".join(answer.split())[:280]
+        studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task.get("assignee_id", ""), "text": f"Finished '{task['title']}' ({path}): {gist}"})
+    log.update(outcome=outcome, status=status, model=used, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=findings, error="")
+    run_id = _save_run(ctx, p, log)
+    if task.get("kind") in audit.KINDS and not findings:  # the audit's answer opens issues in the backlog
+        audit.record(ctx, p, task, answer, log)
+    if task.get("kind") == "hr_report" and not findings:  # the director's findings go to the improvement register
+        hr.record_report(ctx, p, task, answer, log)
+    if task.get("kind") == "fix" and not findings:  # a fixed output replaces the weak one
+        audit.apply_fixes(ctx, p, req)
+    if task.get("kind") == "qa_review" and not findings:  # a specialist's notes go to the people whose work it checked
+        qa.record_review(ctx, p, task, answer, log)
+    if task.get("kind") == "qa_signoff" and not findings:  # the QA lead's verdict is kept with who gave it, on which harness, and when; a rework verdict holds the stage
+        so = qa.record_signoff(ctx, p, task, answer, log)
+        if so["verdict"] != "pass":
+            status, outcome = "blocked", "needs_fix"
+            findings = [f"QA asks for rework: {so['summary'] or 'see the problems in the sign-off'}"]
+            studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status}})
+    return {"taskId": task["id"], "runId": run_id, "outcome": outcome, "status": status, "attempts": n, "model": used, "outputRef": path, "findings": findings,
             "tokens": tokens, "promptVersion": brief["promptVersion"], "warnings": brief["warnings"]}
 
 
-COMMANDS = {("studio", "task-run"): run_task}
+_SUMMARY = ("id", "taskId", "title", "at", "outcome", "status", "model", "tokens", "durationS", "error", "tokensEstimate", "contextTokens")
+
+
+def run_list(ctx, req: dict) -> dict:
+    """The runs of a project, newest first (of one task when `taskId` is given): a line each, without the prompt and the answers."""
+    studioprojects._actor(ctx, req)
+    p = studioprojects._p(ctx, req, write=False)
+    d = _runs(ctx, p)
+    out = []
+    for f in vfs.listing(ctx, d):
+        r = vfs.read_json(ctx, f)
+        if req.get("taskId") and r["taskId"] != req["taskId"]:
+            continue
+        out.append({k: r.get(k) for k in _SUMMARY} | {"employee": r["employee"], "attempts": len(r["attempts"]), "cutOff": any(a["cutOff"] for a in r["attempts"]),
+                                                     "warnings": len(r["warnings"]), "skills": len(r["skills"])})
+    return {"runs": sorted(out, key=lambda r: (r["at"] or "", r["id"]), reverse=True)}
+
+
+def run_get(ctx, req: dict) -> dict:
+    studioprojects._actor(ctx, req)
+    p = studioprojects._p(ctx, req, write=False)
+    rid = studio._t(req, "runId", required=True)
+    run = vfs.read_json(ctx, f"{_runs(ctx, p)}/{rid}.json") if re.fullmatch(r"[A-Za-z0-9_.-]+", rid) else None
+    if run is None:
+        raise ChakraError("not_found", f"no run '{rid}'")
+    return {"run": run}
+
+
+COMMANDS = {("studio", "task-run"): run_task, ("studio", "run-list"): run_list, ("studio", "run-get"): run_get}

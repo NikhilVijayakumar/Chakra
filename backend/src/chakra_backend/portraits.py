@@ -1,6 +1,6 @@
 """Employee portraits: one saved prompt per employee, one cached picture made from it by ComfyUI (Juggernaut XL).
 
-The prompt is a shared template with small, repeatable changes (look, attire, place) taken from the employee id, so the same person
+The prompt is a shared template with small, repeatable changes (hair, attire, place) taken from the employee id, so the same person
 always gets the same prompt; it is saved on the employee row. The picture is a cache: it is made once, kept as a file under the studio
 folder, and made again only when asked (`force`). ComfyUI is optional; without it the prompt is still saved.
 """
@@ -17,15 +17,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import studio
+from . import studio, vfs
 from .errors import ChakraError
 
 DEFAULT_URL = "http://127.0.0.1:8188"
 NEGATIVE = ("cgi, 3d render, airbrushed, plastic skin, smooth skin, heavy makeup, overly revealing, swimsuit, cartoon, anime, deformed hands, extra fingers, "
             "bad anatomy, watermark, text, logo, blurry, lowres, formal suit, studio backdrop")
-HERITAGE = ["Russian", "French", "Italian", "German"]
-LOOKS = ["dark brown hair tied back in a loose effortless low bun with wispy strands", "wavy chestnut hair worn loose to the shoulders", "sleek dark hair in a high ponytail",
-         "light brown hair in a messy braid", "short tousled bob with sun-lightened ends", "long dark curls pinned half up", "auburn hair in a relaxed twist", "dark hair with a silk scarf tied in it"]
+HERITAGE = ["Russian", "French", "Italian", "German", "British"]
+HAIR_COLORS = ["platinum blonde", "golden blonde", "light ash brown", "chestnut brown", "dark chocolate brown", "jet black",
+               "auburn", "copper red", "strawberry blonde", "dark blonde", "medium brown", "soft black"]
+HAIR_STYLES = ["tied back in a loose low bun with wispy strands", "worn loose in soft shoulder-length waves", "sleek in a high ponytail",
+               "in a messy side braid", "in a short tousled bob with sun-lightened ends", "in long curls pinned half up", "in a relaxed low twist",
+               "held back with a silk scarf", "in beach waves with a center part", "in a low chignon", "in a side-swept pixie cut", "half-up half-down with loose curls"]
 ATTIRE = ["a breathable white linen button-down with rolled-up sleeves and a light beige linen midi skirt, a delicate gold pendant",
           "a fitted white tank top and a flowing printed maxi skirt, small gold hoops", "a chic Italian summer outfit: a silk camisole, tailored linen trousers and leather sandals",
           "an effortless French-girl look: a striped breton top, high-waisted jeans and a straw bag", "a ribbed tank top, a cotton maxi skirt and sunglasses pushed up into her hair",
@@ -49,7 +52,7 @@ def seed_of(emp_id: str) -> int:
 def build_prompt(emp: dict, role_name: str) -> str:
     s = seed_of(emp["id"])
     return (f"medium waist-up candid portrait of a {24 + s % 14}-year-old European woman, {_pick(HERITAGE, s, 0)} heritage, fair complexion, sharp dark brown eyes, bright friendly smile, "
-            f"{_pick(LOOKS, s, 1)}, wearing {_pick(ATTIRE, s, 2)}, {_pick(PLACES, s, 3)}, {TONE.get(emp['level'], 'relaxed')} expression, "
+            f"{_pick(HAIR_COLORS, s, 4)} hair {_pick(HAIR_STYLES, s, 5)}, wearing {_pick(ATTIRE, s, 2)}, {_pick(PLACES, s, 3)}, {TONE.get(emp['level'], 'relaxed')} expression, "
             f"a small hint of her work as {role_name}, golden hour natural sunlight, shallow depth of field, shot on Canon EOS R5, 50mm f/1.4 lens, natural skin texture, authentic lifestyle photography")
 
 
@@ -78,7 +81,7 @@ def _checkpoint(ctx, base: str, req: dict) -> str:
 
 
 def _faces(ctx, req: dict):
-    """Synthetic (not real-person) face pictures that give each employee a consistent face; none configured means no reference."""
+    """Reference face pictures from `facesDir`/`portrait_faces_dir`; none configured means text-to-image only."""
     d = str(req.get("facesDir") or ctx.settings.get("portrait_faces_dir") or "")
     return sorted(p for p in Path(d).iterdir() if p.suffix.lower() in IMG_EXT) if d and Path(d).is_dir() else []
 
@@ -133,7 +136,7 @@ def _ensure_prompt(ctx, emp: dict, role_name: str) -> dict:
 
 
 def _file(ctx, emp: dict):
-    return studio.studio_root(ctx) / emp["portrait_path"] if emp["portrait_path"] else None
+    return studio.images_root(ctx) / emp["portrait_path"] if emp["portrait_path"] else None  # the row holds the path inside the images folder
 
 
 def prompts(ctx, req: dict) -> dict:
@@ -173,9 +176,7 @@ def generate(ctx, req: dict) -> dict:
     faces = _faces(ctx, req)
     face = _upload(base, random.choice(faces)) if faces else ""  # a random face picture each time, so pictures differ
     graph = _graph(_checkpoint(ctx, base, req), emp["portrait_prompt"], seed, face)
-    flows = studio.studio_root(ctx) / "workflows"  # kept so the same workflow can be opened and tried by hand in ComfyUI
-    flows.mkdir(parents=True, exist_ok=True)
-    (flows / "portrait-img2img.json").write_text(json.dumps(graph, indent=2), "utf-8")
+    vfs.write_json(ctx, "workflows/portrait-img2img.json", graph, indent=2)  # kept so the same workflow can be opened and tried by hand in ComfyUI
     queued = json.loads(_call(base, "/prompt", {"prompt": graph}))
     pid, deadline = queued["prompt_id"], time.time() + float(ctx.settings.get("comfyui_timeout") or 600)
     while time.time() < deadline:
@@ -184,7 +185,7 @@ def generate(ctx, req: dict) -> dict:
             img = next(i for o in hist["outputs"].values() for i in o.get("images", []))
             q = urllib.parse.urlencode({"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": img.get("type", "output")})
             rel = f"portraits/{emp['id']}.png"
-            dest = studio.studio_root(ctx) / rel
+            dest = studio.images_root(ctx) / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(_call(base, f"/view?{q}", timeout=60))
             studio._save(ctx, "virtual_employees", dict(emp) | {"portrait_path": rel})

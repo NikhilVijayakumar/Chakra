@@ -50,6 +50,69 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
     return db
 
 
+STUDIO_SCHEMA = 1  # the studio database (Dharma's own, apart from chakra.sqlite); see connect_studio
+_STUDIO_COPY = ("c_", "project_rows")  # what the first open copies over from the company database
+
+
+def connect_studio(path: Path, registry: Registry, company: sqlite3.Connection | None = None) -> sqlite3.Connection:
+    """The virtual studio's own SQLite database: employees, divisions, templates, projects with every project tab, run records,
+    documents and artifact versions. It is the source of truth (there is no remote); every row keeps the `sync`, `is_dirty` and
+    `is_deleted` columns of the company cache, so a sync to a remote can be added later without changing the tables.
+    Images are not stored here: rows hold a path relative to the studio's `images` folder. The first open copies what the
+    company database already held for the studio (left in place there)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fresh = not path.exists()
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS sync_meta (content TEXT PRIMARY KEY, synced_at REAL, row_count INTEGER, error TEXT);
+        CREATE TABLE IF NOT EXISTS project_rows (project_id TEXT NOT NULL, tab TEXT NOT NULL, row_id TEXT NOT NULL, data TEXT NOT NULL, sync INTEGER,
+            is_dirty INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (project_id, tab, row_id));
+        CREATE INDEX IF NOT EXISTS project_rows_live ON project_rows (project_id, tab, is_deleted);
+        CREATE INDEX IF NOT EXISTS project_rows_task ON project_rows (project_id, tab, json_extract(data, '$.task_id'));
+        -- text documents: run records, QA and audit records, execution records, the HR register, skills, rules, names (path = key)
+        CREATE TABLE IF NOT EXISTS docs (path TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+            updated_at REAL, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 1, is_deleted INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS docs_project ON docs (project_id, kind);
+        -- every saved version of an artifact; the current one is the highest version
+        CREATE TABLE IF NOT EXISTS artifact_versions (project_id TEXT NOT NULL, path TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (project_id, path, version));
+        """
+    )
+    for c in registry.local().values():
+        cols = ", ".join(f"{x} TEXT" for x in c.columns)
+        db.execute(f"CREATE TABLE IF NOT EXISTS c_{c.id} ({cols}, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 0, "
+                   f"is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY ({', '.join(c.key)}))")
+        have = {r[1] for r in db.execute(f"PRAGMA table_info(c_{c.id})")}
+        for x in c.columns:
+            if x not in have:
+                db.execute(f"ALTER TABLE c_{c.id} ADD COLUMN {x} TEXT")
+        # an index on every column rows are looked up by
+        for x in {*(col for col, _ in c.relations), *(x for x in ("app", "status", "division_id", "project_id", "role_template_id") if x in c.columns)}:
+            if x not in c.key:
+                db.execute(f"CREATE INDEX IF NOT EXISTS c_{c.id}_{x} ON c_{c.id} ({x})")
+    if fresh and company is not None:
+        _copy_studio(company, db, registry)
+    db.execute(f"PRAGMA user_version = {STUDIO_SCHEMA}")
+    db.commit()
+    return db
+
+
+def _copy_studio(src: sqlite3.Connection, dst: sqlite3.Connection, registry: Registry) -> None:
+    for c in registry.local().values():
+        have = {r[1] for r in src.execute(f"PRAGMA table_info(c_{c.id})")}
+        cols = [x for x in [*c.columns, "sync", "is_dirty", "is_deleted"] if x in have]
+        if not cols:
+            continue
+        rows = src.execute(f"SELECT {', '.join(cols)} FROM c_{c.id}").fetchall()
+        dst.executemany(f"INSERT OR IGNORE INTO c_{c.id} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})", [tuple(r) for r in rows])
+    ids = [r[0] for r in dst.execute("SELECT id FROM c_studio_projects")]
+    for pid in ids:
+        rows = src.execute("SELECT project_id, tab, row_id, data, sync, is_dirty, is_deleted FROM project_rows WHERE project_id=?", (pid,)).fetchall()
+        dst.executemany("INSERT OR IGNORE INTO project_rows VALUES (?,?,?,?,?,?,?)", [tuple(r) for r in rows])
+
+
 def kwhere(content) -> str:
     return " AND ".join(f"{k}=?" for k in content.key)
 

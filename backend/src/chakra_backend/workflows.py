@@ -37,7 +37,7 @@ def _steps(ctx, req: dict, app: str) -> list[dict]:
         if any(d not in seen for d in deps):
             raise ChakraError("validation_failed", f"step '{key}' depends on a step that does not come before it")
         seen.add(key)
-        out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note") if s.get(k)}})
+        out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note", "stage") if s.get(k)}})
     return out
 
 
@@ -48,7 +48,7 @@ def _save(ctx, req: dict, rec: dict) -> dict:
         if key in req:
             rec[col] = studio._t(req, key)
     if "app" in req:
-        rec["app"] = studio._one_of(studio._t(req, "app", required=True), studio.APPS, "app")
+        rec["app"] = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     if "steps" in req or not rec["steps"]:
         rec["steps"] = json.dumps(_steps(ctx, req, rec["app"]))
     if not rec["name"]:
@@ -76,6 +76,70 @@ def workflow_list(ctx, req: dict) -> dict:
         t = templates.get(s["taskTemplateId"], {})
         return s | {"title": t.get("title", ""), "roleTemplateId": t.get("role_template_id", ""), "role": roles.get(t.get("role_template_id"), {}).get("name", "")}
     return {"items": [w | {"steps": [step(s) for s in json.loads(w["steps"] or "[]")]} for w in studio._rows(ctx, "workflows") if not req.get("app") or w["app"] == req["app"]]}
+
+
+def workflow_show(ctx, req: dict) -> dict:
+    """A workflow step by step: stage, task, who does it (the person of `divisionId` when given), what goes in and out, and what it waits for."""
+    studio._gate(ctx, req)
+    wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
+    templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
+    roles = {r["id"]: r for r in studio._rows(ctx, "role_templates")}
+    skills = {s["id"]: s["name"] for s in studio._rows(ctx, "skills")}
+    stages = {s["id"]: s for s in studio._rows(ctx, "stages")}
+    team = studio.team_of(ctx, studio._get(ctx, "divisions", req["divisionId"], "division")) if req.get("divisionId") else []
+    steps = json.loads(wf["steps"] or "[]")
+    out = []
+    for n, s in enumerate(steps, 1):
+        t = templates.get(s["taskTemplateId"], {})
+        who = next((e for e in team if e["role_template_id"] == t.get("role_template_id")), None)
+        role = roles.get(t.get("role_template_id"), {})
+        st = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
+        out.append({"order": n, "key": s["key"], "title": s.get("title") or t.get("title", ""), "taskTemplateId": s["taskTemplateId"], "dependsOn": s["dependsOn"], "note": s.get("note", ""),
+                    "stageId": st, "stage": stages.get(st, {}).get("name", ""), "role": role.get("name", ""), "level": role.get("level", ""),
+                    "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": t.get("objective", ""), "input": t.get("input_spec", ""), "output": t.get("output_schema", ""),
+                    "acceptance": t.get("acceptance", ""), "skills": [skills[i] for i in studio._split(t.get("skill_ids", "")) if i in skills]})
+    used = {s["stageId"] for s in out}
+    return {"workflow": {k: wf[k] for k in ("id", "name", "section", "description", "input_spec")},
+            "stages": [{"id": i, "name": x["name"], "position": int(x["position"] or 0), "description": x["description"], "output": x["output"]} for i, x in sorted(stages.items(), key=lambda kv: int(kv[1]["position"] or 0)) if i in used],
+            "steps": out}
+
+
+def studio_map(ctx, req: dict) -> dict:
+    """The studio at a glance, per app and section (for a workflow view): the stages in order, the workflows with their step counts per stage and per kind
+    of step (work, QA, audit, fix), and the divisions that do the work. `{app?}`: one app, else every app the caller may see."""
+    studio._gate(ctx, req)
+    apps = [studio._one_of(req["app"], studio.known_apps(ctx), "app")] if req.get("app") else [a for a in studio.known_apps(ctx) if getattr(ctx, "scope", None) in (None, a)]
+    templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
+    packs = {g["id"]: g["name"] for g in studio._rows(ctx, "genre_packs")}
+    stages = {s["id"]: s for s in studio._rows(ctx, "stages") if s["status"] != "retired"}
+    emps = [e for e in studio._rows(ctx, "virtual_employees") if e["status"] == "active"]
+    out = []
+    for app in apps:
+        divs = [d for d in studio._rows(ctx, "divisions") if d["app"] == app and d["status"] == "active"]
+        names = {x for x in [s["section"] for s in stages.values() if s["app"] == app] + [w["section"] for w in studio._rows(ctx, "workflows") if w["app"] == app and w["section"]]
+                 + [studio.division_section(ctx, d) for d in divs] if x}
+        sections = []
+        for sec in sorted(names, key=lambda n: (n == "HR", n.lower())):
+            st = sorted((s for s in stages.values() if s["app"] == app and s["section"].lower() == sec.lower()), key=lambda s: int(s["position"] or 0))
+            wfs = []
+            for w in (w for w in studio._rows(ctx, "workflows") if w["app"] == app and w["status"] == "active" and w["section"].lower() == sec.lower()):
+                steps = json.loads(w["steps"] or "[]")
+                by_stage: dict[str, int] = {}
+                kinds: dict[str, int] = {}
+                for s in steps:
+                    t = templates.get(s["taskTemplateId"], {})
+                    sid = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
+                    by_stage[sid] = by_stage.get(sid, 0) + 1
+                    kinds[t.get("kind") or "work"] = kinds.get(t.get("kind") or "work", 0) + 1
+                wfs.append({"id": w["id"], "name": w["name"], "description": w["description"], "input": w["input_spec"], "steps": len(steps), "kinds": kinds,
+                            "stages": [{"id": i, "name": stages[i]["name"] if i in stages else "", "steps": n} for i, n in by_stage.items()]})
+            ds = [{"id": d["id"], "name": d["name"], "genre": packs.get(d["genre_pack_id"], ""), "people": sum(e["division_id"] == d["id"] for e in emps)}
+                  for d in divs if studio.division_section(ctx, d).lower() == sec.lower()]
+            shared = [{"id": e["id"], "name": e["name"], "level": e["level"]} for e in emps if e["app"] == app and not e["division_id"] and (e["level"] == "director" or e["section"].lower() == sec.lower())]
+            sections.append({"section": sec, "stages": [{"id": s["id"], "position": int(s["position"] or 0), "name": s["name"], "description": s["description"], "output": s["output"]} for s in st],
+                             "workflows": wfs, "divisions": ds, "leaders": shared})
+        out.append({"app": app, "sections": sections})
+    return {"apps": out}
 
 
 def project_start(ctx, req: dict) -> dict:
@@ -109,14 +173,15 @@ def project_start(ctx, req: dict) -> dict:
     for s in steps:
         t = templates[s["taskTemplateId"]]
         record = {"assignee_id": who[s["key"]]["id"], "depends_on": [ids[d] for d in s["dependsOn"]], "inputs": "\n\n".join(x for x in (t["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "") if x),
-                  **({"title": s["title"]} if s.get("title") else {})}
+                  **({"title": s["title"]} if s.get("title") else {}), **({"stage": s["stage"]} if s.get("stage") else {})}
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
     studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
-    return {"projectId": made["projectId"], "workbook": made["workbook"], "sprintId": sprint["id"], "tasks": ids}
+    return {"projectId": made["projectId"], "sprintId": sprint["id"], "tasks": ids}
 
 
 COMMANDS = {
-    ("studio", "workflow-add"): workflow_add, ("studio", "workflow-update"): workflow_update, ("studio", "workflow-list"): workflow_list,
+    ("studio", "studio-map"): studio_map,
+    ("studio", "workflow-add"): workflow_add, ("studio", "workflow-update"): workflow_update, ("studio", "workflow-list"): workflow_list, ("studio", "workflow-show"): workflow_show,
     ("studio", "project-start"): project_start,
 }

@@ -7,17 +7,16 @@ The work log and the reviews are append only. Artifacts are files in a Git repos
 from __future__ import annotations
 
 import dataclasses
-import shutil
-import subprocess
-from pathlib import Path
+import hashlib
+import time
 
 from . import projects, studio, writes
 from .errors import ChakraError
 
 STUDIO_TASK = ["task_template_id", "objective", "depends_on", "inputs", "output_schema", "acceptance", "validation_rules", "runtimes",
-               "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition"]
+               "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind"]
 WORKLOG = ["id", "task_id", "employee_id", "runtime", "model", "input_versions", "output_ref", "validation", "retries", "duration_s", "tokens", "blockers", "at", "note",
-           "outcome", "summary", "harness_ref", "attempt"]
+           "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out"]
 REVIEWS = ["id", "task_id", "artifact_path", "version", "reviewer_id", "verdict", "notes", "at"]
 # what a virtual employee may change on its own task (the rest is the owner's)
 SELF_EDIT = ("status", "attempts", "output_ref", "runtime", "model")
@@ -112,7 +111,7 @@ def project_create(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", "the division has no active employees")
     alloc = str(projects._alloc(req.get("allocation", projects.ALLOCATION[1])))
     pid = writes.next_id(ctx.db, ctx.registry.get("studio_projects"))
-    sid = f"local:projects/{pid}/project.xlsx"
+    sid = ""  # no workbook: every tab is in the studio database
     writes.store(ctx, ctx.registry.get("studio_projects"),
                  {"id": pid, "name": name, "spreadsheet_id": sid, "division_id": div["id"], "creator_id": actor, "status": "active", "reason": "", "comment": ""})
     templates = {r["id"]: r for r in studio._rows(ctx, "role_templates")}
@@ -125,17 +124,12 @@ def project_create(ctx, req: dict) -> dict:
         projects._store_member(sctx, {"project_id": pid, "employee_id": e["id"], "is_product_owner": "TRUE" if e["level"] == "owner" else "FALSE",
                                       "allocation": alloc, "status": "active"})
         projects._put(sctx, pid, "Members", {"employee_id": e["id"], "role_id": role_ids[rt["id"]]})
-    out = {"projectId": pid, "workbook": sid, "members": len(team), "prepared": True}
-    try:
-        projects._prepare_tabs(sctx, sid)
-    except ChakraError as e:  # the project exists; `project-prepare` retries
-        out.update(prepared=False, error=e.message)
-    return out
+    return {"projectId": pid, "members": len(team), "prepared": True}
 
 
 def project_prepare(ctx, req: dict) -> dict:
     p = _p(ctx, req, manager=True)
-    return {"projectId": p.id, "created": projects._prepare_tabs(p.ctx, p.sid)}
+    return {"projectId": p.id, "created": []}  # the tabs are rows of the studio database: nothing to prepare
 
 
 def project_show(ctx, req: dict) -> dict:
@@ -149,6 +143,11 @@ def project_list(ctx, req: dict) -> dict:
     out = projects.list_(_sctx(ctx), req)
     division = {r["id"]: r["division_id"] for r in studio._rows(ctx, "studio_projects")}  # only the calling app's projects
     return {"projects": [{**p, "divisionId": division[p["id"]]} for p in out["projects"] if p["id"] in division]}
+
+
+def project_sync(ctx, req: dict) -> dict:
+    p = _p(ctx, req, write=False)
+    return {"projectId": p.id, "pushed": 0, "errors": [], "pendingLeft": 0, "skipped": True, "note": "local only; no remote is configured"}
 
 
 def _via(fn):
@@ -169,7 +168,7 @@ def task_add(ctx, req: dict) -> dict:
             reviewer = next((e["id"] for e in (studio.team_of(ctx, div) if div else []) if e["role_template_id"] == t["reviewer_role_id"] and e["id"] != emp["id"]), "")
         rec = {"title": t["title"], "task_template_id": t["id"], "objective": t["objective"], "inputs": t["input_spec"], "output_schema": t["output_schema"],
                "acceptance": t["acceptance"], "validation_rules": t["validation_rules"], "runtimes": t["runtimes"], "retry_max": t["retry_max"],
-               "needs_decomposition": t["needs_decomposition"], "reviewer_id": reviewer} | rec
+               "needs_decomposition": t["needs_decomposition"], "reviewer_id": reviewer, "kind": t["kind"], "stage": studio._split(t["stage"])[0] if t["stage"] else ""} | rec
     rec.setdefault("review_status", "none")
     row = projects.task_add(p.ctx, {**req, "record": {k: v for k, v in rec.items() if k != "review_status"}})["task"]
     row = {**row, "review_status": "none", "attempts": row.get("attempts") or "0"}
@@ -209,13 +208,15 @@ def worklog_add(ctx, req: dict) -> dict:
     row = {c: studio._t(req, k, limit=4000) for c, k in (("runtime", "runtime"), ("model", "model"), ("input_versions", "inputVersions"), ("output_ref", "outputRef"),
                                                         ("validation", "validation"), ("retries", "retries"), ("duration_s", "durationS"), ("tokens", "tokens"),
                                                         ("blockers", "blockers"), ("note", "note"), ("outcome", "outcome"), ("summary", "summary"),
-                                                        ("harness_ref", "harnessRef"))}
+                                                        ("harness_ref", "harnessRef"), ("started_at", "startedAt"), ("ended_at", "endedAt"), ("tokens_in", "tokensIn"), ("tokens_out", "tokensOut"))}
     # who did it (employee), with what (harness and model), what they did, and how it ended: the record a workflow is improved from
     row["runtime"] = studio._one_of(row["runtime"] or studio._t(req, "runtime", required=True), studio.RUNTIMES, "runtime")
     row["outcome"] = studio._one_of(row["outcome"] or studio._t(req, "outcome", required=True), OUTCOMES, "outcome")
     attempt = 1 + sum(1 for r in p.rows("WorkLog") if r["task_id"] == task["id"])
     row |= {"id": projects._next(p.ctx, p.id, "WL", "WorkLog"), "task_id": task["id"], "employee_id": who, "at": str(int(ctx.now())), "attempt": str(attempt)}
     p.put("WorkLog", row)
+    if row["runtime"] != "deterministic" and row["duration_s"].replace(".", "", 1).isdigit() and float(row["duration_s"]) > 0:  # an AI employee's working time is time like a person's
+        time_add(ctx, p, task, who, float(row["duration_s"]), f"{row['runtime']} {row['model']}: {row['outcome']}".strip())
     live = p.find("Backlog", task["id"])  # the backlog row always shows who worked on it last, and how often
     if live:
         p.put("Backlog", {**live, "runtime": row["runtime"], "model": row["model"], "attempts": str(attempt)})
@@ -250,6 +251,15 @@ def worklog_immutable(_ctx, _req: dict) -> dict:
     raise ChakraError("validation_failed", "the work log is append only")
 
 
+def time_add(ctx, p, task: dict, who: str, seconds: float, note: str) -> dict:
+    """An AI employee's working time goes to the project's TimeLog like a person's hours (same tab, same columns), so the time views and reports of people serve virtual employees too.
+    No 24-hour cap: runs can overlap. Hours keep four decimals, a short run is not rounded away."""
+    hours = f"{max(seconds, 0) / 3600:.4f}".rstrip("0").rstrip(".") or "0"
+    rec = {"id": projects._next(p.ctx, p.id, "TL", "TimeLog"), "task_id": task["id"], "employee_id": who, "date": time.strftime("%Y-%m-%d"), "hours": hours, "note": note[:500]}
+    p.put("TimeLog", rec)
+    return rec
+
+
 # ---- reviews
 def review_add(ctx, req: dict) -> dict:
     actor, kind = _actor(ctx, req)
@@ -279,25 +289,20 @@ def review_add(ctx, req: dict) -> dict:
     return {"review": row, "reviewStatus": verdict if task else None}
 
 
-# ---- artifacts: files in a Git repository inside the project folder
-def _git(root: Path, *args: str) -> str:
-    if not shutil.which("git"):
-        raise ChakraError("git_unavailable", "Git is required to save versioned artifacts and was not found on the PATH")
-    r = subprocess.run(["git", "-c", "user.name=Chakra Studio", "-c", "user.email=studio@chakra.local", "-C", str(root), *args],
-                       capture_output=True, text=True, encoding="utf-8", check=False)
-    if r.returncode:
-        raise ChakraError("runtime_error", f"git {args[0]} failed")
-    return r.stdout
-
-
-def _artifact(ctx, p: projects.P, path) -> tuple[Path, Path, str]:
+# ---- artifacts: every saved version of a text output, kept in the studio database (`artifact_versions`)
+def _artifact(p: projects.P, path) -> str:
     if not isinstance(path, str) or not path.strip():
         raise ChakraError("validation_failed", "path is required")
-    root = (studio.studio_root(ctx) / "projects" / p.id / "artifacts").resolve()
-    full = (root / path).resolve()
-    if root not in full.parents:
+    rel = path.replace("\\", "/").strip("/")
+    if not rel or any(part in ("", ".", "..") for part in rel.split("/")):
         raise ChakraError("validation_failed", "path must stay inside the project's artifacts folder")
-    return root, full, full.relative_to(root).as_posix()
+    return rel
+
+
+def _versions(ctx, p: projects.P, rel: str) -> list[dict]:
+    """Newest first. `commit` is a short hash of the text, for apps that showed the Git commit."""
+    rows = ctx.db.execute("SELECT version, body, reason, at FROM artifact_versions WHERE project_id=? AND path=? ORDER BY version DESC", (p.id, rel)).fetchall()
+    return [{"version": r["version"], "commit": hashlib.sha1(r["body"].encode("utf-8")).hexdigest()[:12], "reason": r["reason"], "at": r["at"]} for r in rows]
 
 
 def artifact_save(ctx, req: dict) -> dict:
@@ -309,46 +314,36 @@ def artifact_save(ctx, req: dict) -> dict:
     content = req.get("content")
     if not isinstance(content, str):
         raise ChakraError("validation_failed", "content must be text")
-    root, full, rel = _artifact(ctx, p, req.get("path"))
-    if not shutil.which("git"):
-        raise ChakraError("git_unavailable", "Git is required to save versioned artifacts and was not found on the PATH")
-    root.mkdir(parents=True, exist_ok=True)
-    if not (root / ".git").exists():
-        _git(root, "init", "-q")
-    full.parent.mkdir(parents=True, exist_ok=True)
-    full.write_text(content, encoding="utf-8", newline="\n")
-    _git(root, "add", "--", rel)
-    if _git(root, "status", "--porcelain", "--", rel).strip():
-        _git(root, "commit", "-q", "-m", f"{rel}: {reason}", "--", rel)
-    versions = _history(root, rel)
+    rel = _artifact(p, req.get("path"))
+    last = ctx.db.execute("SELECT version, body FROM artifact_versions WHERE project_id=? AND path=? ORDER BY version DESC LIMIT 1", (p.id, rel)).fetchone()
+    content = content.replace("\r\n", "\n")
+    if not last or last["body"] != content:  # saving the same text again makes no new version
+        ctx.db.execute("INSERT INTO artifact_versions (project_id, path, version, body, reason, at, sync, is_dirty) VALUES (?,?,?,?,?,?,NULL,1)",
+                       (p.id, rel, (last["version"] if last else 0) + 1, content, reason, time.strftime("%Y-%m-%dT%H:%M:%S%z")))
+        ctx.db.commit()
+    versions = _versions(ctx, p, rel)
     return {"path": rel, "version": len(versions), "commit": versions[0]["commit"] if versions else ""}
-
-
-def _history(root: Path, rel: str) -> list[dict]:
-    out = _git(root, "log", "--follow", "--format=%H%x1f%s%x1f%aI", "--", rel) if (root / ".git").exists() else ""
-    rows = [x.split("\x1f") for x in out.splitlines() if x]
-    n = len(rows)
-    return [{"version": n - i, "commit": h, "reason": s.split(": ", 1)[-1], "at": at} for i, (h, s, at) in enumerate(rows)]
 
 
 def artifact_history(ctx, req: dict) -> dict:
     _actor(ctx, req)
-    root, _, rel = _artifact(ctx, _p(ctx, req, write=False), req.get("path"))
-    return {"path": rel, "versions": _history(root, rel)}
+    p = _p(ctx, req, write=False)
+    rel = _artifact(p, req.get("path"))
+    return {"path": rel, "versions": _versions(ctx, p, rel)}
 
 
 def artifact_read(ctx, req: dict) -> dict:
     _actor(ctx, req)
-    root, full, rel = _artifact(ctx, _p(ctx, req, write=False), req.get("path"))
+    p = _p(ctx, req, write=False)
+    rel = _artifact(p, req.get("path"))
     version = req.get("version")
     if version is None:
-        if not full.is_file():
-            raise ChakraError("not_found", f"no artifact '{rel}'")
-        return {"path": rel, "content": full.read_text("utf-8")}
-    match = next((v for v in _history(root, rel) if str(v["version"]) == str(version)), None)
-    if not match:
-        raise ChakraError("not_found", f"no version {version} of '{rel}'")
-    return {"path": rel, "version": match["version"], "content": _git(root, "show", f"{match['commit']}:{rel}")}
+        row = ctx.db.execute("SELECT version, body FROM artifact_versions WHERE project_id=? AND path=? ORDER BY version DESC LIMIT 1", (p.id, rel)).fetchone()
+    else:
+        row = ctx.db.execute("SELECT version, body FROM artifact_versions WHERE project_id=? AND path=? AND version=?", (p.id, rel, str(version))).fetchone()
+    if not row:
+        raise ChakraError("not_found", f"no artifact '{rel}'" if version is None else f"no version {version} of '{rel}'")
+    return {"path": rel, "content": row["body"]} | ({} if version is None else {"version": row["version"]})
 
 
 def artifact_list(ctx, req: dict) -> dict:
@@ -362,13 +357,15 @@ def artifact_list(ctx, req: dict) -> dict:
 
 COMMANDS = {
     ("studio", "project-create"): project_create, ("studio", "project-prepare"): project_prepare, ("studio", "project-show"): project_show,
-    ("studio", "project-list"): project_list, ("studio", "project-update"): _via(projects.update), ("studio", "project-sync"): _via(projects.sync),
+    ("studio", "project-list"): project_list, ("studio", "project-update"): _via(projects.update), ("studio", "project-sync"): project_sync,
     ("studio", "sprint-list"): _via(projects.sprints), ("studio", "sprint-create"): _via(projects.sprint_create), ("studio", "sprint-update"): _via(projects.sprint_update),
     ("studio", "sprint-start"): _via(projects.sprint_start), ("studio", "sprint-close"): _via(projects.sprint_close),
     ("studio", "task-add"): task_add, ("studio", "task-update"): task_update, ("studio", "task-list"): task_list,
     ("studio", "task-plan"): _via(projects.task_plan), ("studio", "task-unplan"): _via(projects.task_unplan),
     ("studio", "worklog-add"): worklog_add, ("studio", "worklog-report"): worklog_report, ("studio", "worklog-list"): worklog_list,
     ("studio", "worklog-update"): worklog_immutable, ("studio", "worklog-delete"): worklog_immutable,
+    ("studio", "time-log"): _via(projects.time_log), ("studio", "time-list"): _via(projects.time_list), ("studio", "time-delete"): _via(projects.time_delete),
+    ("studio", "report-timesheet"): _via(projects.report_timesheet),  # the same hours as for people: Kaala's reports and views read them
     ("studio", "review-add"): review_add,
     ("studio", "artifact-save"): artifact_save, ("studio", "artifact-history"): artifact_history, ("studio", "artifact-read"): artifact_read,
     ("studio", "artifact-list"): artifact_list,

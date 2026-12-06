@@ -1,6 +1,6 @@
 """Virtual studio: role templates, task templates, genre packs, divisions and virtual employees.
 
-All of it is stored in local contents (`store: local` in contents.json), in the workbook `studio.xlsx` under the studio folder,
+All of it is stored in local contents (`store: local` in contents.json) in the studio's own SQLite database (`dharma.sqlite`, see db.connect_studio),
 and never touches Google. Virtual employees are a content of their own: they cannot sign in and are not company employees.
 """
 from __future__ import annotations
@@ -8,44 +8,84 @@ from __future__ import annotations
 import dataclasses
 import json
 import random
-import shutil
 from importlib import resources
 from pathlib import Path
 
-from . import appfeatures, sync as sync_mod, validate, writes
+from . import appfeatures, migrate, validate, vfs, writes
 from . import db as dbm
 from .errors import ChakraError
 
 APPS = ("kathasutra", "chitrakathasutra", "vani", "naradasutra")
+ALL_APPS = ("dharma", "riddhi", "samanvaya")  # the apps that manage every studio app's people and workflows (riddhi: AI employees, samanvaya: workflows; dharma: the internal-tools variant); a product app sees only its own
 # director: one per app, above every division (App, Creative, Marketing Director); head: one per section, above that section's divisions;
 # owner: one per division (a genre in a section); lead and specialist: the division's departments
 LEVELS = ("director", "head", "owner", "lead", "specialist")
 SHARED = ("director", "head")  # not in any division: they take part in every division's flow of their app (heads: of their section)
-RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human")
+RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
+TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report")
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 
 
 # ---- where things live
+def company(ctx):
+    """The company database: `ctx.db` in a company command, `ctx.cdb` inside a studio command (where `ctx.db` is the studio database)."""
+    return ctx.cdb or ctx.db
+
+
+_OPEN: dict = {}
+
+
+def studio_db(ctx):
+    """The studio's own database (`dharma.sqlite` in the studio folder), opened once per file."""
+    path = studio_root(ctx) / "dharma.sqlite"
+    if path not in _OPEN:
+        fresh = not path.exists()
+        _OPEN[path] = dbm.connect_studio(path, ctx.registry, company(ctx))
+        if fresh:  # the first time: take over what the studio kept as files before it had its own database
+            migrate.files(_OPEN[path], path.parent)
+    return _OPEN[path]
+
+
+def images_root(ctx) -> Path:
+    """Where the studio's images (portraits) are kept; rows store the path relative to this folder."""
+    return studio_root(ctx) / "images"
+
+
+def studio_ctx(ctx):
+    """A company context turned into a studio one (what `scoped` does for a command): `db` is the studio database, `cdb` the company one."""
+    return ctx if ctx.cdb is not None else dataclasses.replace(ctx, db=studio_db(ctx), cdb=ctx.db)
+
+
 def studio_root(ctx) -> Path:
     """The `studio` folder of the Karma shared data folder (the app registry's data root), else under Chakra's own home."""
-    r = ctx.db.execute("SELECT path FROM data_root WHERE id=1").fetchone()
+    r = company(ctx).execute("SELECT path FROM data_root WHERE id=1").fetchone()
     return (Path(r["path"]) if r and r["path"] else ctx.settings.home) / "studio"
 
 
 def _rows(ctx, cid: str, **where) -> list[dict]:
-    return _visible(ctx, cid, dbm.effective_rows(ctx.db, ctx.registry.get(cid), where or None))
+    c = ctx.registry.get(cid)
+    return _visible(ctx, cid, dbm.effective_rows(ctx.db if c.store == "local" else company(ctx), c, where or None))
 
 
 # ---- each app owns its own studio: a call from an app sees and changes only that app's data
-APP_OWNED = ("role_templates", "divisions", "virtual_employees", "workflows", "port_map")  # rows carrying an `app` column
+APP_OWNED = ("role_templates", "stages", "feedback", "divisions", "virtual_employees", "workflows", "port_map")  # rows carrying an `app` column
+
+
+def known_apps(ctx) -> tuple[str, ...]:
+    """Every app a studio can be defined for: the four product apps and every app registered in the app master data (its name without spaces, lower case).
+    The apps that manage all studios (`ALL_APPS`) are not among them: they have no studio of their own."""
+    c = ctx.registry.apps
+    rows = dbm.effective_rows(company(ctx), ctx.registry.get(c["app_content"]))
+    slugs = [str(r[c["app_name"]]).replace(" ", "").lower() for r in rows if r[c["app_status"]] == c["active_value"]]
+    return tuple(a for a in dict.fromkeys([*APPS, *slugs]) if a and a not in ALL_APPS)
 
 
 def app_slug(ctx, app_id: str) -> str:
     """The studio app of a calling app: its name in the App tab without spaces, lower case ('' when it is not one of the studio apps)."""
     c = ctx.registry.apps
-    row = next((r for r in dbm.effective_rows(ctx.db, ctx.registry.get(c["app_content"])) if r[c["app_id"]] == app_id), None)
+    row = next((r for r in dbm.effective_rows(company(ctx), ctx.registry.get(c["app_content"])) if r[c["app_id"]] == app_id), None)
     slug = str(row[c["app_name"]]).replace(" ", "").lower() if row else ""
-    return slug if slug in APPS else ""
+    return slug if slug in (*known_apps(ctx), *ALL_APPS) else ""
 
 
 def _visible(ctx, cid: str, rows: list[dict]) -> list[dict]:
@@ -66,9 +106,13 @@ def _visible(ctx, cid: str, rows: list[dict]) -> list[dict]:
 def scoped(fn):
     """A studio command run for a calling app: confined to that app's data, and `app` defaults to it."""
     def run(ctx, req: dict):
+        if ctx.cdb is None:  # from here on `db` is the studio database; the company one stays reachable as `cdb`
+            ctx = dataclasses.replace(ctx, db=studio_db(ctx), cdb=ctx.db)
         if not req.get("appId"):
             return fn(ctx, req)
         scope = app_slug(ctx, req["appId"])
+        if scope in ALL_APPS:  # sees every app's studio; `app` in the request picks one
+            return fn(ctx, req)
         if req.get("app") not in (None, "", scope):
             raise ChakraError("forbidden", f"this app may only work on its own studio ('{scope or 'none'}')")
         return fn(dataclasses.replace(ctx, scope=scope), {**req, "app": scope})
@@ -88,7 +132,7 @@ def _gate(ctx, req: dict) -> tuple[str, str]:
     if not req.get("appId"):  # called without an app (the CLI on this machine): the caller is the owner
         who = str(req.get("actorId") or "owner")  # an agent acting as a virtual employee still has only that employee's limits
         return who, "virtual" if any(r["id"] == who and r["status"] == "active" for r in _rows(ctx, "virtual_employees")) else "owner"
-    appfeatures.need_enabled(ctx, req)
+    appfeatures.need_enabled(dataclasses.replace(ctx, db=company(ctx), cdb=None), req)
     actor = req.get("actorId")
     if not isinstance(actor, str) or not actor:
         raise ChakraError("invalid_request", "actorId is required")
@@ -146,34 +190,43 @@ def _save(ctx, cid: str, rec: dict) -> dict:
 
 
 # ---- simple contents: role templates, task templates, genre packs
-def _check_role(rec: dict) -> None:
-    _one_of(rec["app"], APPS, "app")
+def _check_role(rec: dict, ctx=None) -> None:
+    _one_of(rec["app"], known_apps(ctx) if ctx else APPS, "app")
     _one_of(rec["level"], LEVELS, "level")
     if rec["reports_to_level"]:
         _one_of(rec["reports_to_level"], LEVELS, "reportsToLevel")
 
 
-def _check_task(rec: dict) -> None:
+def _check_task(rec: dict, _ctx=None) -> None:
+    if rec["kind"]:
+        _one_of(rec["kind"], TASK_KINDS, "kind")
     for r in (x for x in rec["runtimes"].split(";") if x):
         _one_of(r, RUNTIMES, "runtime")
     if rec["retry_max"] and int(rec["retry_max"]) < 0:
         raise ChakraError("validation_failed", "retryMax cannot be negative")
 
 
-def _no_check(_rec: dict) -> None:
+def _check_app(rec: dict, ctx=None) -> None:
+    _one_of(rec["app"], known_apps(ctx) if ctx else APPS, "app")
+
+
+def _no_check(_rec: dict, _ctx=None) -> None:
     return None
 
 
 # content id -> (writable fields as (column, request key, list?), required columns, extra check, label)
 SIMPLE = {
     "role_templates": ([("name", "name", 0), ("app", "app", 0), ("section", "section", 0), ("category", "category", 0), ("department", "department", 0),
-                        ("level", "level", 0), ("reports_to_level", "reportsToLevel", 0), ("goal_template", "goalTemplate", 0),
+                        ("level", "level", 0), ("reports_to_level", "reportsToLevel", 0), ("goal_template", "goalTemplate", 0), ("responsibility", "responsibility", 0), ("genres", "genres", 1),
                         ("skill_ids", "skillIds", 1), ("rubric", "rubric", 0), ("source", "source", 0)], _check_role, "role template"),
     "task_templates": ([("role_template_id", "roleTemplateId", 0), ("title", "title", 0), ("objective", "objective", 0), ("skill_ids", "skillIds", 1),
                         ("tools", "tools", 1), ("input_spec", "inputSpec", 0), ("output_schema", "outputSchema", 0), ("acceptance", "acceptance", 0),
                         ("validation_rules", "validationRules", 0), ("runtimes", "runtimes", 1), ("retry_max", "retryMax", 0),
-                        ("reviewer_role_id", "reviewerRoleId", 0), ("source", "source", 0), ("needs_decomposition", "needsDecomposition", 0)],
+                        ("reviewer_role_id", "reviewerRoleId", 0), ("source", "source", 0), ("needs_decomposition", "needsDecomposition", 0),
+                        ("stage", "stage", 1), ("genres", "genres", 1), ("kind", "kind", 0), ("reviews", "reviews", 1)],
                        _check_task, "task template"),
+    "stages": ([("app", "app", 0), ("section", "section", 0), ("position", "position", 0), ("name", "name", 0), ("description", "description", 0),
+                ("output", "output", 0)], _check_app, "stage"),
     "genre_packs": ([("name", "name", 0), ("description", "description", 0), ("knowledge_path", "knowledgePath", 0), ("parameters", "parameters", 0)],
                     _no_check, "genre pack"),
 }
@@ -196,7 +249,7 @@ def _simple_add(cid: str):
         for col in content.required:
             if not rec[col]:
                 raise ChakraError("validation_failed", f"{col} is required")
-        SIMPLE[cid][1](rec)
+        SIMPLE[cid][1](rec, ctx)
         rec["id"] = writes.next_id(ctx.db, content)
         return {SIMPLE[cid][2].replace(" ", "_"): _save(ctx, cid, rec)}
     return add
@@ -209,7 +262,7 @@ def _simple_update(cid: str):
         rec = _fields(cid, req, cur)
         if "status" in req:
             rec["status"] = _one_of(_t(req, "status"), ("active", "inactive"), "status")
-        SIMPLE[cid][1](rec)
+        SIMPLE[cid][1](rec, ctx)
         return {SIMPLE[cid][2].replace(" ", "_"): _save(ctx, cid, rec)}
     return update
 
@@ -228,15 +281,17 @@ def _simple_list(cid: str, filters: tuple[tuple[str, str], ...] = ()):
 # ---- names
 def _name_pool(ctx) -> dict:
     """The owner's name list (studio/names.json); the shipped list is written there the first time."""
-    path = studio_root(ctx) / "names.json"
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(resources.files("chakra_backend").joinpath("studio_names.json").read_text("utf-8"), "utf-8")
+    if not vfs.exists(ctx, "names.json"):
+        vfs.write(ctx, "names.json", resources.files("chakra_backend").joinpath("studio_names.json").read_text("utf-8"))
     try:
-        data = json.loads(path.read_text("utf-8"))
-        return {"first": [str(x) for x in data["first"]], "last": [str(x) for x in data["last"]]}
+        data = json.loads(vfs.read(ctx, "names.json"))
+        pool = {"first": [str(x) for x in data["first"]], "last": [str(x) for x in data["last"]]}
+        bad = [n for k in pool.values() for n in k if not n.isascii() or not n.isalpha()]
+        if bad:
+            raise ValueError(bad)
+        return pool
     except Exception:
-        raise ChakraError("validation_failed", f"{path.name} is not a valid name list ({{\"first\": [...], \"last\": [...]}})") from None
+        raise ChakraError("validation_failed", f"names.json is not a valid name list ({{\"first\": [...], \"last\": [...]}}; letters a-z only, no spaces or special characters)") from None
 
 
 def _pick_names(ctx, count: int, seed: str) -> list[str]:
@@ -293,7 +348,7 @@ def app_team_create(ctx, req: dict) -> dict:
     The top director (a director role with no reportsToLevel) is the boss of the other directors and of the heads; the owner of every
     division then reports to the head of its section, else to the top director. Roles that already have a person are skipped."""
     _owner(ctx, req)
-    app = _one_of(_t(req, "app", required=True), APPS, "app")
+    app = _one_of(_t(req, "app", required=True), known_apps(ctx), "app")
     ids = _ids(req, "roleTemplateIds")
     roles = [_get(ctx, "role_templates", i, "role template") for i in ids]
     bad = [r["id"] for r in roles if r["app"] != app or r["level"] not in SHARED]
@@ -303,7 +358,6 @@ def app_team_create(ctx, req: dict) -> dict:
     new = [r for r in roles if r["id"] not in have]
     emp_content = ctx.registry.get("virtual_employees")
     names = _pick_names(ctx, len(new), f"{app}-shared") if new else []
-    made: list[Path] = []
     created: list[dict] = []
     try:
         top = _top_director(ctx, app)
@@ -320,9 +374,6 @@ def app_team_create(ctx, req: dict) -> dict:
             if is_top:
                 top = emp_id
             _store_no_commit(ctx, emp_content, rec)
-            folder = studio_root(ctx) / "employees" / emp_id
-            (folder / "knowledge").mkdir(parents=True, exist_ok=True)
-            made.append(folder)
             created.append(rec)
         ctx.db.commit()
         for d in (d for d in _rows(ctx, "divisions") if d["app"] == app and d["status"] == "active"):  # hang each division owner under its section head
@@ -333,8 +384,6 @@ def app_team_create(ctx, req: dict) -> dict:
         ctx.db.commit()
     except BaseException:
         ctx.db.rollback()
-        for f in made:
-            shutil.rmtree(f, ignore_errors=True)
         raise
     return {"employees": [_emp(e) for e in created]}
 
@@ -347,7 +396,7 @@ def _fill(text: str, **kw) -> str:
 
 
 def _plan(ctx, req: dict) -> tuple[dict, list[dict]]:
-    name, app = _t(req, "name", required=True, limit=120), _one_of(_t(req, "app", required=True), APPS, "app")
+    name, app = _t(req, "name", required=True, limit=120), _one_of(_t(req, "app", required=True), known_apps(ctx), "app")
     pack = _get(ctx, "genre_packs", _t(req, "genrePackId", required=True), "genre pack")
     if pack["knowledge_path"]:
         kp = Path(pack["knowledge_path"])
@@ -376,6 +425,18 @@ def _plan(ctx, req: dict) -> tuple[dict, list[dict]]:
     return pack, roles
 
 
+def _person(emp_content, emp_id: str, person: str, div: dict, role: dict, pack: dict, reports: str) -> dict:
+    """The row of one new virtual employee of `div` in `role`."""
+    return {c: "" for c in emp_content.columns} | {
+        "id": emp_id, "name": person, "division_id": div["id"], "role_template_id": role["id"], "app": div["app"], "section": role["section"],
+        "department": role["department"], "level": role["level"], "reports_to": reports, "status": "active",
+        "goal": _fill(role["goal_template"] or "Do the work of {role} well for {genre} projects.", genre=pack["name"], role=role["name"], department=role["department"]),
+        "backstory": (f"{person} is a virtual {role['name'].lower()} in the {div['name']} division ({pack['name']}). "
+                      f"Professional perspective: {role['rubric'] or role['category'] or role['department']}. "
+                      "This is a configured working perspective, not the history of a real person."),
+        "knowledge_path": f"employees/{emp_id}/knowledge"}
+
+
 def division_create(ctx, req: dict) -> dict:
     _owner(ctx, req)
     pack, roles = _plan(ctx, req)
@@ -385,7 +446,6 @@ def division_create(ctx, req: dict) -> dict:
     boss = next((_boss_of_owner(ctx, app, r["section"]) for r in roles if r["level"] == "owner"), "")  # the owner reports to the section head, else the top director
     roles = sorted(roles, key=lambda r: (order[r["level"]], r["department"], r["name"]))
     div_content, emp_content = ctx.registry.get("divisions"), ctx.registry.get("virtual_employees")
-    made: list[Path] = []
     try:
         div = {"id": writes.next_id(ctx.db, div_content), "name": name, "app": app, "genre_pack_id": pack["id"], "status": "active"}
         _store_no_commit(ctx, div_content, div)
@@ -393,36 +453,64 @@ def division_create(ctx, req: dict) -> dict:
         for role, person in zip(roles, names):
             emp_id = writes.next_id(ctx.db, emp_content)
             reports = boss if role["level"] == "owner" else (owner_id if role["level"] == "lead" else lead_of[role["department"]])
-            rec = {c: "" for c in emp_content.columns} | {
-                "id": emp_id, "name": person, "division_id": div["id"], "role_template_id": role["id"], "app": app, "section": role["section"],
-                "department": role["department"], "level": role["level"], "reports_to": reports, "status": "active",
-                "goal": _fill(role["goal_template"] or "Do the work of {role} well for {genre} projects.", genre=pack["name"], role=role["name"], department=role["department"]),
-                "backstory": (f"{person} is a virtual {role['name'].lower()} in the {name} division ({pack['name']}). "
-                              f"Professional perspective: {role['rubric'] or role['category'] or role['department']}. "
-                              "This is a configured working perspective, not the history of a real person."),
-                "knowledge_path": f"employees/{emp_id}/knowledge"}
+            rec = _person(emp_content, emp_id, person, div, role, pack, reports)
             if role["level"] == "owner":
                 owner_id = emp_id
             elif role["level"] == "lead":
                 lead_of.setdefault(role["department"], emp_id)
             _store_no_commit(ctx, emp_content, rec)
-            folder = studio_root(ctx) / "employees" / emp_id
-            (folder / "knowledge").mkdir(parents=True, exist_ok=True)
-            made.append(folder)
             employees.append(rec)
         ctx.db.commit()
     except BaseException:
         ctx.db.rollback()
-        for f in made:
-            shutil.rmtree(f, ignore_errors=True)
         raise
     return {"divisionId": div["id"], "employees": [_emp(e) for e in employees]}
+
+
+def division_grow(ctx, req: dict) -> dict:
+    """Give a division the people of role templates it lacks: every active role of its section that suits its genre (a role with genres
+    only suits those) and has no person in the division yet. Leads report to the owner, specialists to the lead of their department."""
+    _owner(ctx, req)
+    div = _get(ctx, "divisions", _t(req, "divisionId", required=True), "division")
+    if div["status"] != "active":
+        raise ChakraError("validation_failed", "the division is retired")
+    pack = _get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")
+    people = [e for e in _rows(ctx, "virtual_employees") if e["division_id"] == div["id"] and e["status"] == "active"]
+    owner = next((e for e in people if e["level"] == "owner"), None)
+    if not owner:
+        raise ChakraError("validation_failed", "the division has no owner")
+    have = {e["role_template_id"] for e in people}
+    new = [r for r in _rows(ctx, "role_templates") if r["app"] == div["app"] and r["section"] == owner["section"] and r["status"] == "active"
+           and r["level"] in ("lead", "specialist") and r["id"] not in have and (not _split(r["genres"]) or pack["id"] in _split(r["genres"]))]
+    lead_of = {e["department"]: e["id"] for e in reversed(people) if e["level"] == "lead"}
+    lacking = sorted({r["department"] for r in new if r["level"] == "specialist"} - lead_of.keys() - {r["department"] for r in new if r["level"] == "lead"})
+    if lacking:
+        raise ChakraError("validation_failed", f"no lead role for department {', '.join(lacking)}")
+    if not new:
+        return {"divisionId": div["id"], "employees": []}
+    new.sort(key=lambda r: (r["level"] != "lead", r["department"], r["name"]))
+    emp_content, made, out = ctx.registry.get("virtual_employees"), [], []
+    names = _pick_names(ctx, len(new), f"{div['name']}{len(people)}")
+    try:
+        for role, person in zip(new, names):
+            emp_id = writes.next_id(ctx.db, emp_content)
+            reports = owner["id"] if role["level"] == "lead" else lead_of[role["department"]]
+            rec = _person(emp_content, emp_id, person, div, role, pack, reports)
+            if role["level"] == "lead":
+                lead_of.setdefault(role["department"], emp_id)
+            _store_no_commit(ctx, emp_content, rec)
+            out.append(rec)
+        ctx.db.commit()
+    except BaseException:
+        ctx.db.rollback()
+        raise
+    return {"divisionId": div["id"], "employees": [_emp(e) for e in out]}
 
 
 def genre_onboard(ctx, req: dict) -> dict:
     """A new genre for an app: register its genre pack (or reuse the one with that name) and build a division for it from the app's
     existing role templates, with its own people. `section` limits the roles; `roleTemplateIds` picks them exactly."""
-    app, label = _one_of(_t(req, "app", required=True), APPS, "app"), _t(req, "name", required=True, limit=120)
+    app, label = _one_of(_t(req, "app", required=True), known_apps(ctx), "app"), _t(req, "name", required=True, limit=120)
     pack = next((p for p in _rows(ctx, "genre_packs") if p["name"].lower() == label.lower()), None)
     if pack is None:
         pack = _simple_add("genre_packs")(ctx, {k: v for k, v in req.items() if k in ("name", "description", "knowledgePath", "parameters")})["genre_pack"]
@@ -495,17 +583,37 @@ def employee_list(ctx, req: dict) -> dict:
     return {"items": [_emp(e) for e in rows]}
 
 
+def _split(v: object) -> list[str]:
+    return [x for x in str(v or "").split(";") if x]
+
+
 def employee_get(ctx, req: dict) -> dict:
+    """One person's profile: the core responsibility of the role, the stages they work in, and their tasks, each in its stage.
+    A task with genres is shown only to people of those genres (a person with no division, a director or head, sees all). Active = status active."""
     _gate(ctx, req)
     roles = {r["id"]: r for r in _rows(ctx, "role_templates")}
     emp = _get(ctx, "virtual_employees", req.get("employeeId"), "employee")
+    role = roles.get(emp["role_template_id"], {})
     skills = {s["id"]: s["name"] for s in _rows(ctx, "skills")}
-    tasks = [t for t in _rows(ctx, "task_templates") if t["role_template_id"] == emp["role_template_id"] and t["status"] != "retired"]
-    ids = list(dict.fromkeys(i for src in [roles.get(emp["role_template_id"], {}), *tasks] for i in str(src.get("skill_ids", "")).split(";") if i))
-    # the task list of this person's role: each task is atomic, with the input it needs and the output it must give; skills are shared, tasks are not
+    div = next((d for d in _rows(ctx, "divisions") if d["id"] == emp["division_id"]), None)
+    mine = [t for t in _rows(ctx, "task_templates") if t["role_template_id"] == emp["role_template_id"] and t["status"] != "retired"
+            and (not div or not _split(t["genres"]) or div["genre_pack_id"] in _split(t["genres"]))]
+    stages = {s["id"]: s for s in _rows(ctx, "stages") if s["app"] == emp["app"] and s["status"] != "retired"}
+    used = {i for t in mine for i in _split(t["stage"]) if i in stages}
+    sections = {stages[i]["section"] for i in used} | {emp["section"]}
+    order = lambda s: (s["section"], int(s["position"] or 0))  # noqa: E731
+    ids = list(dict.fromkeys(i for src in [role, *mine] for i in _split(src.get("skill_ids", "")) if i))
+    on = emp["status"] == "active"
+    # each task is atomic, with the input it needs and the output it must give, and sits in the stage(s) where it is done; skills are shared, tasks are not
+    tasks = [{k: t[k] for k in ("id", "title", "objective", "input_spec", "output_schema", "acceptance")}
+             | {"skills": [skills[i] for i in _split(t["skill_ids"]) if i in skills], "stages": [i for i in _split(t["stage"]) if i in stages],
+                "genres": _split(t["genres"]), "active": on and t["status"] == "active"} for t in mine]
     return {"employee": _emp(emp, roles) | {
-        "tasks": [{k: t[k] for k in ("id", "title", "objective", "input_spec", "output_schema", "acceptance")} | {"skills": [skills[i] for i in str(t["skill_ids"]).split(";") if i in skills]} for t in tasks],
-        "skills": [skills[i] for i in ids if i in skills]}}
+        "responsibility": role.get("responsibility", ""), "active": on, "tasks": tasks,
+        "stages": [{"id": s["id"], "section": s["section"], "position": int(s["position"] or 0), "name": s["name"], "description": s["description"], "output": s["output"],
+                    "active": on and s["id"] in used, "tasks": sum(s["id"] in t["stages"] and t["active"] for t in tasks)}
+                   for s in sorted(stages.values(), key=order) if s["section"] in sections],
+        "skills": [skills[i] for i in ids if i in skills], "skillRefs": [{"id": i, "name": skills[i]} for i in ids if i in skills]}}
 
 
 def _cycle(rows: dict[str, dict], emp_id: str, boss: str) -> bool:
@@ -562,8 +670,8 @@ def active_employee(ctx, emp_id: str) -> dict:
 
 
 # ---- shared skills
-def _skill_file(ctx, skill_id: str) -> Path:
-    return studio_root(ctx) / "skills" / f"{skill_id}.md"
+def _skill_file(ctx, skill_id: str) -> str:
+    return f"skills/{skill_id}.md"
 
 
 def skill_add(ctx, req: dict) -> dict:
@@ -575,9 +683,7 @@ def skill_add(ctx, req: dict) -> dict:
     text = _t(req, "text", required=True, limit=20000)
     rec["source_path"] = f"studio:skills/{rec['id']}.md"
     out = _save(ctx, "skills", rec)
-    f = _skill_file(ctx, rec["id"])
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(text.strip() + "\n", encoding="utf-8", newline="\n")
+    vfs.write(ctx, _skill_file(ctx, rec["id"]), text.strip() + "\n")
     return {"skill": out}
 
 
@@ -591,9 +697,7 @@ def skill_update(ctx, req: dict) -> dict:
         rec["status"] = _one_of(_t(req, "status"), ("active", "inactive"), "status")
     out = _save(ctx, "skills", rec)
     if "text" in req:
-        f = _skill_file(ctx, rec["id"])
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(_t(req, "text", required=True, limit=20000).strip() + "\n", encoding="utf-8", newline="\n")
+        vfs.write(ctx, _skill_file(ctx, rec["id"]), _t(req, "text", required=True, limit=20000).strip() + "\n")
     return {"skill": out}
 
 
@@ -605,15 +709,17 @@ def skill_list(ctx, req: dict) -> dict:
 
 # ---- sync and status
 def sync(ctx, req: dict) -> dict:
+    """The studio database is the source of truth and has no remote yet: nothing to push or pull. Rows keep their `is_dirty`
+    flag (1 = not yet in a remote), so a later sync can start from them."""
     _owner(ctx, req)
-    return sync_mod.run_local(ctx, req)
+    return {"results": [], "pushed": 0, "pendingLeft": status(ctx, req)["dirty"], "synced": False, "note": "local only; no remote is configured"}
 
 
 def status(ctx, req: dict) -> dict:
     _owner(ctx, req)
     root = studio_root(ctx)
-    return {"folder": str(root), "workbooks": sorted(str(p.relative_to(root)) for p in root.rglob("*.xlsx")) if root.exists() else [],
-            "dirty": dbm.dirty_count(ctx.db, ctx.registry, local=True)}
+    return {"folder": str(root), "database": str(root / "dharma.sqlite"), "imagesFolder": str(images_root(ctx)),
+            "dirty": dbm.dirty_count(ctx.db, ctx.registry, local=True) + ctx.db.execute("SELECT COUNT(*) FROM project_rows WHERE is_dirty=1").fetchone()[0]}
 
 
 COMMANDS = {
@@ -621,9 +727,11 @@ COMMANDS = {
     ("studio", "template-list"): _simple_list("role_templates", (("app", "app"), ("section", "section"), ("department", "department"))),
     ("studio", "tasktemplate-add"): _simple_add("task_templates"), ("studio", "tasktemplate-update"): _simple_update("task_templates"),
     ("studio", "tasktemplate-list"): _simple_list("task_templates", (("role_template_id", "roleTemplateId"),)),
+    ("studio", "stage-add"): _simple_add("stages"), ("studio", "stage-update"): _simple_update("stages"),
+    ("studio", "stage-list"): _simple_list("stages", (("app", "app"), ("section", "section"))),
     ("studio", "genre-add"): _simple_add("genre_packs"), ("studio", "genre-update"): _simple_update("genre_packs"),
     ("studio", "genre-list"): _simple_list("genre_packs"),
-    ("studio", "division-create"): division_create, ("studio", "genre-onboard"): genre_onboard, ("studio", "division-list"): division_list, ("studio", "division-show"): division_show,
+    ("studio", "division-create"): division_create, ("studio", "division-grow"): division_grow, ("studio", "genre-onboard"): genre_onboard, ("studio", "division-list"): division_list, ("studio", "division-show"): division_show,
     ("studio", "app-team-create"): app_team_create, ("studio", "employee-list"): employee_list, ("studio", "employee-get"): employee_get,
     ("studio", "employee-update"): employee_update, ("studio", "employee-retire"): employee_retire,
     ("studio", "skill-add"): skill_add, ("studio", "skill-update"): skill_update, ("studio", "division-retire"): division_retire, ("studio", "skill-list"): skill_list, ("studio", "sync"): sync, ("studio", "status"): status,
