@@ -414,7 +414,7 @@ def build_apps(out: Path, variant: str, env: str, only: str | None = None) -> di
         own = {}  # `cli` / `main` the app's build script declared in its own chakra-app.json; name and entry stay with apps.json
         if (dest / "chakra-app.json").is_file():
             declared = json.loads((dest / "chakra-app.json").read_text("utf-8"))
-            own = {k: declared[k] for k in ("cli", "main", "backend", "suite") if k in declared}
+            own = {k: declared[k] for k in ("cli", "main", "backend", "suite", "dataSource") if k in declared}
             version = version or declared.get("version", "")  # an app whose package.json is not beside its build script says its own version
             backend = declared.get("backend")  # the app's own CLI (its backend), built into its folder: it must be there, or the app opens without one
             if backend is not None:

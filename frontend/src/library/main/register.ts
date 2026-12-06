@@ -11,6 +11,8 @@ export interface IpcLike {
 export interface RegisterOptions {
   /** Identifies the consuming app to the CLI (availability and feature checks). A function picks it per calling window (a host with embedded apps). */
   appId: string | ((sender: unknown) => string)
+  /** The data source of the sender's page ('virtual' inside Riddhi); decided here, never by the renderer. */
+  dataSource?: (sender: unknown) => 'virtual' | undefined
   /** The signed-in employee behind a calling window; sent as `actorId` for project operations, which the CLI checks against the project's roles. */
   actorId?: (sender: unknown) => string
   /** The host's own name in the sheet's App tab; the CLI resolves its id from the synced sheet when `appId` is empty. */
@@ -95,6 +97,9 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
       if (!who) return fail('forbidden', 'Sign in to use projects.')
       body.actorId = who
     }
+    delete body.dataSource
+    const source = opts.dataSource?.((e as { sender?: unknown })?.sender)
+    if (source) body.dataSource = source
     const [group, command] = OPS[op as Op]
     const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, op === 'studio.taskRun' || op === 'studio.portraitGenerate' ? 900_000 : LONG_OPS.has(op as Op) ? 180_000 : 30_000)
     let r: Envelope<unknown>

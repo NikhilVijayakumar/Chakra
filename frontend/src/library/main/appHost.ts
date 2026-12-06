@@ -33,6 +33,8 @@ export interface InstalledApp {
   main?: { module: string; exportName: string; electron: boolean }
   /** A suite is one app (one tab) that shows other apps, by name, one at a time; those apps are not in the launcher on their own. */
   suite?: string[]
+  /** `virtual` (a suite's `dataSource`): every call from the page of that suite, and of the apps it shows, is marked `dataSource: virtual`, so the CLI answers from the virtual workforce, not the company. */
+  dataSource?: 'virtual'
 }
 
 const fail = (code: string, message: string): Envelope<never> => ({ ok: false, error: { code, message } })
@@ -90,6 +92,10 @@ export const readManifest = (dir: string): InstalledApp | null => {
     if (m.suite !== undefined) {
       if (!Array.isArray(m.suite) || m.suite.length > 20 || !m.suite.every((n) => typeof n === 'string' && n.trim())) return null
       app.suite = (m.suite as string[]).map((n) => n.trim().toLowerCase())
+    }
+    if (m.dataSource !== undefined) {
+      if (m.dataSource !== 'virtual') return null
+      app.dataSource = 'virtual'
     }
     return app
   } catch {
@@ -165,6 +171,8 @@ export interface AppConn {
 export interface AppHost {
   /** Sheet app id for a renderer that sent an IPC call: an embedded app's id, or '' for the host window (identified by name). */
   appIdFor: (sender: unknown) => string
+  /** The data source the page's calls are made against: 'virtual' inside a suite that declares it, else undefined (the company). */
+  dataSourceFor: (sender: unknown) => 'virtual' | undefined
   sessionFor: (sender: unknown) => AppSession
   /** True for an embedded app's window; false for the Chakra window itself. */
   isApp: (sender: unknown) => boolean
@@ -482,5 +490,6 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   })
   const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: '', user: null }
   opts.ipc.handle(IPC.session, (e) => sessionFor((e as { sender?: unknown })?.sender))
-  return { appIdFor: (s) => sessionFor(s).appId, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
+  const dataSourceFor = (s: unknown): 'virtual' | undefined => tabs.find((t) => t.wc === ((s as { id?: number })?.id ?? -1))?.app.dataSource
+  return { appIdFor: (s) => sessionFor(s).appId, dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
 }

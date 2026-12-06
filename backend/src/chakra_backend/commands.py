@@ -1,7 +1,7 @@
 """Command table: (group, command) -> handler(ctx, request) -> data."""
 from __future__ import annotations
 
-from . import __version__, briefs, appfeatures, appregistry, attendance, audit, auth, execution, googleuser, hr, lmstudio, portraits, prefs, projects, porting, quarantine, sheets, qa, studio, studiodocs, studioprojects, sync, workflows, writes
+from . import __version__, briefs, appfeatures, appregistry, attendance, audit, auth, execution, googleuser, hr, lmstudio, portraits, prefs, projects, porting, quarantine, sheets, qa, studio, studiodocs, studioprojects, sync, virtual, workflows, writes
 from .errors import ChakraError
 from .settings import KEYS, SECRET_KEYS
 
@@ -70,3 +70,5 @@ COMMANDS = {
     ("registry", "external-list"): appregistry.external_list, ("registry", "external-save"): appregistry.external_save,
     ("registry", "external-remove"): appregistry.external_remove,
 }
+# a tool inside Riddhi (CHAKRA_DATA_SOURCE=virtual) gets the same operations answered from the virtual workforce
+COMMANDS = {k: virtual.wrap(k, v) for k, v in COMMANDS.items()}

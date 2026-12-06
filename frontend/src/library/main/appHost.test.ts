@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { IPC, MAX_TABS } from '../shared/contract'
 import type { TabsState } from '../shared/contract'
-import { discoverApps, registerAppHost, resolveAsset } from './appHost'
+import { discoverApps, readManifest, registerAppHost, resolveAsset } from './appHost'
 import type { AppConn } from './appHost'
 import type { RegistryClient } from './registry'
 import { closeConnection } from './connection'
@@ -74,7 +74,7 @@ describe('registerAppHost', () => {
     }
     if (suite) {
       mkdirSync(join(appsDir, 'riddhi')); writeFileSync(join(appsDir, 'riddhi', 'index.html'), '<html/>')
-      writeFileSync(join(appsDir, 'riddhi', 'chakra-app.json'), JSON.stringify({ name: 'Riddhi', suite }))
+      writeFileSync(join(appsDir, 'riddhi', 'chakra-app.json'), JSON.stringify({ name: 'Riddhi', suite, dataSource: 'virtual' }))
     }
     const went: string[] = []
     const h: Record<string, (e: unknown, ...a: any[]) => any> = {}
@@ -119,12 +119,20 @@ describe('registerAppHost', () => {
     expect(opened).toEqual(['Riddhi']) // no new tab or view
     expect(went).toEqual(['42:Rita'])
     expect(host.appIdFor({ id: 42 })).toBe('APP003')
+    expect(host.dataSourceFor({ id: 42 })).toBe('virtual') // Rita inside Riddhi reads the virtual workforce
+    expect(host.dataSourceFor({ id: 7 })).toBeUndefined() // the host window, and any app outside a suite, the company
     expect((await h[IPC.tabsState]({})).tabs).toEqual([{ id: 'APP020', name: 'Riddhi', inside: 'Rita' }])
     expect((await h[IPC.tabsHome]({}, 'APP020')).data.tabs).toEqual([{ id: 'APP020', name: 'Riddhi' }])
     expect(went).toEqual(['42:Rita', '42:Riddhi'])
     expect(host.appIdFor({ id: 42 })).toBe('APP020')
     expect((await h[IPC.suiteMembers]({ sender: { id: 7 } })).error.code).toBe('forbidden') // not a suite page
     expect((await h[IPC.tabsHome]({ sender: { id: 42 } }, 'APP020')).error.code).toBe('forbidden') // Home is the shell's button
+  })
+  it('reads dataSource from a manifest and refuses an unknown one', () => {
+    const ok = install('riddhi2', { name: 'Riddhi2', suite: [], dataSource: 'virtual' })
+    const bad = install('riddhi3', { name: 'Riddhi3', suite: [], dataSource: 'elsewhere' })
+    expect(readManifest(ok)?.dataSource).toBe('virtual')
+    expect(readManifest(bad)).toBeNull()
   })
   it('shows an already open app instead of opening it twice', async () => {
     const { h, opened, shown } = setup(grants)

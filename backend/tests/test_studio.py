@@ -1206,3 +1206,69 @@ def test_every_registered_app_can_have_a_studio_and_is_listed(st):
     assert "arpana" in apps and {"kathasutra", "vani"} <= set(apps)
     ops = next(a for a in call(st, "studio-map", {"app": "arpana"}, who={})["data"]["apps"])["sections"]
     assert [x["section"] for x in ops] == ["Ops"] and ops[0]["stages"][0]["name"] == "Intake"
+
+
+def vcall(st, group, cmd, req=None, who=OWNER):
+    """A call as a tool inside Riddhi makes it: the host marks the call's data source as virtual."""
+    return st.call(group, cmd, {**who, **(req or {}), "dataSource": "virtual"})
+
+
+def vrows(st, content, **kw):
+    out = vcall(st, "content", "get", {"content": content, **kw})
+    assert out["ok"], out
+    return out["data"]["rows"]
+
+
+def test_tools_inside_riddhi_read_the_virtual_workforce_not_the_company(st):
+    d = make(st)["data"]
+    ids = {e["id"] for e in d["employees"]}
+    company = st.call("content", "get", {**OWNER, "content": "employees"})["data"]["rows"]
+    assert {r["id"] for r in company} == {"e1", "e2"} or not ids & {r["id"] for r in company}  # the company's people are not the virtual ones
+    emps = vrows(st, "employees")
+    assert {e["id"] for e in emps} == ids and all(e["email"] == "" and "password_hash" not in e for e in emps)  # AI employees never sign in
+    assert {e["department_id"] for e in emps} <= {"kathasutra-plot"} | {e["department_id"] for e in emps}
+    assert "kathasutra-plot" in {x["id"] for x in vrows(st, "departments")}  # departments are the app's feature areas
+    assert {x["name"] for x in vrows(st, "designations")} >= {"Plot Product Owner", "Character Lead", "Arc Specialist"}  # designation is the role
+    teams = vrows(st, "teams")
+    assert [t["name"] for t in teams] == ["kathasutra-plot-psychological-thriller"]  # app - feature - genre
+    assert {r["team_id"] for r in vrows(st, "employee_teams")} == {teams[0]["id"]} and len(vrows(st, "employee_teams")) == len(ids)
+    assert vrows(st, "app_teams") == [{"app_id": "app1", "team_id": teams[0]["id"], "status": "active"}]  # the team may use its app; the app is the company's
+    assert [a["name"] for a in vrows(st, "apps") if a["id"] == "app1"] == ["KathaSutra"]  # app ids and names are imported from the company
+    for na in ("holidays", "leaves", "attendance_keys", "app_employees"):
+        assert vrows(st, na) == []
+
+
+def test_riddhi_data_is_read_only_and_attendance_does_not_apply(st):
+    make(st)
+    bad = vcall(st, "content", "create", {"content": "employees", "record": {"name": "X"}})
+    assert not bad["ok"] and bad["error"]["code"] == "virtual_read_only"
+    assert vcall(st, "attendance", "get", {"year": 2026})["data"] == {"cells": [], "dirty": 0}
+    assert vcall(st, "attendance", "status", {"year": 2026})["data"]["configured"] is False
+    no = vcall(st, "attendance", "set", {"year": 2026, "month": 1, "day": 1, "employeeId": "e1", "key": "P"})
+    assert not no["ok"] and no["error"]["code"] == "not_applicable"
+    assert vcall(st, "quarantine", "count")["data"] == {"count": 0}
+
+
+def test_projects_inside_riddhi_are_the_studios_and_the_company_stays_untouched(st):
+    d = make(st)["data"]
+    pid = call(st, "project-create", {"name": "Virtual film", "divisionId": d["employees"][0]["division_id"]})["data"]["projectId"]
+    mine = vcall(st, "project", "list")["data"]["projects"]
+    assert [p["id"] for p in mine] == [pid] and mine[0]["members"] == len(d["employees"])
+    assert [p["id"] for p in vrows(st, "projects")] == [pid] and len(vrows(st, "project_members")) == len(d["employees"])
+    assert pid not in {p["id"] for p in st.call("project", "list", OWNER)["data"]["projects"]}  # the company's projects are not these
+    made = vcall(st, "project", "create", {"name": "Nope"})
+    assert not made["ok"] and made["error"]["code"] == "virtual_start_from_division"
+    assert vcall(st, "project", "prepare", {"projectId": pid})["data"]["prepared"] is True
+
+
+def test_a_tool_inside_riddhi_sees_every_studio(st):
+    make(st)
+    nara = {"appId": "app2", "actorId": "e1"}  # NaradaSutra's own studio
+    rids = [call(st, "template-add", {"name": n, "app": "naradasutra", "section": "Plot", "department": "Plot", "level": lv, "goalTemplate": "Own {role} for {genre}."}, who=nara)["data"]["role_template"]["id"]
+            for n, lv in (("PO", "owner"), ("L", "lead"))]
+    g = call(st, "genre-add", {"name": "Comedy"}, who=nara)["data"]["genre_pack"]["id"]
+    assert call(st, "division-create", {"name": "Other", "app": "naradasutra", "genrePackId": g, "roleTemplateIds": rids}, who=nara)["ok"]
+    st._db.execute("UPDATE c_apps SET name = 'Yojana' WHERE id = 'app1'")  # the calling tool is Yojana, an internal app with no studio of its own
+    st._db.commit()
+    assert len(vrows(st, "teams")) == 2
+    assert {d["app"] for d in vcall(st, "studio", "division-list")["data"]["items"]} == {"kathasutra", "naradasutra"}

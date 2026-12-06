@@ -45,6 +45,7 @@ prepareAppHost()
 const ref: { host?: AppHost } = {}
 const chakra = registerChakra({
   appId: (sender) => ref.host?.appIdFor(sender) ?? '',
+  dataSource: (sender) => ref.host?.dataSourceFor(sender),
   actorId: (sender) => ref.host?.sessionFor(sender).user?.id ?? '',
   hostName: hostAppName,
   allow: (op, sender) => !SHELL_ONLY.has(op as Op) || !ref.host?.isApp(sender), // theme, language, cache clearing and the Google sign-in are Chakra-only

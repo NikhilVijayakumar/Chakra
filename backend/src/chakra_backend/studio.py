@@ -115,7 +115,7 @@ def scoped(fn):
     def run(ctx, req: dict):
         if ctx.cdb is None:  # from here on `db` is the studio database; the company one stays reachable as `cdb`
             ctx = dataclasses.replace(ctx, db=studio_db(ctx), cdb=ctx.db)
-        if not req.get("appId"):
+        if not req.get("appId") or req.get("dataSource") == "virtual":  # a tool inside Riddhi works on every studio
             return fn(ctx, req)
         scope = app_slug(ctx, req["appId"])
         if scope in ALL_APPS:  # sees every app's studio; `app` in the request picks one
