@@ -314,11 +314,14 @@ def build_cli(out: Path, onefile: bool) -> Path:
     return dest
 
 
+SHELL_DIR = "shell"  # apps/<variant>/shell/: a variant's own window UI
+
 def variant_config(variant: str) -> dict | None:
     """A variant on this machine, from variants/<variant>/apps.json. That file is per machine and gitignored (paths and scripts
     differ by OS and machine): copy apps.example.json and fill in full paths. {"name": the application, "hostApp": its row in
     the sheet's App tab, "apps": [{"name": as in the sheet's App tab, "script": full path of the app's build script,
-    "cwd": full path to run it in (default: the script's folder), "entry": index.html}]}. None when the file is absent."""
+    "cwd": full path to run it in (default: the script's folder), "entry": index.html}], "shell": {"script", "cwd"?}?}. "shell" is the variant's own
+    window UI, built like an app and shown instead of Chakra's (which stays the default). None when the file is absent."""
     f = ROOT / "variants" / variant / "apps.json"
     if not f.is_file():
         print(f"variant {variant}: no {f.name} on this machine (copy variants/{variant}/apps.example.json to {f.name} and edit it)")
@@ -326,7 +329,7 @@ def variant_config(variant: str) -> dict | None:
     data = json.loads(f.read_text("utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("apps"), list):
         sys.exit(f'{f}: must be an object with an "apps" list')
-    return {"name": str(data.get("name") or variant.capitalize()), "hostApp": str(data.get("hostApp") or "Chakra"), "apps": data["apps"]}
+    return {"name": str(data.get("name") or variant.capitalize()), "hostApp": str(data.get("hostApp") or "Chakra"), "apps": data["apps"], "shell": data.get("shell")}
 
 
 def script_command(script: Path) -> list[str]:
@@ -418,7 +421,28 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
         (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, **own}, indent=2), encoding="utf-8")
         done[folder] = dest
         print(f"installed {name} ({env}) into {dest}")
-    wanted = {re.sub(r"[^a-z0-9_-]+", "-", str(app.get("name", "")).lower()).strip("-") for app in cfg["apps"]}
+    shell_dir = apps_dir / SHELL_DIR
+    shell = cfg.get("shell")
+    if isinstance(shell, dict) and shell.get("script"):  # the variant's own window UI, replacing Chakra's; it talks to Chakra through the same window.chakra
+        sscript = Path(str(shell["script"]))
+        scwd = Path(str(shell["cwd"])) if shell.get("cwd") else sscript.parent
+        if not sscript.is_file() or not scwd.is_dir():
+            print(f"{variant}: shell script {sscript} not found on this machine; Chakra's own UI is used")
+            shutil.rmtree(shell_dir, ignore_errors=True)
+        else:
+            stage = Path(tempfile.mkdtemp(prefix=f"chakra-{variant}-shell-"))
+            try:
+                run([*script_command(sscript), "--env", env, "--out", str(stage)], scwd)
+                if not (stage / "index.html").is_file():
+                    sys.exit(f"{variant}: its shell build produced no index.html in {stage}")
+                shutil.rmtree(shell_dir, ignore_errors=True)
+                shutil.copytree(stage, shell_dir)
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+            print(f"installed the {variant} shell UI into {shell_dir}")
+    else:
+        shutil.rmtree(shell_dir, ignore_errors=True)
+    wanted = {re.sub(r"[^a-z0-9_-]+", "-", str(app.get("name", "")).lower()).strip("-") for app in cfg["apps"]} | {SHELL_DIR}
     for old in apps_dir.iterdir() if apps_dir.is_dir() else []:  # an app taken out of apps.json must not stay installed
         if old.is_dir() and old.name not in wanted:
             shutil.rmtree(old)

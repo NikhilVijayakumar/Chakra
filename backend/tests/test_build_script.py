@@ -238,3 +238,18 @@ def test_chakra_installs_what_a_wrapper_built(tmp_path, monkeypatch):
     (tmp_path / "variants" / "v" / "apps.json").write_text(json.dumps({"name": "V", "apps": [{"wrapper": str(script)}]}), "utf-8")
     done = build.build_apps(tmp_path / "out", "v", "dev")
     assert list(done) == ["demo"] and json.loads((tmp_path / "out" / "apps" / "v" / "demo" / "chakra-app.json").read_text("utf-8"))["version"] == "1.2.3"
+
+
+def test_a_variant_may_bring_its_own_shell_ui_and_without_one_chakras_stays(tmp_path, monkeypatch):
+    rita, mine = _app(tmp_path, "rita"), _app(tmp_path, "dharma-ui")
+    apps = [{"name": "Rita", "script": str(_script(rita))}]
+    monkeypatch.setattr(build, "variant_config", lambda v: {"name": "Dharma", "hostApp": "Chakra", "apps": apps, "shell": {"script": str(_script(mine))}})
+    ran = []
+    monkeypatch.setattr(build, "run", _fake_run(ran))
+    out = tmp_path / "out"
+    done = build.build_apps(out, "dharma", "pro")
+    assert (out / "apps" / "dharma" / "shell" / "index.html").is_file() and list(done) == ["rita"]  # the shell is not an app
+    assert len(ran) == 2 and ran[1][1] == mine / "scripts"
+    monkeypatch.setattr(build, "variant_config", lambda v: {"name": "Dharma", "hostApp": "Chakra", "apps": apps, "shell": None})
+    build.build_apps(out, "dharma", "pro")
+    assert not (out / "apps" / "dharma" / "shell").exists()  # taken out of apps.json: Chakra's own UI again

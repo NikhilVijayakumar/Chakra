@@ -38,3 +38,7 @@ A release installs one Chakra with a Start-menu shortcut per variant (`Chakra.ex
 ```
 
 Chakra runs the wrapper's script (`scripts/wrapper_build.py` does the work) and installs the apps it built. The wrapper builds its apps in parallel and keeps a build cache (`CHAKRA_BUILD_CACHE`, default `<temp>/chakra-build-cache`) keyed on each app's git commit and local changes, so an unchanged app is not rebuilt, and an app in two wrappers (Dharma and Riddhi share Arpana, Kaala, Mula, Rita, Yojana, Samanvaya) is built once. `CHAKRA_BUILD_JOBS` sets the parallelism (default 4). A wrapper's `includes` pulls in other wrappers: Karma includes Riddhi.
+
+## Own window UI (`shell`)
+
+Chakra keeps its CLI and its own window UI (launcher, tab strip, sign-in). A variant may bring a full UI of its own instead: add `"shell": {"script": "<full path to its build script>", "cwd": "<optional>"}` to `apps.json`. The script follows the app contract (`--env`, `--out`) and must write an `index.html`; it is installed to `apps/<variant>/shell/` and loaded in place of Chakra's window UI. It talks to Chakra through the same `window.chakra` bridge (apps, tabs, suite, prefs, cli), so Chakra's CLI and host stay the single backend. Remove `shell` and Chakra's UI is used again. Chakra's UI components are also published from the library, so a variant can reuse as much as it wants.

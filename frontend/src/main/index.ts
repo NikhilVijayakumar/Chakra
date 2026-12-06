@@ -75,6 +75,6 @@ app.whenReady().then(() => {
     webPreferences: { preload, contextIsolation: true, sandbox: true }
   })
   if (process.env['ELECTRON_RENDERER_URL']) void win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  else void win.loadFile(join(__dirname, '../renderer/index.html'))
+  else void win.loadFile(existsSync(join(appsDir, 'shell', 'index.html')) ? join(appsDir, 'shell', 'index.html') : join(__dirname, '../renderer/index.html')) // a variant may bring its own window UI
 })
 app.on('window-all-closed', () => app.quit())
