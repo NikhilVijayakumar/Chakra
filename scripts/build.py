@@ -341,6 +341,25 @@ def script_command(script: Path) -> list[str]:
 PLACEHOLDER_APPS = {"naradasutra"}  # no code yet, so nothing to build
 
 
+def expand_wrappers(apps: list, env: str) -> list:
+    """An entry `{"wrapper": <wrapper's build script>}` stands for the apps that wrapper builds (dharma, riddhi, karma: folders that only list apps).
+    The wrapper builds them, with a build cache and in parallel; each comes back as an app already built in a staging folder."""
+    out = []
+    for a in apps:
+        if not isinstance(a, dict) or not a.get("wrapper"):
+            out.append(a)
+            continue
+        script = Path(str(a["wrapper"]))
+        if not script.is_file():
+            print(f"skipping wrapper {script}: not found on this machine")
+            continue
+        staging = Path(tempfile.mkdtemp(prefix="chakra-wrapper-"))
+        run([*script_command(script), "--env", env, "--out", str(staging)], script.parent)
+        done = json.loads((staging / "wrapper.json").read_text("utf-8"))["apps"]
+        out += [{"name": d["name"], "staged": str(staging / d["folder"]), "entry": d["entry"], "version": d.get("version", "")} for d in done]
+    return out
+
+
 def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
     """Build each app of the variant with its own script, `<script> --env <env> --out <folder>` run in the app's cwd
     (so an Electron app can use its own CLI inside it), then post-process here: check the entry, copy the result into
@@ -352,6 +371,7 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
         return {}
     apps_dir = out / "apps" / variant
     done: dict[str, Path] = {}
+    cfg["apps"] = expand_wrappers(cfg["apps"], env)
     for app in cfg["apps"]:
         name = str(app.get("name", "")).strip()
         script = Path(str(app.get("script", "")))
@@ -360,16 +380,18 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
         if not name or not folder:
             print("skipping an app with no name in apps.json")
             continue
-        if not script.is_absolute() or not cwd.is_absolute():
+        staged = Path(app["staged"]) if app.get("staged") else None  # built by a wrapper already
+        if not staged and (not script.is_absolute() or not cwd.is_absolute()):
             print(f"skipping {name}: script and cwd must be full paths in apps.json")
             continue
-        if not script.is_file() or not cwd.is_dir():
+        if not staged and (not script.is_file() or not cwd.is_dir()):
             print(f"skipping {name}: build script {script} (or its folder {cwd}) not found on this machine")
             continue
         entry = str(app.get("entry") or "index.html")
-        staging = Path(tempfile.mkdtemp(prefix=f"chakra-{folder}-"))
+        staging = staged or Path(tempfile.mkdtemp(prefix=f"chakra-{folder}-"))
         try:
-            run([*script_command(script), "--env", env, "--out", str(staging)], cwd)
+            if not staged:
+                run([*script_command(script), "--env", env, "--out", str(staging)], cwd)
             if not (staging / entry).is_file():
                 sys.exit(f"{name}: its build script produced no {entry} in {staging}")
             dest = apps_dir / folder
@@ -378,7 +400,7 @@ def build_apps(out: Path, variant: str, env: str) -> dict[str, Path]:
             shutil.copytree(staging, dest)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-        pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), cwd / "package.json")  # the app root
+        pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), cwd / "package.json") if not staged else Path("/nonexistent/package.json")  # the app root; a wrapper gives its apps' versions
         version = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg.is_file() else "")
         own = {}  # `cli` / `main` the app's build script declared in its own chakra-app.json; name and entry stay with apps.json
         if (dest / "chakra-app.json").is_file():

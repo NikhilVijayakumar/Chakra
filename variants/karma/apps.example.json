@@ -3,22 +3,8 @@
   "hostApp": "Chakra",
   "apps": [
     {
-      "name": "Vani",
-      "script": "E:/Workspace/ProductDevelopmentTools/Vani/scripts/chakra-build.py"
-    },
-    {
-      "name": "KathaSutra",
-      "script": "E:/Workspace/ProductDevelopmentTools/KathaSutra/scripts/chakra-build.py"
-    },
-    {
-      "name": "ChitraKathaSutra",
-      "script": "E:/Workspace/ProductDevelopmentTools/ChitraKathaSutra/scripts/chakra-build.py"
-    },
-    {
-      "name": "Naradasutra",
-      "script": "E:/Workspace/InternalTools/Chakra/variants/karma/placeholders/naradasutra/chakra-build.py",
-      "version": "0.0.0"
+      "wrapper": "E:/Workspace/InternalTools/karma/scripts/chakra-build.py"
     }
   ],
-  "_note": "Product apps: Vani, KathaSutra and ChitraKathaSutra are hosted as is (see planning/openspec/changes/karma-hosted-product-apps). Naradasutra is a placeholder until it has code."
+  "_note": "Karma ships the product apps plus Riddhi (the internal tools for AI employees); see the wrappers in E:/Workspace/InternalTools."
 }

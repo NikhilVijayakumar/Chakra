@@ -224,6 +224,12 @@ export const OPS = {
   'studio.feedbackUpdate': ['studio', 'feedback-update'],
   'studio.signoffList': ['studio', 'signoff-list'],
   'studio.signoffRecord': ['studio', 'signoff-record'],
+  'studio.studioMap': ['studio', 'studio-map'],
+  'studio.workflowAdd': ['studio', 'workflow-add'],
+  'studio.workflowUpdate': ['studio', 'workflow-update'],
+  'studio.stageAdd': ['studio', 'stage-add'],
+  'studio.stageUpdate': ['studio', 'stage-update'],
+  'studio.employeeList': ['studio', 'employee-list'],
   'prefs.get': ['prefs', 'get'],
   'prefs.set': ['prefs', 'set']
 } as const

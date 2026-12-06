@@ -178,4 +178,63 @@ def test_example_apps_files_show_the_structure():
     assert build.variants() == ["dharma", "karma"]
     for v in build.variants():
         data = json.loads((build.ROOT / "variants" / v / "apps.example.json").read_text(encoding="utf-8"))
-        assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) for a in data["apps"])
+        assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) or "wrapper" in a for a in data["apps"])
+
+
+WRAPPER = Path(__file__).resolve().parents[2] / "scripts" / "wrapper_build.py"
+wspec = importlib.util.spec_from_file_location("chakra_wrapper_build", WRAPPER)
+wrapper_build = importlib.util.module_from_spec(wspec)
+wspec.loader.exec_module(wrapper_build)
+
+
+def _fake_app(root: Path, name: str, text: str) -> dict:
+    """A tiny git repo whose build script writes index.html with `text`."""
+    repo = root / name
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "marker.txt").write_text(text, "utf-8")
+    (repo / "scripts" / "chakra-build.py").write_text(
+        "import argparse, pathlib\nap = argparse.ArgumentParser(); ap.add_argument('--env'); ap.add_argument('--out')\na = ap.parse_args()\n"
+        "out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / 'index.html').write_text(pathlib.Path(__file__).resolve().parent.parent.joinpath('marker.txt').read_text() + a.env)\n", "utf-8")
+    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "x")
+    return {"name": name.capitalize(), "script": str(repo / "scripts" / "chakra-build.py")}
+
+
+@pytest.mark.skipif(__import__("shutil").which("git") is None, reason="git not installed")
+def test_wrapper_builds_includes_and_reuses_unchanged_apps(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHAKRA_BUILD_CACHE", str(tmp_path / "cache"))
+    a, b, c = (_fake_app(tmp_path, n, n) for n in ("alpha", "beta", "gamma"))
+    for folder, apps, inc in (("one", [a, b], []), ("two", [a, c], ["../one"])):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "wrapper.json").write_text(json.dumps({"name": folder, "apps": apps, "includes": inc}), "utf-8")
+    out1, out2 = tmp_path / "out1", tmp_path / "out2"
+    wrapper_build.main([str(tmp_path / "one"), "--env", "dev", "--out", str(out1)])
+    done = json.loads((out1 / "wrapper.json").read_text("utf-8"))["apps"]
+    assert [d["folder"] for d in done] == ["alpha", "beta"] and not any(d["cached"] for d in done)
+    assert (out1 / "alpha" / "index.html").read_text("utf-8") == "alphadev"
+    wrapper_build.main([str(tmp_path / "two"), "--env", "dev", "--out", str(out2)])  # alpha is shared and unchanged; beta comes in through `includes`
+    done = {d["folder"]: d["cached"] for d in json.loads((out2 / "wrapper.json").read_text("utf-8"))["apps"]}
+    assert done == {"alpha": True, "gamma": False, "beta": True}
+    (tmp_path / "alpha" / "marker.txt").write_text("changed", "utf-8")  # a local change is a new build
+    out3 = tmp_path / "out3"
+    wrapper_build.main([str(tmp_path / "one"), "--env", "dev", "--out", str(out3)])
+    assert (out3 / "alpha" / "index.html").read_text("utf-8") == "changeddev" and {d["folder"]: d["cached"] for d in json.loads((out3 / "wrapper.json").read_text("utf-8"))["apps"]} == {"alpha": False, "beta": True}
+
+
+def test_chakra_installs_what_a_wrapper_built(tmp_path, monkeypatch):
+    staged = tmp_path / "w" / "demo"
+    staged.mkdir(parents=True)
+    (staged / "index.html").write_text("x", "utf-8")
+    script = tmp_path / "w" / "chakra-build.py"
+    script.write_text(
+        "import argparse, json, pathlib, shutil\nap = argparse.ArgumentParser(); ap.add_argument('--env'); ap.add_argument('--out')\na = ap.parse_args()\n"
+        "out = pathlib.Path(a.out); (out / 'demo').mkdir(parents=True, exist_ok=True)\n(out / 'demo' / 'index.html').write_text('x')\n"
+        "(out / 'wrapper.json').write_text(json.dumps({'name': 'W', 'apps': [{'name': 'Demo', 'folder': 'demo', 'entry': 'index.html', 'version': '1.2.3'}]}))\n", "utf-8")
+    monkeypatch.setattr(build, "ROOT", tmp_path)
+    (tmp_path / "variants" / "v").mkdir(parents=True)
+    (tmp_path / "variants" / "v" / "apps.json").write_text(json.dumps({"name": "V", "apps": [{"wrapper": str(script)}]}), "utf-8")
+    done = build.build_apps(tmp_path / "out", "v", "dev")
+    assert list(done) == ["demo"] and json.loads((tmp_path / "out" / "apps" / "v" / "demo" / "chakra-app.json").read_text("utf-8"))["version"] == "1.2.3"
