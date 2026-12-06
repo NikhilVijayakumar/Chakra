@@ -2,7 +2,7 @@
 // with the Chakra bridge. Apps never touch the CLI directly; their appId is set here, per window.
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { HelperHost, createRegistryClient, importExternalApps, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers, registerRegistry } from '../library/main'
 import type { AppHost } from '../library/main'
 import { SHELL_ONLY } from '../library/shared/contract'
@@ -25,7 +25,11 @@ const devEnv = [join(process.cwd(), '..', '.env'), join(process.cwd(), '.env')].
 if (devEnv) {
   for (const line of readFileSync(devEnv, 'utf8').split(/\r?\n/)) {
     const m = /^\s*([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line)
-    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^(["'])(.*)\1$/, '$2')
+    if (!m || m[1] in process.env) continue
+    let v = m[2].replace(/^(["'])(.*)\1$/, '$2')
+    // like the CLI: a relative *_PATH (or CHAKRA_HOME) is relative to the .env file, not to wherever the app was started
+    if ((m[1].endsWith('_PATH') || m[1] === 'CHAKRA_HOME') && v && !isAbsolute(v) && !/^[A-Za-z]:[\\/]/.test(v)) v = resolve(dirname(devEnv), v)
+    process.env[m[1]] = v
   }
 }
 // The CLI installed with the app, else (dev) the one scripts/build.py wrote under CHAKRA_DEV_DIR.

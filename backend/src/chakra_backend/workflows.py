@@ -114,6 +114,7 @@ def studio_map(ctx, req: dict) -> dict:
     stages = {s["id"]: s for s in studio._rows(ctx, "stages") if s["status"] != "retired"}
     emps = [e for e in studio._rows(ctx, "virtual_employees") if e["status"] == "active"]
     out = []
+    names_of = studio.app_names(ctx)
     for app in apps:
         divs = [d for d in studio._rows(ctx, "divisions") if d["app"] == app and d["status"] == "active"]
         names = {x for x in [s["section"] for s in stages.values() if s["app"] == app] + [w["section"] for w in studio._rows(ctx, "workflows") if w["app"] == app and w["section"]]
@@ -138,7 +139,7 @@ def studio_map(ctx, req: dict) -> dict:
             shared = [{"id": e["id"], "name": e["name"], "level": e["level"]} for e in emps if e["app"] == app and not e["division_id"] and (e["level"] == "director" or e["section"].lower() == sec.lower())]
             sections.append({"section": sec, "stages": [{"id": s["id"], "position": int(s["position"] or 0), "name": s["name"], "description": s["description"], "output": s["output"]} for s in st],
                              "workflows": wfs, "divisions": ds, "leaders": shared})
-        out.append({"app": app, "sections": sections})
+        out.append({"app": app, "name": names_of.get(app, app), "sections": sections})
     return {"apps": out}
 
 

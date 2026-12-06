@@ -1174,6 +1174,7 @@ def test_studio_map_and_dharma_sees_every_app(st):
     call(st, "workflow-add", {"name": "Flow", "app": "kathasutra", "section": "Plot", "steps": [{"key": "a", "taskTemplateId": tts[0]}, {"key": "b", "taskTemplateId": tts[1], "dependsOn": ["a"]}]})
     mine = call(st, "studio-map")["data"]["apps"]
     assert [a["app"] for a in mine] == ["kathasutra"]  # a product app sees only its own
+    assert mine[0]["name"] in ("kathasutra", "KathaSutra")  # shown as the App tab spells it when the app is registered, else the slug
     plot = next(x for x in mine[0]["sections"] if x["section"] == "Plot")
     assert [s["name"] for s in plot["stages"]] == ["Pitch"] and plot["workflows"][0]["steps"] == 2 and plot["workflows"][0]["stages"] == [{"id": stage, "name": "Pitch", "steps": 2}]
     assert plot["divisions"][0]["people"] == len([e for e in d["employees"] if e["division_id"]]) and plot["workflows"][0]["kinds"] == {"work": 2}

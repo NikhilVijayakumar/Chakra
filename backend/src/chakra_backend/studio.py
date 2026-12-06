@@ -80,6 +80,13 @@ def known_apps(ctx) -> tuple[str, ...]:
     return tuple(a for a in dict.fromkeys([*APPS, *slugs]) if a and a not in ALL_APPS)
 
 
+def app_names(ctx) -> dict[str, str]:
+    """slug -> the app's name as the App tab spells it (KathaSutra, not kathasutra), for screens."""
+    c = ctx.registry.apps
+    rows = dbm.effective_rows(company(ctx), ctx.registry.get(c["app_content"]))
+    return {str(r[c["app_name"]]).replace(" ", "").lower(): str(r[c["app_name"]]).strip() for r in rows if r[c["app_status"]] == c["active_value"]}
+
+
 def app_slug(ctx, app_id: str) -> str:
     """The studio app of a calling app: its name in the App tab without spaces, lower case ('' when it is not one of the studio apps)."""
     c = ctx.registry.apps

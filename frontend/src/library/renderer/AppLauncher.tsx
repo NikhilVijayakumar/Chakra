@@ -40,8 +40,8 @@ export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0 }: { 
                 <CardContent>
                   <Stack direction="row" spacing={2} alignItems="flex-start">
                     <Avatar variant="rounded" src={a.icon ?? undefined} alt="" sx={{ width: 56, height: 56, fontWeight: 700 }}>{a.name.slice(0, 1)}</Avatar>
-                    <Box sx={{ minWidth: 0, pr: 4 }}>
-                      <Stack direction="row" spacing={1} alignItems="center">
+                    <Box sx={{ minWidth: 0, flex: 1, pr: 4 }}>
+                      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }} alignItems="center">
                         <Typography variant="h6" component="h2">{a.name}</Typography>
                         {a.version && <Chip size="small" label={`v${a.version}`} />}
                       </Stack>
