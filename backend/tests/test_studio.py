@@ -1317,3 +1317,15 @@ def test_graph_query_links_people_roles_tasks_and_filters_by_word(st):
     assert any(n["name"] == "Step 0" for n in small["nodes"]) and len(small["nodes"]) < len(g["nodes"])
     md = call(st, "doc-get", {"kind": "employee", "id": emps[roles[0]]["id"]})["data"]["markdown"]
     assert "# Portrait image" in md
+
+
+def test_workflow_get_shows_who_did_each_step_so_far(st):
+    d, pid, task, spec = work(st)
+    tid = task["task_template_id"]
+    wf = call(st, "workflow-add", {"name": "One", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tid}]})["data"]["workflow"]["id"]
+    assert call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]["runs"] == []  # nothing done yet: the screen shows no history, not an error
+    me = {"projectId": pid, "actorId": spec["id"]}
+    ex = call(st, "task-start", me | {"taskId": task["id"], "harness": "claude", "model": "sonnet"})["data"]["executionId"]
+    call(st, "task-finish", me | {"executionId": ex, "outcome": "failed", "tokensIn": 5, "tokensOut": 7, "summary": "x"})
+    runs = call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]["runs"]
+    assert len(runs) == 1 and runs[0]["employeeId"] == spec["id"] and runs[0]["employee"] == spec["name"] and (runs[0]["tokensIn"], runs[0]["tokensOut"]) == (5, 7)

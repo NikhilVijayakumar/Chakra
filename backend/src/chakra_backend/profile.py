@@ -57,8 +57,18 @@ def workflow_get(ctx, req: dict) -> dict:
     out = workflows.workflow_show(ctx, {k: req[k] for k in ("appId", "actorId", "workflowId", "divisionId") if k in req})
     m = _of(ctx)
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
+    done: dict[str, list] = {}  # who did what so far: the work log rows of every project, by the task template of the step
+    for pr in studio._rows(ctx, "studio_projects"):
+        p = studioprojects._p(ctx, {"projectId": pr["id"]}, write=False)
+        tpl = {t["id"]: t.get("task_template_id", "") for t in [*p.rows("Backlog"), *p.rows("Archive")]}
+        for w in p.rows("WorkLog"):
+            e = m["virtual_employees"].get(w["employee_id"], {})
+            done.setdefault(tpl.get(w["task_id"], ""), []).append({
+                "project": pr["name"], "projectId": pr["id"], "employeeId": w["employee_id"], "employee": e.get("name", ""), "outcome": w["outcome"], "runtime": w["runtime"],
+                "model": w["model"], "durationS": float(w["duration_s"] or 0), "tokensIn": int(float(w["tokens_in"] or 0)), "tokensOut": int(float(w["tokens_out"] or 0)), "at": w["at"]})
     for st, raw in zip(out["steps"], _steps(wf)):
         t = m["task_templates"].get(raw["taskTemplateId"], {})
+        st["runs"] = sorted(done.get(raw["taskTemplateId"], []), key=lambda r: r["at"], reverse=True)[:10]
         st["agents"] = [{"id": e["id"], "name": e["name"], "divisionId": e["division_id"]} for e in m["virtual_employees"].values()
                         if e["role_template_id"] == t.get("role_template_id") and e["status"] == "active" and e["app"] == wf["app"]]
         st["skillIds"] = studio._split(t.get("skill_ids", ""))
