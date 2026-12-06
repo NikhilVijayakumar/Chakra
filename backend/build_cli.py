@@ -62,6 +62,9 @@ def build(onefile: bool = False) -> None:
         cwd=BACKEND,
         check=True,
     )
+    lib = BACKEND / "dist" / "chakra" / "_internal" / "base_library.zip"
+    if not onefile and not lib.is_file():  # Python cannot start without it; usually two builds wrote backend/dist and backend/build at once
+        raise SystemExit(f"PyInstaller left no {lib}: make sure no other Chakra build is running, then build again")
     write_build_metadata(BACKEND / "dist", version)
 
 
