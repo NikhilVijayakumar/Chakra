@@ -1272,3 +1272,48 @@ def test_a_tool_inside_riddhi_sees_every_studio(st):
     st._db.commit()
     assert len(vrows(st, "teams")) == 2
     assert {d["app"] for d in vcall(st, "studio", "division-list")["data"]["items"]} == {"kathasutra", "naradasutra"}
+
+
+# ---- profile, workflow and stage bundles, graph
+def _flow(st):
+    d = make(st)["data"]
+    emps = {e["role_template_id"]: e for e in d["employees"]}
+    roles = list(emps)[:2]
+    tts = [call(st, "tasktemplate-add", {"roleTemplateId": r, "title": f"Step {i}", "objective": "o", "runtimes": "claude"})["data"]["task_template"]["id"] for i, r in enumerate(roles)]
+    sg = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "name": "Draft"})["data"]["stage"]["id"]
+    steps = [{"key": "a", "taskTemplateId": tts[0], "stage": sg}, {"key": "b", "taskTemplateId": tts[1], "dependsOn": ["a"], "stage": sg}]
+    return d, emps, roles, tts, sg, steps
+
+
+def test_workflow_kind_defaults_validates_and_two_kinds_share_a_stage(st):
+    d, emps, roles, tts, sg, steps = _flow(st)
+    gen = call(st, "workflow-add", {"name": "Generate", "app": "kathasutra", "steps": steps})["data"]["workflow"]
+    aud = call(st, "workflow-add", {"name": "Audit", "app": "kathasutra", "kind": "audit", "steps": steps})["data"]["workflow"]
+    assert gen["kind"] == "generate" and aud["kind"] == "audit"
+    assert not call(st, "workflow-add", {"name": "X", "app": "kathasutra", "kind": "bogus", "steps": steps})["ok"]
+    s = next(x for x in call(st, "stage-workflows", {"app": "kathasutra"})["data"]["stages"] if x["id"] == sg)
+    assert {(w["name"], w["kind"]) for w in s["workflows"]} == {("Generate", "generate"), ("Audit", "audit")}  # several workflows pass through one stage
+
+
+def test_workflow_get_lists_who_may_do_each_step_and_profile_get_bundles_the_employee(st):
+    d, emps, roles, tts, sg, steps = _flow(st)
+    wf = call(st, "workflow-add", {"name": "Flow", "app": "kathasutra", "steps": steps})["data"]["workflow"]["id"]
+    got = call(st, "workflow-get", {"workflowId": wf})["data"]
+    assert [s["agents"][0]["id"] for s in got["steps"]] == [emps[r]["id"] for r in roles] and got["workflow"]["kind"] == "generate"
+    pid = call(st, "project-start", {"workflowId": wf, "divisionId": d["divisionId"], "name": "Run"})["data"]["projectId"]
+    me = emps[roles[0]]["id"]
+    prof = call(st, "profile-get", {"employeeId": me})["data"]
+    assert prof["employee"]["id"] == me and prof["employee"]["division"] and [w["id"] for w in prof["workflows"]] == [wf]
+    assert [a["projectId"] for a in prof["assignments"]] == [pid] and prof["feedback"] == [] and prof["employee"]["tasks"]
+
+
+def test_graph_query_links_people_roles_tasks_and_filters_by_word(st):
+    d, emps, roles, tts, sg, steps = _flow(st)
+    call(st, "workflow-add", {"name": "Flow", "app": "kathasutra", "steps": steps})
+    g = call(st, "graph-query", {"app": "kathasutra"})["data"]
+    kinds = {n["kind"] for n in g["nodes"]}
+    assert {"employee", "role", "task", "workflow"} <= kinds and {"has_role", "does", "step_of"} <= {e["rel"] for e in g["edges"]}
+    small = call(st, "graph-query", {"app": "kathasutra", "q": "Step 0"})["data"]
+    assert any(n["name"] == "Step 0" for n in small["nodes"]) and len(small["nodes"]) < len(g["nodes"])
+    md = call(st, "doc-get", {"kind": "employee", "id": emps[roles[0]]["id"]})["data"]["markdown"]
+    assert "# Portrait image" in md

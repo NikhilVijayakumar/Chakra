@@ -13,6 +13,7 @@ from . import projects, studio, studioprojects, writes
 from .errors import ChakraError
 
 
+KINDS = ("generate", "import", "audit", "feedback", "other")  # what a way of working is for: one stage can have one of each
 MAX_INPUT = 25000  # a task's text field holds 30,000 characters; the rest is the template's own text
 
 
@@ -47,6 +48,8 @@ def _save(ctx, req: dict, rec: dict) -> dict:
     for col, key in (("name", "name"), ("section", "section"), ("description", "description"), ("input_spec", "inputSpec")):
         if key in req:
             rec[col] = studio._t(req, key)
+    if "kind" in req or not rec.get("kind"):
+        rec["kind"] = studio._one_of(studio._t(req, "kind") or "generate", KINDS, "kind")
     if "app" in req:
         rec["app"] = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
     if "steps" in req or not rec["steps"]:
@@ -99,7 +102,7 @@ def workflow_show(ctx, req: dict) -> dict:
                     "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": t.get("objective", ""), "input": t.get("input_spec", ""), "output": t.get("output_schema", ""),
                     "acceptance": t.get("acceptance", ""), "skills": [skills[i] for i in studio._split(t.get("skill_ids", "")) if i in skills]})
     used = {s["stageId"] for s in out}
-    return {"workflow": {k: wf[k] for k in ("id", "name", "section", "description", "input_spec")},
+    return {"workflow": {k: wf[k] for k in ("id", "name", "section", "description", "input_spec")} | {"kind": wf.get("kind") or "generate"},
             "stages": [{"id": i, "name": x["name"], "position": int(x["position"] or 0), "description": x["description"], "output": x["output"]} for i, x in sorted(stages.items(), key=lambda kv: int(kv[1]["position"] or 0)) if i in used],
             "steps": out}
 
@@ -132,7 +135,7 @@ def studio_map(ctx, req: dict) -> dict:
                     sid = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
                     by_stage[sid] = by_stage.get(sid, 0) + 1
                     kinds[t.get("kind") or "work"] = kinds.get(t.get("kind") or "work", 0) + 1
-                wfs.append({"id": w["id"], "name": w["name"], "description": w["description"], "input": w["input_spec"], "steps": len(steps), "kinds": kinds,
+                wfs.append({"id": w["id"], "name": w["name"], "kind": w.get("kind") or "generate", "description": w["description"], "input": w["input_spec"], "steps": len(steps), "kinds": kinds,
                             "stages": [{"id": i, "name": stages[i]["name"] if i in stages else "", "steps": n} for i, n in by_stage.items()]})
             ds = [{"id": d["id"], "name": d["name"], "genre": packs.get(d["genre_pack_id"], ""), "people": sum(e["division_id"] == d["id"] for e in emps)}
                   for d in divs if studio.division_section(ctx, d).lower() == sec.lower()]

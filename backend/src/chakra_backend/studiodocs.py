@@ -57,7 +57,7 @@ def employee_md(ctx, emp_id: str) -> tuple[str, str]:
             f"# Reports to\n{boss_link}\n\n# Stages\n{stages}\n\n"
             f"# Tasks\n{_links([(t['title'], 'tasks', t['id']) for t in prof['tasks']])}\n\n"
             f"# Skills\n{_links([(s['name'], 'skills', s['id']) for s in _skill_rows(ctx, prof['skills'])])}\n\n"
-            f"# Portrait prompt\n{prompt}\n")
+            f"# Portrait prompt\n{prompt}\n\n# Portrait image\n{prof['portrait_path'] or 'Not generated yet.'}\n")
     return prof["name"], _doc("employee", prof["name"], f"{prof.get('role_name') or prof['department']}: {prof['responsibility'] or prof['goal']}",
                               "stable" if prof["active"] else "deprecated", ["employee", prof["section"].lower(), prof["level"]], body)
 

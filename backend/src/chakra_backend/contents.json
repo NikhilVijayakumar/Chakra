@@ -748,7 +748,8 @@
         "description",
         "input_spec",
         "steps",
-        "status"
+        "status",
+        "kind"
       ],
       "writable": true,
       "direct_write": false,
