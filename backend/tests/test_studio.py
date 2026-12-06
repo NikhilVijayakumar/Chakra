@@ -1234,7 +1234,7 @@ def test_tools_inside_riddhi_read_the_virtual_workforce_not_the_company(st):
     assert {r["team_id"] for r in vrows(st, "employee_teams")} == {teams[0]["id"]} and len(vrows(st, "employee_teams")) == len(ids)
     assert vrows(st, "app_teams") == [{"app_id": "app1", "team_id": teams[0]["id"], "status": "active"}]  # the team may use its app; the app is the company's
     assert [a["name"] for a in vrows(st, "apps") if a["id"] == "app1"] == ["KathaSutra"]  # app ids and names are imported from the company
-    for na in ("holidays", "leaves", "attendance_keys", "app_employees"):
+    for na in ("holidays", "leaves", "app_employees"):
         assert vrows(st, na) == []
 
 
@@ -1242,7 +1242,8 @@ def test_riddhi_data_is_read_only_and_attendance_does_not_apply(st):
     make(st)
     bad = vcall(st, "content", "create", {"content": "employees", "record": {"name": "X"}})
     assert not bad["ok"] and bad["error"]["code"] == "virtual_read_only"
-    assert vcall(st, "attendance", "get", {"year": 2026})["data"] == {"cells": [], "dirty": 0}
+    assert vcall(st, "attendance", "get", {"year": 2026})["data"] == {"cells": [], "dirty": 0}  # nobody has worked yet
+    assert [k["short_key"] for k in vrows(st, "attendance_keys")] == ["W"]
     assert vcall(st, "attendance", "status", {"year": 2026})["data"]["configured"] is False
     no = vcall(st, "attendance", "set", {"year": 2026, "month": 1, "day": 1, "employeeId": "e1", "key": "P"})
     assert not no["ok"] and no["error"]["code"] == "not_applicable"
@@ -1329,3 +1330,14 @@ def test_workflow_get_shows_who_did_each_step_so_far(st):
     call(st, "task-finish", me | {"executionId": ex, "outcome": "failed", "tokensIn": 5, "tokensOut": 7, "summary": "x"})
     runs = call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]["runs"]
     assert len(runs) == 1 and runs[0]["employeeId"] == spec["id"] and runs[0]["employee"] == spec["name"] and (runs[0]["tokensIn"], runs[0]["tokensOut"]) == (5, 7)
+
+
+def test_riddhi_attendance_is_days_worked_with_hours_and_tokens(st):
+    d, pid, task, spec = work(st)
+    me = {"projectId": pid, "actorId": spec["id"]}
+    ex = call(st, "task-start", me | {"taskId": task["id"], "harness": "claude"})["data"]["executionId"]
+    call(st, "task-finish", me | {"executionId": ex, "outcome": "failed", "tokensIn": 5, "tokensOut": 7, "summary": "x"})
+    year = __import__("datetime").datetime.fromtimestamp(st.clock[0], __import__("datetime").timezone.utc).year  # the test clock, not the real one
+    cells = vcall(st, "attendance", "get", {"year": year})["data"]["cells"]
+    assert len(cells) == 1 and cells[0]["employeeId"] == spec["id"] and cells[0]["key"] == "W" and cells[0]["runs"] == 1 and cells[0]["tokens"] == 12
+    assert vcall(st, "attendance", "get", {"year": year, "employeeId": "nobody"})["data"]["cells"] == []

@@ -12,7 +12,8 @@ from the studio database (`dharma.sqlite`), never from the company's:
     app_teams      <- each team may use the app it works on (the app and its id come from the company's App tab)
     apps, config   <- the company's, read only (the one shared master data)
     projects, project_members <- the studio's projects and members
-    attendance keys, holidays, leaves, attendance: not applicable to AI employees (empty)
+    attendance     <- days worked: key `W` on every day an employee ran a task, with hours, runs and tokens from the work log
+    attendance keys <- that one key; holidays, leaves: not applicable to AI employees (empty)
 
 Projects, roles, sprints, tasks, time and reports run the project rules in the studio space. Everything here is read only except
 the project rules themselves; people are hired and changed in the studio (Samanvaya, HR), not in the master-data tools.
@@ -21,14 +22,15 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from datetime import date
+from datetime import date, datetime, timezone
 
 from . import appfeatures, db as dbm, studio, studioprojects
 from .errors import ChakraError
 
 SOURCE = "virtual"
 PROJECT_GROUPS = ("project", "role", "sprint", "task", "time", "report")
-NOT_APPLICABLE = ("app_employees", "attendance_keys", "holidays", "leaves")
+NOT_APPLICABLE = ("app_employees", "holidays", "leaves")
+WORKED = {"id": "W", "short_key": "W", "full_description": "Worked (AI employee ran tasks that day)"}
 READ_ONLY = "Virtual employees are managed in Samanvaya and the studio, not in this tool."
 
 
@@ -70,6 +72,8 @@ def rows_of(ctx, cid: str) -> list[dict]:
         return dbm.effective_rows(company, ctx.registry.get(cid))
     if cid in NOT_APPLICABLE:
         return []
+    if cid == "attendance_keys":
+        return [dict(WORKED)]
     b = _bits(ctx)
     active = lambda s: "active" if s == "active" else "inactive"  # noqa: E731
     if cid == "employees":
@@ -123,6 +127,24 @@ def _project(fn, key: tuple[str, str]):
     return run
 
 
+def worked(ctx, year: int, month=None, emp=None) -> list[dict]:
+    """One cell per employee and day with at least one run in any studio project's work log: hours, runs and tokens of that day."""
+    vc = vctx(ctx)
+    days: dict[tuple, dict] = {}
+    for pr in studio._rows(vc, "studio_projects"):
+        for w in studioprojects._p(vc, {"projectId": pr["id"]}, write=False).rows("WorkLog"):
+            if not w["employee_id"] or not str(w["at"]).isdigit():
+                continue
+            d = datetime.fromtimestamp(int(w["at"]), timezone.utc)
+            if d.year != year or (month is not None and d.month != month) or (emp and w["employee_id"] != emp):
+                continue
+            c = days.setdefault((w["employee_id"], d.month, d.day), {"employeeId": w["employee_id"], "year": year, "month": d.month, "day": d.day, "key": "W", "runs": 0, "hours": 0.0, "tokens": 0})
+            c["runs"] += 1
+            c["hours"] = round(c["hours"] + float(w["duration_s"] or 0) / 3600, 4)
+            c["tokens"] += int(float(w["tokens"] or 0))
+    return [days[k] for k in sorted(days, key=lambda k: (k[1], k[2], k[0]))]
+
+
 def _attendance(fn, command: str):
     def run(ctx, req: dict):
         if not on(req):
@@ -130,7 +152,7 @@ def _attendance(fn, command: str):
         appfeatures.need_enabled(ctx, req)
         year = req.get("year") if isinstance(req.get("year"), int) else date.today().year
         if command == "get":
-            return {"cells": [], "dirty": 0}
+            return {"cells": worked(ctx, year, req.get("month") if isinstance(req.get("month"), int) else None, req.get("employeeId") if isinstance(req.get("employeeId"), str) else None), "dirty": 0}
         if command == "status":
             return {"year": year, "configured": False, "spreadsheetId": None, "reachable": False, "missing": [], "dirty": 0}
         if command in ("sync", "init-year"):
