@@ -19,7 +19,7 @@ SKILLS = {
     "stage-signoff": ("Sign off a stage", "Turn the measures and reviews into one verdict, a score and a list of fixes by task.",
                       "Pass only if no critical failure and the average review score is 6 or more. Otherwise rework. Every problem must name the taskId, what is wrong and the fix. Output exactly the JSON format given."),
 }
-WHO = {"QA Lead": ["stage-signoff", "qa-measurement"]}
+WHO = {n: ["stage-signoff", "qa-measurement"] for n in ("QA Lead", *(f"{s} QA Lead" for s in ("Comics", "Game", "Film", "Novel", "Audio")))}
 ASPECT = ["aspect-review", "genre-benchmark", "continuity-review", "qa-measurement"]  # every aspect QA person (name ends in " QA")
 
 

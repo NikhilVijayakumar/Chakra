@@ -39,6 +39,11 @@ def genre_rules_file(ctx, pack_id: str) -> str:
     return f"genres/{pack_id}/rules.md"
 
 
+def direction_file(ctx, pack_id: str, section: str, stage: str) -> str:
+    """The genre's creative direction for one stage of a section; `<stage>.qa.md` beside it is for those who check the work."""
+    return f"genres/{pack_id}/{section}/{stage}.md"
+
+
 def import_assets(ctx, app: str, repo: Path) -> dict:
     """Copy the text of the ported skills and the genre rules into the studio folder, so a run never reads a product repository.
     Existing copies are replaced by the source's current text. The repository is only read."""
@@ -117,6 +122,11 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     rules_text = (vfs.read(ctx, genre_rules_file(ctx, pack["id"])) or "").strip()
     if not rules_text:
         warnings.append(f"genre '{pack['name']}' has no rules text (run asset-import)")
+    stage = next((s["name"] for s in studio._rows(ctx, "stages") if s["id"] == task.get("stage")), "")
+    if stage:  # only the stage's own direction: all of it would not fit the context
+        path = direction_file(ctx, pack["id"], studio.division_section(ctx, div), stage)
+        also = [path[:-3] + ".qa.md"] if (task.get("kind") or "").startswith("qa") else []
+        rules_text = "\n\n".join(x.strip() for x in [rules_text, *(vfs.read(ctx, f) or "" for f in [path, *also])] if x.strip())
     skill_texts = []
     for sid in skill_ids:
         text = vfs.read(ctx, skill_file(ctx, sid))

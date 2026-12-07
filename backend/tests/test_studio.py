@@ -923,6 +923,12 @@ def test_project_memory_is_appended_and_workflow_show_lists_steps(st):
     assert mem.startswith("# Project memory") and "Eva Black: The lead is a nurse." in mem and mem.rstrip().endswith("No guns.")
     first = call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"][0]
     assert "# Project memory" in call(st, "task-brief", {"projectId": pid, "taskId": first["id"]})["data"]["user"]
+    ctx = dataclasses.replace(st.ctx(), db=sdb(st))
+    for p in (r["id"] for r in call(st, "genre-list", {})["data"]["items"]):
+        vfs.write(ctx, f"genres/{p}/Plot/Pitch.md", "STAGE DIRECTION")
+        vfs.write(ctx, f"genres/{p}/Plot/Pitch.qa.md", "CHECKER RUBRIC")
+    system = call(st, "task-brief", {"projectId": pid, "taskId": first["id"]})["data"]["system"]
+    assert "STAGE DIRECTION" in system and "CHECKER RUBRIC" not in system  # the rubric is for QA tasks only
 
 
 def test_every_run_is_logged_with_its_prompt_attempts_and_cut_off_answers(st, lm):
@@ -999,11 +1005,13 @@ def test_audit_round_takes_its_tasks_from_the_audit_workflow_and_notes_join_the_
     schema = '{"type":"object","required":["verdict","score","summary","weakSteps","issues"]}'
     keep = tpl(st, role, title="Audit A", kind="audit", outputSchema=schema)
     tpl(st, role, title="Audit B (not in the workflow)", kind="audit", outputSchema=schema)
+    elsewhere = tpl(st, role, title="Work this project does not have")
+    other = tpl(st, role, title="Audit C (of that work)", kind="audit", outputSchema=schema, reviews=[elsewhere])
     chief = tpl(st, role, title="Consolidate the audit", kind="audit_report", outputSchema=schema)
-    steps = [{"key": "a", "taskTemplateId": keep, "dependsOn": [], "note": "Judge faithfulness to the source."}, {"key": "chief", "taskTemplateId": chief, "dependsOn": ["a"]}]
+    steps = [{"key": "a", "taskTemplateId": keep, "dependsOn": [], "note": "Judge faithfulness to the source."}, {"key": "chief", "taskTemplateId": chief, "dependsOn": ["a"]}, {"key": "c", "taskTemplateId": other, "dependsOn": []}]
     call(st, "workflow-add", {"name": "Post-audit of a generated plot", "app": "kathasutra", "kind": "audit", "steps": steps})
     started = call(st, "plot-audit", {"projectId": pid})["data"]
-    assert len(started["auditTasks"]) == 2  # A and the chief; B is not a step
+    assert len(started["auditTasks"]) == 2  # A and the chief; B is not a step, C has nothing to read here
     aud = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == started["auditTasks"][0])
     assert "Judge faithfulness to the source." in aud["inputs"]
 
@@ -1370,3 +1378,45 @@ def test_employee_hire_adds_one_person_under_the_right_boss_and_app_info_tells_r
     owner_role = next(e for e in d["employees"] if e["level"] == "owner")["role_template_id"]
     assert not call(st, "employee-hire", {"divisionId": div, "roleTemplateId": owner_role})["ok"]  # only lead and specialist roles can be hired
     assert "dataSource" not in st.call("app", "info", OWNER)["data"] and vcall(st, "app", "info")["data"]["dataSource"] == "virtual"
+
+
+def test_a_story_is_handed_over_once_and_built_part_by_part(st, lm, monkeypatch):
+    d, pid, _, spec = work(st)
+    stage = lambda n, i: call(st, "stage-add", {"app": "kathasutra", "section": "Comics", "position": i, "name": n})["data"]["stage"]["id"]
+    once, per = stage("Visual identity", 1), stage("Shot script", 2)
+    role = spec["role_template_id"]
+    rec = tpl(st, role, title="Write the story record")
+    task = call(st, "task-add", {"projectId": pid, "fromTemplateId": rec, "record": {"assignee_id": spec["id"]}})["data"]["task"]
+    assert not call(st, "story-handover", {"projectId": pid})["ok"]  # the record is not written yet
+    lm.replies = [json.dumps({"chapters": [{"id": "C1", "title": "Door", "events": [{"id": "E1", "what": "Mara finds the key.", "changes": "Mara has the key"},
+                  {"id": "E2", "what": "Mara opens the door."}]}], "cast": ["Mara", "Dev"], "places": [], "motifs": ["red thread"]})]
+    call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
+    call(st, "task-update", {"projectId": pid, "taskId": task["id"], "record": {"status": "done"}})
+    got = call(st, "story-handover", {"projectId": pid})
+    assert got["ok"], got
+    sid = got["data"]["storyId"]
+    assert got["data"]["events"] == 2 and not call(st, "story-handover", {"projectId": pid})["ok"]  # frozen
+    steps = [{"key": "look", "taskTemplateId": tpl(st, role, title="Assemble the visual bible"), "stage": once},
+             {"key": "shot", "taskTemplateId": tpl(st, role, title="Draw"), "stage": per, "dependsOn": ["look"]}]
+    from chakra_backend import story
+    monkeypatch.setitem(story.SETUP, "Plot", ("Visual identity",))  # the test division is a plot one
+    wf = call(st, "workflow-add", {"name": "Flow by part", "app": "kathasutra", "section": "Plot", "steps": steps})["data"]["workflow"]["id"]
+    made = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Book", "storyId": sid})
+    assert made["ok"], made
+    book, setup = made["data"]["projectId"], made["data"]["tasks"]
+    rows = lambda: {t["id"]: t for t in call(st, "task-list", {"projectId": book, "scope": "all"})["data"]["tasks"]}
+    assert list(setup) == ["look"] and "E2: Mara opens the door." in rows()[setup["look"]]["inputs"]  # setup only, with the story's overview
+    assert not call(st, "part-add", {"projectId": book, "part": "E1"})["ok"]  # the setup is not finished
+    one = call(st, "part-add", {"projectId": book, "part": "E1", "force": True})
+    assert one["ok"], one
+    shot = rows()[one["data"]["tasks"]["shot"]]
+    assert shot["depends_on"] == setup["look"] and shot["title"] == "Draw · E1" and "Mara finds the key." in shot["inputs"]
+    assert not call(st, "part-add", {"projectId": book, "part": "E1", "force": True})["ok"]
+    assert call(st, "part-add", {"projectId": book, "part": "C1", "force": True})["ok"]  # widen to the whole chapter
+    info = call(st, "story-project", {"projectId": book})["data"]
+    assert info["story"]["parts"] == ["E1", "C1"] and info["story"]["chapters"][0]["events"][1]["id"] == "E2" and not info["canHandover"] and not info["world"]
+    assert call(st, "story-project", {"projectId": pid})["data"]["handedOver"] == sid
+    assert call(st, "story-list", {"divisionId": d["divisionId"]})["data"]["byPart"]
+    assert not call(st, "part-add", {"projectId": book, "part": "world", "force": True})["ok"]  # not a game division
+    text = story.slice_of(call(st, "story-show", {"app": "kathasutra", "storyId": sid})["data"]["story"], "E2")
+    assert "Mara opens the door." in text and "Mara has the key" in text and "Dev" not in text  # only who is in the part

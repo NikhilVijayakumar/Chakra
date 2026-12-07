@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import projects, studio, studioprojects, writes
+from . import projects, story, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 
@@ -38,7 +38,8 @@ def _steps(ctx, req: dict, app: str) -> list[dict]:
         if any(d not in seen for d in deps):
             raise ChakraError("validation_failed", f"step '{key}' depends on a step that does not come before it")
         seen.add(key)
-        out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note", "stage") if s.get(k)}})
+        out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note", "stage", "objective", "output") if s.get(k)},
+                    **({"covers": [str(c) for c in s["covers"]]} if s.get("covers") else {})})  # covers: tasks this step does as well
     return out
 
 
@@ -99,7 +100,7 @@ def workflow_show(ctx, req: dict) -> dict:
         st = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
         out.append({"order": n, "key": s["key"], "title": s.get("title") or t.get("title", ""), "taskTemplateId": s["taskTemplateId"], "dependsOn": s["dependsOn"], "note": s.get("note", ""),
                     "stageId": st, "stage": stages.get(st, {}).get("name", ""), "role": role.get("name", ""), "level": role.get("level", ""),
-                    "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": t.get("objective", ""), "input": t.get("input_spec", ""), "output": t.get("output_schema", ""),
+                    "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": s.get("objective") or t.get("objective", ""), "input": t.get("input_spec", ""), "output": s.get("output") or t.get("output_schema", ""),
                     "acceptance": t.get("acceptance", ""), "skills": [skills[i] for i in studio._split(t.get("skill_ids", "")) if i in skills]})
     used = {s["stageId"] for s in out}
     return {"workflow": {k: wf[k] for k in ("id", "name", "section", "description", "input_spec")} | {"kind": wf.get("kind") or "generate"},
@@ -146,6 +147,11 @@ def studio_map(ctx, req: dict) -> dict:
     return {"apps": out}
 
 
+def overrides(s: dict) -> dict:
+    """What a step says in place of its task template."""
+    return {col: s[key] for key, col in (("title", "title"), ("stage", "stage"), ("objective", "objective"), ("output", "output_schema")) if s.get(key)}
+
+
 def project_start(ctx, req: dict) -> dict:
     """Create a project for a division from a workflow, with every task assigned and ordered, and its first sprint running."""
     div = studio._get(ctx, "divisions", req.get("divisionId"), "division")
@@ -155,6 +161,14 @@ def project_start(ctx, req: dict) -> dict:
     if wf["section"] and wf["section"].lower() != studio.division_section(ctx, div).lower():
         raise ChakraError("validation_failed", f"workflow '{wf['name']}' is for the {wf['section']} section, not this division's")
     steps = json.loads(wf["steps"])
+    tale = None
+    if req.get("storyId"):  # built from a handed-over story: only the setup now, the rest part by part (story.part_add)
+        tale = story._load(ctx, div["app"], req["storyId"])
+        steps = story.setup_steps(ctx, wf)
+        keys = {s["key"] for s in steps}
+        steps = [s | {"dependsOn": [d for d in s["dependsOn"] if d in keys]} for s in steps]
+        if not steps:
+            raise ChakraError("validation_failed", f"the {wf['section']} section cannot yet be built part by part")
     templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
     team = studio.team_of(ctx, div)  # the division's own people, then the app's directors and the section head
     who = {}
@@ -176,11 +190,14 @@ def project_start(ctx, req: dict) -> dict:
     ids: dict[str, str] = {}
     for s in steps:
         t = templates[s["taskTemplateId"]]
-        record = {"assignee_id": who[s["key"]]["id"], "depends_on": [ids[d] for d in s["dependsOn"]], "inputs": "\n\n".join(x for x in (t["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "") if x),
-                  **({"title": s["title"]} if s.get("title") else {}), **({"stage": s["stage"]} if s.get("stage") else {})}
+        record = {"assignee_id": who[s["key"]]["id"], "depends_on": [ids[d] for d in s["dependsOn"]], "inputs": "\n\n".join(x for x in (t["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "",
+                                                                                   story.overview(tale) if tale and not s["dependsOn"] else "") if x),
+                  **overrides(s)}
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
     studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
+    if tale:
+        vfs.write_json(ctx, f"projects/{made['projectId']}/story.json", {"storyId": tale["id"], "workflowId": wf["id"], "setup": list(ids.values()), "parts": []})
     return {"projectId": made["projectId"], "sprintId": sprint["id"], "tasks": ids}
 
 

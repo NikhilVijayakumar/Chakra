@@ -116,18 +116,18 @@ MONOLITH_QA = ["Benchmark Analyst", "Quality Reviewer", "Metrics Analyst", "Logl
 QA_SUFFIX = (" Specialist", " Writer", " Editor", " Designer", " Planner")
 
 
-def qa_people(ctx, roles: dict, sid: dict, packs: dict) -> list[dict]:
+def qa_people(ctx, roles: dict, section: str = SECTION, prefix: str = "") -> list[dict]:
     """One QA person for each work specialist: the same genres, the same stage, aimed at that specialist's tasks only, with three jobs of their own:
     measure the outputs (plain code), benchmark them against the genre, review them in depth. Built from the live roles, so new genre crafts get one too."""
     out = []
     for r in list(roles.values()):
-        if r["level"] != "specialist" or r["department"] == "Quality assurance":
+        if r["section"] != section or r["level"] != "specialist" or r["department"] in ("Quality assurance", "Audit"):
             continue
         mine = [x for x in studio._rows(ctx, "task_templates") if x["role_template_id"] == r["id"] and x["status"] != "retired" and x["stage"] and not (x["kind"] or "").startswith("qa")]
         if not mine:
             continue
         base = next((r["name"][: -len(sfx)] for sfx in QA_SUFFIX if r["name"].endswith(sfx)), r["name"])
-        out.append({"name": f"{base} QA", "of": r, "targets": mine, "base": base})
+        out.append({"name": f"{prefix}{base} QA", "of": r, "targets": mine, "base": base})
     return out
 
 
@@ -243,18 +243,19 @@ NEW = [
 ]
 
 
-def build_workflows(ctx, sid: dict) -> None:
+def build_workflows(ctx, sid: dict, section: str = SECTION, title: str = "Plot: pitch to events · {genre}", inp: str = "The idea or story the plot is made from (text).",
+                    desc: str = "The {genre} plot from pitch to events", after: dict | None = None) -> None:
     """One workflow per genre: the stages in order; inside a stage the specialists' tasks, then each lead's review, then the owner's acceptance.
     The next stage waits for the owner's acceptance. Heads and directors check once, at the end."""
     from chakra_backend import workflows
     order = {v: i for i, v in enumerate(sid.values())}
     last = list(sid.values())[-1]
     roles = {r["id"]: r for r in studio._rows(ctx, "role_templates") if r["app"] == APP and r["status"] == "active"}
-    tpls = [t for t in studio._rows(ctx, "task_templates") if t["role_template_id"] in roles and t["status"] != "retired" and t["stage"]]
+    tpls = [t for t in studio._rows(ctx, "task_templates") if t["role_template_id"] in roles and t["status"] != "retired" and t["stage"] and t["title"] != "Extract the facts of an existing story"]  # that one is for import only (genre_flows_seed.py)
     stages = {r["id"]: r for r in studio._rows(ctx, "stages")}
     have = {w["name"]: w for w in studio._rows(ctx, "workflows") if w["app"] == APP}
     for pack in studio._rows(ctx, "genre_packs"):
-        if not any(d["genre_pack_id"] == pack["id"] and d["status"] == "active" and "Plot" in d["name"] for d in studio._rows(ctx, "divisions")):
+        if not any(d["genre_pack_id"] == pack["id"] and d["status"] == "active" and f" {section} - " in d["name"] for d in studio._rows(ctx, "divisions")):
             continue
         mine = [t for t in tpls if not studio._split(t["genres"]) or pack["id"] in studio._split(t["genres"])]
         steps, gate = [], []
@@ -274,7 +275,12 @@ def build_workflows(ctx, sid: dict) -> None:
                 steps.append({"key": key, "taskTemplateId": t["id"], "dependsOn": deps, "stage": st_id,
                               **({"title": f"{t['title']} · {stages[st_id]['name']}"} if multi else {})})
                 return key
-            spec = [(t, add(t, list(gate))) for t in of("specialist", True)]
+            todo, spec = of("specialist", True), []
+            while todo:  # `after`: task id -> the task ids of the same stage whose output it needs
+                ready = [x for x in todo if not any(y["id"] in (after or {}).get(x["id"], ()) for y in todo)] or todo
+                for x in ready:
+                    spec.append((x, add(x, [k for y, k in spec if y["id"] in (after or {}).get(x["id"], ())] or list(gate))))
+                todo = [x for x in todo if x not in ready]
             leads = [add(t, [k for x, k in spec if x["role_template_id"] and roles[x["role_template_id"]]["department"] == roles[t["role_template_id"]]["department"]] or [k for _, k in spec] or list(gate))
                      for t in of("lead")]
             def qa(kind):
@@ -294,14 +300,48 @@ def build_workflows(ctx, sid: dict) -> None:
                 for level in ("head", "director"):
                     for t in of(level):
                         gate = [add(t, list(gate))]
-        name = f"Plot: pitch to events · {pack['name']}"
-        req = {"name": name, "app": APP, "section": SECTION, "steps": steps, "inputSpec": "The idea or story the plot is made from (text).",
-               "description": f"The {pack['name']} plot from pitch to events: each stage's specialists, the leads' reviews, the QA measures, the QA specialists' reviews of their own aspect, the QA lead's sign-off, then the product owner's acceptance."}
+        name = title.format(genre=pack["name"])
+        req = {"name": name, "app": APP, "section": section, "steps": steps, "inputSpec": inp,
+               "description": desc.format(genre=pack["name"]) + ": each stage's specialists, the leads' reviews, the QA measures, the QA specialists' reviews of their own aspect, the QA lead's sign-off, then the product owner's acceptance."}
         if name in have:
             workflows.workflow_update(ctx, {"workflowId": have[name]["id"]} | req)
         else:
             workflows.workflow_add(ctx, req)
         print(f"  workflow '{name}': {len(steps)} steps")
+
+
+def seed_qa(ctx, roles: dict, people: list[dict], section: str = SECTION, source: str = "plot-stages") -> None:
+    """The QA role of each entry of `qa_people`, with its three jobs."""
+    for p in people:
+        of, mine, base = p["of"], p["targets"], p["base"]
+        names = "; ".join(x["title"] for x in mine)
+        ids = [x["id"] for x in mine]
+        stages = list(dict.fromkeys(studio._split(x["stage"])[0] for x in mine))
+        resp = f"Check the work of the {of['name']}: {of['responsibility'].rstrip('.').lower()}. Measure it, benchmark it against the genre, review it in depth, and tell the people who made it exactly what to fix."
+        req = {"name": p["name"], "app": APP, "section": section, "department": "Quality assurance", "level": "specialist", "responsibility": resp, "genres": studio._split(of["genres"]),
+               "goalTemplate": f"Make sure the {base.lower()} work is measurably good for {{genre}} stories.", "rubric": f"{base.lower()} quality", "source": source}
+        row = roles.get(p["name"])
+        role = (studio._simple_update("role_templates")(ctx, {"id": row["id"]} | req) if row else studio._simple_add("role_templates")(ctx, req))["role_template"]
+        roles[p["name"]] = role
+        jobs = [
+            (f"Measure the {base.lower()} outputs", "qa_check", "deterministic", "JSON report: one score and a list of measures for each output, with the start of the output.",
+             f"Run the deterministic checks on the outputs of: {names}. Is each whole, valid, varied, free of placeholders, not cut off, right the first time."),
+            (f"Benchmark the {base.lower()} work against the genre", "qa_review", "", REVIEW_OUT,
+             f"Score the outputs of: {names}, from 0 to 10 for genre fit, originality, specificity and pressure, against the genre's rules and the project memory. What this work is for: {of['responsibility']} "
+             "Name the task each problem belongs to and give one concrete fix. List strengths too."),
+            (f"Review the {base.lower()} work in depth", "qa_review", "", REVIEW_OUT,
+             f"Check that the outputs of: {names}, agree with each other and with the project memory: names, facts, motives, timeline, plausibility. What this work is for: {of['responsibility']} "
+             "List every contradiction and weak point, naming the task and one concrete fix. If nothing is wrong, say so."),
+        ]
+        keep_titles = {j[0] for j in jobs}
+        for x in studio._rows(ctx, "task_templates"):  # an earlier, broader QA task of this person is retired
+            if x["role_template_id"] == role["id"] and (x["kind"] or "").startswith("qa") and x["title"] not in keep_titles and x["status"] != "retired":
+                studio._save(ctx, "task_templates", x | {"status": "retired"})
+        for title, kind, rt, out, objective in jobs:
+            treq = {"roleTemplateId": role["id"], "title": title, "objective": objective, "inputSpec": "The outputs of the work you are aimed at, and the project memory.", "outputSchema": out,
+                    "acceptance": OK, "stage": stages, "genres": studio._split(of["genres"]), "source": source, "kind": kind, "reviews": ids, **({"runtimes": rt} if rt else {})}
+            row = next((x for x in studio._rows(ctx, "task_templates") if x["role_template_id"] == role["id"] and x["title"] == title), None)
+            studio._simple_update("task_templates")(ctx, {"id": row["id"]} | treq) if row else studio._simple_add("task_templates")(ctx, treq)
 
 
 def retire_monoliths(ctx, roles: dict, keep: set) -> None:
@@ -379,38 +419,9 @@ def main() -> int:
             put_tasks(role["id"], items, gids)
         print(f"new roles: {len(NEW)}")
 
-        people = qa_people(ctx, roles, sid, packs)
+        people = qa_people(ctx, roles)
         retire_monoliths(ctx, roles, keep={p["name"] for p in people})
-        for p in people:
-            of, mine, base = p["of"], p["targets"], p["base"]
-            names = "; ".join(x["title"] for x in mine)
-            ids = [x["id"] for x in mine]
-            stages = list(dict.fromkeys(studio._split(x["stage"])[0] for x in mine))
-            resp = f"Check the work of the {of['name']}: {of['responsibility'].rstrip('.').lower()}. Measure it, benchmark it against the genre, review it in depth, and tell the people who made it exactly what to fix."
-            req = {"name": p["name"], "app": APP, "section": SECTION, "department": "Quality assurance", "level": "specialist", "responsibility": resp, "genres": studio._split(of["genres"]),
-                   "goalTemplate": f"Make sure the {base.lower()} work is measurably good for {{genre}} stories.", "rubric": f"{base.lower()} quality", "source": "plot-stages"}
-            row = roles.get(p["name"])
-            role = (studio._simple_update("role_templates")(ctx, {"id": row["id"]} | req) if row else studio._simple_add("role_templates")(ctx, req))["role_template"]
-            roles[p["name"]] = role
-            jobs = [
-                (f"Measure the {base.lower()} outputs", "qa_check", "deterministic", "JSON report: one score and a list of measures for each output, with the start of the output.",
-                 f"Run the deterministic checks on the outputs of: {names}. Is each whole, valid, varied, free of placeholders, not cut off, right the first time."),
-                (f"Benchmark the {base.lower()} work against the genre", "qa_review", "", REVIEW_OUT,
-                 f"Score the outputs of: {names}, from 0 to 10 for genre fit, originality, specificity and pressure, against the genre's rules and the project memory. What this work is for: {of['responsibility']} "
-                 "Name the task each problem belongs to and give one concrete fix. List strengths too."),
-                (f"Review the {base.lower()} work in depth", "qa_review", "", REVIEW_OUT,
-                 f"Check that the outputs of: {names}, agree with each other and with the project memory: names, facts, motives, timeline, plausibility. What this work is for: {of['responsibility']} "
-                 "List every contradiction and weak point, naming the task and one concrete fix. If nothing is wrong, say so."),
-            ]
-            keep_titles = {j[0] for j in jobs}
-            for x in studio._rows(ctx, "task_templates"):  # an earlier, broader QA task of this person is retired
-                if x["role_template_id"] == role["id"] and (x["kind"] or "").startswith("qa") and x["title"] not in keep_titles and x["status"] != "retired":
-                    studio._save(ctx, "task_templates", x | {"status": "retired"})
-            for title, kind, rt, out, objective in jobs:
-                treq = {"roleTemplateId": role["id"], "title": title, "objective": objective, "inputSpec": "The outputs of the work you are aimed at, and the project memory.", "outputSchema": out,
-                        "acceptance": OK, "stage": stages, "genres": studio._split(of["genres"]), "source": "plot-stages", "kind": kind, "reviews": ids, **({"runtimes": rt} if rt else {})}
-                row = next((x for x in studio._rows(ctx, "task_templates") if x["role_template_id"] == role["id"] and x["title"] == title), None)
-                studio._simple_update("task_templates")(ctx, {"id": row["id"]} | treq) if row else studio._simple_add("task_templates")(ctx, treq)
+        seed_qa(ctx, roles, people)
         print(f"QA people: {len(people)}")
 
         build_workflows(ctx, sid)

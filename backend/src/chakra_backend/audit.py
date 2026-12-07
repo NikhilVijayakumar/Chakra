@@ -95,7 +95,7 @@ def step_map(ctx, p, limit: int = 7000) -> str:
 
 
 def _audit_templates(ctx, p, req: dict) -> list[dict]:
-    """The audit tasks of the round: the steps of an audit workflow (`workflowId`, else the active audit workflow of the app: the imported one when the project
+    """The audit tasks of the round: the steps of an audit workflow (`workflowId`, else the active audit workflow of the division's genre; else the generic one of the app: the imported one when the project
     began with the facts of an imported story, the generated one otherwise); every audit task template when no workflow is defined."""
     tpl = {t["id"]: t for t in studio._rows(ctx, "task_templates") if t["kind"] in KINDS and t["status"] != "retired"}
     if req.get("workflowId"):
@@ -105,7 +105,8 @@ def _audit_templates(ctx, p, req: dict) -> list[dict]:
         div = studio._get(ctx, "divisions", p.row["division_id"], "division")
         mine = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["status"] == "active" and w["app"] == div["app"]
                 and (not w["section"] or w["section"].lower() == studio.division_section(ctx, div).lower())]
-        wfs = [w for w in mine if ("import" in w["name"].lower()) == imported] or mine  # a section with one audit workflow uses it for both kinds
+        genre = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"]
+        wfs = [w for w in mine if w["name"].endswith(f"· {genre}")] or [w for w in mine if ("import" in w["name"].lower()) == imported] or mine  # a section with one audit workflow uses it for both kinds
     if not wfs:
         return list(tpl.values())
     out = []
@@ -113,6 +114,15 @@ def _audit_templates(ctx, p, req: dict) -> list[dict]:
         t = tpl.get(st["taskTemplateId"])
         if t:
             out.append(t | ({"input_spec": t["input_spec"] + chr(10) * 2 + st["note"]} if st.get("note") else {}))  # a step's note joins its input
+    return out
+
+
+def _covered(ctx) -> dict[str, set]:
+    """task template -> every template a step of it also does (merged steps of the workflows), itself included."""
+    out: dict[str, set] = {}
+    for w in studio._rows(ctx, "workflows"):
+        for s in json.loads(w["steps"] or "[]"):
+            out.setdefault(s["taskTemplateId"], {s["taskTemplateId"]}).update(s.get("covers", []))
     return out
 
 
@@ -138,12 +148,16 @@ def start(ctx, req: dict) -> dict:
     lacking = sorted({t["title"] for t in tpls if not who[t["id"]]})
     if not tpls or lacking:
         raise ChakraError("validation_failed", "the division has no auditors" + (f" for: {', '.join(lacking)}" if lacking else " (run scripts/plot_audit_seed.py --grow)"))
+    covered = _covered(ctx)
+    does = {i: covered.get(x.get("task_template_id"), {x.get("task_template_id")}) for i, x in tasks.items()}
+    ran = set().union(*does.values()) if does else set()  # an auditor aimed only at work this project does not have sits this one out
+    tpls = [t for t in tpls if t["kind"] != "audit" or not studio._split(t["reviews"]) or ran & set(studio._split(t["reviews"]))]
     base = _base(req, p)
     sprint = _sprint(ctx, p, base, f"Audit round {n}")
     mapped = step_map(ctx, p)
     made, specialists = [], []
     for t in sorted((t for t in tpls if t["kind"] == "audit"), key=lambda t: t["id"]):
-        aimed = [i for i, x in tasks.items() if x.get("task_template_id") in studio._split(t["reviews"]) and x["status"] == "done" and x.get("output_ref")]
+        aimed = [i for i, x in tasks.items() if does[i] & set(studio._split(t["reviews"])) and x["status"] == "done" and x.get("output_ref")]
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": aimed, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
         specialists.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
     made += specialists
