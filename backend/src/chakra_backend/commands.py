@@ -1,7 +1,7 @@
 """Command table: (group, command) -> handler(ctx, request) -> data."""
 from __future__ import annotations
 
-from . import __version__, briefs, appfeatures, appregistry, attendance, audit, auth, execution, googleuser, hr, lmstudio, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, studioprojects, sync, virtual, workflows, writes
+from . import __version__, briefs, appfeatures, appregistry, attendance, audit, auth, bundle, execution, googleuser, hr, lmstudio, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, studioprojects, sync, virtual, workflows, writes
 from .errors import ChakraError
 from .settings import KEYS, SECRET_KEYS
 
@@ -62,7 +62,7 @@ COMMANDS = {
     ("google", "status"): googleuser.status, ("google", "signin"): googleuser.signin, ("google", "signout"): googleuser.signout,
     **projects.COMMANDS,
     # every studio command runs confined to the calling app's own studio (the CLI on this machine, with no app, is unconfined)
-    **{k: studio.scoped(v) for k, v in {**studio.COMMANDS, **studioprojects.COMMANDS, **studiodocs.COMMANDS, **profile.COMMANDS, **qa.COMMANDS, **audit.COMMANDS, **execution.COMMANDS, **hr.COMMANDS, **porting.COMMANDS, **workflows.COMMANDS, **briefs.COMMANDS, **lmstudio.COMMANDS, **portraits.COMMANDS, **story.COMMANDS}.items()},
+    **{k: studio.scoped(v) for k, v in {**studio.COMMANDS, **studioprojects.COMMANDS, **studiodocs.COMMANDS, **profile.COMMANDS, **qa.COMMANDS, **audit.COMMANDS, **execution.COMMANDS, **hr.COMMANDS, **porting.COMMANDS, **workflows.COMMANDS, **briefs.COMMANDS, **lmstudio.COMMANDS, **portraits.COMMANDS, **story.COMMANDS, **bundle.COMMANDS}.items()},
     ("config", "get"): config_get, ("config", "set"): config_set,
     ("prefs", "get"): prefs.get, ("prefs", "set"): prefs.set_,
     ("registry", "app-list"): appregistry.app_list, ("registry", "app-register"): appregistry.app_register, ("registry", "app-set-cli"): appregistry.app_set_cli,
