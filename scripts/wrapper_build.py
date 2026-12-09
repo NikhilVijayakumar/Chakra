@@ -52,6 +52,8 @@ def collect(wrapper: Path, seen: set[Path] | None = None) -> tuple[str, list[dic
     data = json.loads(f.read_text("utf-8-sig"))
     apps = [{**a, "source": str(data.get("name") or wrapper.name)} for a in data.get("apps", [])]  # which wrapper declared the app
     for inc in data.get("includes", []):
+        if (wrapper / inc).is_dir():
+            pull(wrapper / inc)  # before its list of apps is read
         apps += collect((wrapper / inc), seen)[1]
     out, names = [], set()
     for a in apps:
@@ -64,6 +66,32 @@ def collect(wrapper: Path, seen: set[Path] | None = None) -> tuple[str, list[dic
 def _git(cwd: Path, *args: str) -> str | None:
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     return r.stdout if r.returncode == 0 else None
+
+
+def pull(cwd: Path) -> None:
+    """Switch the repository holding `cwd` to develop and fast-forward it, so the build has the latest intended changes.
+    A refused switch (local changes in the way) stops the build. Never merges or rebases: a failed pull is reported and local develop
+    is built. A repository without develop is built as checked out. CHAKRA_BUILD_PULL=0 turns all of it off."""
+    top = (_git(cwd, "rev-parse", "--show-toplevel") or "").strip()
+    if not top or os.environ.get("CHAKRA_BUILD_PULL") == "0":
+        return
+    name, branch = Path(top).name, (_git(cwd, "branch", "--show-current") or "").strip() or "detached HEAD"
+    if branch != "develop":
+        if _git(cwd, "rev-parse", "--verify", "-q", "refs/heads/develop") or _git(cwd, "rev-parse", "--verify", "-q", "refs/remotes/origin/develop"):
+            r = subprocess.run(["git", "-C", top, "switch", "develop"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+            if r.returncode:
+                sys.exit(f"{name}: cannot switch from {branch} to develop (commit or stash first, or use --no-pull):\n{r.stderr.strip()}")
+            print(f"{name}: switched from {branch} to develop", flush=True)
+            branch = "develop"
+        else:
+            print(f"{name}: has no develop branch, building {branch}", flush=True)
+    if not _git(cwd, "rev-parse", "--abbrev-ref", "@{u}"):
+        print(f"{name} ({branch}): no upstream to pull, building the local sources", flush=True)
+        return
+    r = subprocess.run(["git", "-C", top, "pull", "--ff-only"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    lines = (r.stdout if r.returncode == 0 else r.stderr).strip().splitlines()
+    print(f"{name} ({branch}): {'pull: ' if r.returncode == 0 else 'WARNING, pull failed, building the local sources: '}{' / '.join(lines[-3:])}", flush=True)
 
 
 def source_key(cwd: Path, env: str) -> str | None:
@@ -85,7 +113,7 @@ def cache_root() -> Path:
     return Path(os.environ.get("CHAKRA_BUILD_CACHE") or Path(tempfile.gettempdir()) / "chakra-build-cache")
 
 
-def build_one(app: dict, env: str, out: Path) -> dict:
+def build_one(app: dict, env: str, out: Path, fresh: bool = False) -> dict:
     name = str(app.get("name", "")).strip()
     folder = folder_of(name)
     script = Path(str(app.get("script", "")))
@@ -95,12 +123,13 @@ def build_one(app: dict, env: str, out: Path) -> dict:
     if not name or not script.is_absolute() or not script.is_file() or not cwd.is_dir():
         print(f"skipping {name or '?'}: build script {script} (or its folder) not found on this machine", flush=True)
         return res
+    pull(cwd)  # before the version and the cache key are read
     pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), None)
     res["version"] = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg else "")
     key = source_key(cwd, env)
     slot = cache_root() / f"{folder}-{env}-{key}" if key else None
     dest = out / folder
-    if slot and (slot / entry).is_file():
+    if not fresh and slot and (slot / entry).is_file():
         shutil.copytree(slot, dest, dirs_exist_ok=True)
         res |= {"cached": True, "built": True}
         print(f"{name}: unchanged, taken from the build cache", flush=True)
@@ -128,14 +157,18 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--env", required=True, choices=["dev", "pre", "prp", "pro"])
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--only", help="build only the apps declared by this wrapper (e.g. riddhi inside karma)")
+    ap.add_argument("--app", help="build only these apps (comma-separated names), ignoring the build cache")
     a = ap.parse_args(argv)
     name, apps = collect(a.wrapper)
     if a.only:
         apps = [x for x in apps if str(x.get("source", "")).lower() == a.only.lower()]
+    if a.app:
+        picked = {folder_of(n) for n in a.app.split(",")}
+        apps = [x for x in apps if folder_of(str(x.get("name", ""))) in picked]
     a.out.mkdir(parents=True, exist_ok=True)
     jobs = max(1, int(os.environ.get("CHAKRA_BUILD_JOBS") or 4))
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        results = list(pool.map(lambda app: build_one(app, a.env, a.out), apps))
+        results = list(pool.map(lambda app: build_one(app, a.env, a.out, bool(a.app) or os.environ.get("CHAKRA_BUILD_FRESH") == "1"), apps))
     (a.out / "wrapper.json").write_text(json.dumps({"name": name, "apps": [r for r in results if r["built"]]}, indent=2), "utf-8")
     print(f"wrapper {name} ({a.env}): {sum(r['built'] for r in results)} of {len(results)} apps, {sum(r['cached'] for r in results)} from the cache")
 

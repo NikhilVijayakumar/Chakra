@@ -15,6 +15,11 @@ build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build)
 
 
+@pytest.fixture(autouse=True)
+def _no_git(monkeypatch):
+    monkeypatch.setenv("CHAKRA_BUILD_PULL", "0")  # a test must never switch or pull the real repositories
+
+
 def test_cli_rebuild_preserves_configuration_and_replaces_runtime(tmp_path, monkeypatch):
     root = tmp_path / "source"
     python = root / "backend" / ".venv" / ("Scripts/python.exe" if build.WIN else "bin/python")
@@ -255,13 +260,14 @@ def test_a_variant_may_bring_its_own_shell_ui_and_without_one_chakras_stays(tmp_
     assert not (out / "apps" / "dharma" / "shell").exists()  # taken out of apps.json: Chakra's own UI again
 
 
-def test_plan_asks_what_to_rebuild_then_the_cli_and_recommends_all_uis_after_a_cli_rebuild(monkeypatch):
+def test_plan_asks_for_all_or_one_unit_or_app_then_the_cli(monkeypatch):
     monkeypatch.setattr(build, "variants", lambda: ["dharma", "karma"])
-    answers = iter([2, 0, 0])  # step 1: karma only; step 2: rebuild the CLI; then accept "rebuild all"
-    seen = []
-    monkeypatch.setattr(build, "ask", lambda q, o, d: _next(answers, seen, q, d))
-    assert build.plan(cli_exists=True) == (["dharma", "karma", "riddhi"], True)  # asked about the others, and kept the recommendation
-    assert seen[1][1] == 1  # an existing CLI build is the default for step 2
+    monkeypatch.setattr(build, "unit_apps", lambda u: ["Vani", "Mula"])
+    for picks, expected in [([0, 1], (["dharma", "karma", "riddhi"], None, False)), ([2, 0, 0], (["karma"], None, True)), ([2, 1, 0], (["karma"], "Vani", True))]:
+        answers, seen = iter(picks), []
+        monkeypatch.setattr(build, "ask", lambda q, o, d: _next(answers, seen, q, d))
+        assert build.plan(cli_exists=True) == expected
+        assert seen[-1][1] == 1  # an existing CLI build is the default for step 2
 
 
 def _next(answers, seen, q, d):
@@ -279,3 +285,43 @@ def test_rebuilding_one_wrapper_leaves_the_rest_of_the_variant_alone(tmp_path, m
     (kept / "vani").mkdir(); (kept / "vani" / "index.html").write_text("app", encoding="utf-8")
     build.build_apps(out, "karma", "pro", only="riddhi")
     assert (kept / "shell" / "index.html").is_file() and (kept / "vani" / "index.html").is_file()  # neither the window UI nor other apps removed
+
+
+def test_pull_fast_forwards_the_app_repository(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
+    sys.modules.pop("wrapper_build", None)
+    import wrapper_build
+
+    def git(cwd, *args):
+        subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    origin.mkdir()
+    git(origin, "init")
+    git(origin, "commit", "--allow-empty", "-m", "one")
+    git(tmp_path, "clone", str(origin), str(clone))
+    (origin / "new.txt").write_text("x")
+    git(origin, "add", "new.txt")
+    git(origin, "commit", "-m", "two")
+    monkeypatch.setenv("CHAKRA_BUILD_PULL", "0")
+    wrapper_build.pull(clone)
+    assert not (clone / "new.txt").exists()
+    monkeypatch.delenv("CHAKRA_BUILD_PULL")
+    wrapper_build.pull(clone)
+    assert (clone / "new.txt").exists()
+    git(clone, "switch", "-c", "develop")
+    git(clone, "switch", "-c", "feature")
+    wrapper_build.pull(clone)
+    assert subprocess.run(["git", "-C", str(clone), "branch", "--show-current"], capture_output=True, text=True).stdout.strip() == "develop"
+
+
+def test_named_apps_are_rebuilt_even_when_cached(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(wrapper_build, "build_one", lambda app, env, out, fresh=False: seen.append((app["name"], fresh)) or {"built": True, "cached": False})
+    (tmp_path / "wrapper.json").write_text(json.dumps({"name": "W", "apps": [{"name": "Mula"}, {"name": "Rita"}]}), "utf-8")
+    wrapper_build.main([str(tmp_path), "--env", "dev", "--out", str(tmp_path / "out"), "--app", "mula"])
+    assert seen == [("Mula", True)]
