@@ -14,15 +14,16 @@ from . import projects, studio, writes
 from .errors import ChakraError
 
 STUDIO_TASK = ["task_template_id", "objective", "depends_on", "inputs", "output_schema", "acceptance", "validation_rules", "runtimes",
-               "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id"]
+               "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id", "plan_for"]
 WORKLOG = ["id", "task_id", "employee_id", "runtime", "model", "input_versions", "output_ref", "validation", "retries", "duration_s", "tokens", "blockers", "at", "note",
            "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out"]
 REVIEWS = ["id", "task_id", "artifact_path", "version", "reviewer_id", "verdict", "notes", "at"]
 # planning above tasks, for AI employees only: a milestone groups work items (what agile calls a story; "story" is narrative here)
 MILESTONES = ["id", "name", "goal", "due", "status"]
-ITEMS = ["id", "milestone_id", "title", "description", "acceptance", "status"]
+EPICS = ["id", "milestone_id", "title", "goal", "status"]
+ITEMS = ["id", "milestone_id", "title", "description", "acceptance", "status", "epic_id", "lead_id"]  # an item is a story
 MILESTONE_STATUS = ("open", "done")
-ITEM_STATUS = ("draft", "approved", "done")
+ITEM_STATUS = ("draft", "ready", "approved", "done")  # ready: expanded and given to a team lead
 # what a virtual employee may change on its own task (the rest is the owner's)
 SELF_EDIT = ("status", "attempts", "output_ref", "runtime", "model")
 LONG = ("objective", "inputs", "output_schema", "acceptance", "validation_rules")
@@ -77,7 +78,7 @@ def _check_depends(p, task_id: str, deps: list[str]) -> None:
 
 
 STUDIO = projects.Space(projects="studio_projects", members="studio_project_members", people="virtual_employees", feature=None, uses_drive=False,
-                        po_manages=False, backlog=(*projects.BACKLOG, *STUDIO_TASK), extra_tabs=(("WorkLog", tuple(WORKLOG)), ("Reviews", tuple(REVIEWS)), ("Milestones", tuple(MILESTONES)), ("Items", tuple(ITEMS))),
+                        po_manages=False, backlog=(*projects.BACKLOG, *STUDIO_TASK), extra_tabs=(("WorkLog", tuple(WORKLOG)), ("Reviews", tuple(REVIEWS)), ("Milestones", tuple(MILESTONES)), ("Items", tuple(ITEMS)), ("Epics", tuple(EPICS))),
                         task_edit=(*projects.TASK_EDIT, *(c for c in STUDIO_TASK if c != "review_status")), task_fields=_task_fields)
 
 
@@ -172,7 +173,7 @@ def _planning(ctx, req: dict, **kw) -> projects.P:
 def plan_list(ctx, req: dict) -> dict:
     p = _planning(ctx, req, write=False)
     tasks = [t.get("item_id") for t in [*p.rows("Backlog"), *p.rows("Archive")]]
-    return {"milestones": p.rows("Milestones"), "items": [{**i, "tasks": tasks.count(i["id"])} for i in p.rows("Items")]}
+    return {"milestones": p.rows("Milestones"), "epics": p.rows("Epics"), "items": [{**i, "tasks": tasks.count(i["id"])} for i in p.rows("Items")]}
 
 
 def _save_row(p: projects.P, req: dict, tab: str, key: str, prefix: str, required: str, texts: tuple, statuses: tuple, what: str) -> dict:
@@ -196,6 +197,16 @@ def milestone_save(ctx, req: dict) -> dict:
     return {"milestone": rec}
 
 
+def epic_save(ctx, req: dict) -> dict:
+    p = _planning(ctx, req, manager=True)
+    rec = _save_row(p, req, "Epics", "epicId", "E", "title", ("title", "goal"), MILESTONE_STATUS, "epic")
+    if "milestoneId" in req:
+        rec["milestone_id"] = studio._t(req, "milestoneId")
+    p.need("Milestones", rec["milestone_id"], "milestone")
+    p.put("Epics", rec)
+    return {"epic": rec}
+
+
 def item_save(ctx, req: dict) -> dict:
     p = _planning(ctx, req, manager=True)
     rec = _save_row(p, req, "Items", "itemId", "W", "title", ("title", "description", "acceptance"), ITEM_STATUS, "work item")
@@ -203,6 +214,10 @@ def item_save(ctx, req: dict) -> dict:
         rec["milestone_id"] = studio._t(req, "milestoneId")
         if rec["milestone_id"]:
             p.need("Milestones", rec["milestone_id"], "milestone")
+    if "epicId" in req:
+        rec["epic_id"] = studio._t(req, "epicId")
+        if rec["epic_id"]:
+            rec["milestone_id"] = p.need("Epics", rec["epic_id"], "epic")["milestone_id"]
     p.put("Items", rec)
     return {"item": rec}
 

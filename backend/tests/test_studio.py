@@ -1439,3 +1439,170 @@ def test_milestones_and_work_items_are_for_ai_projects_only(st):
     # a call that is not from Riddhi is refused
     for cmd in ("plan-list", "milestone-save", "item-save"):
         assert st.call("project", cmd, {**OWNER, **at, "name": "x", "title": "x"})["error"]["code"] == "not_applicable"
+
+
+def _item(st):
+    d = make(st)["data"]
+    pid = call(st, "project-create", {"name": "Planned", "divisionId": d["divisionId"]})["data"]["projectId"]
+    item = vcall(st, "project", "item-save", {"projectId": pid, "title": "Login", "acceptance": "works"})["data"]["item"]
+    return d, pid, {"projectId": pid, "itemId": item["id"]}
+
+
+def _final(tasks):
+    return json.dumps({"plan": "# Plan\nTHE APPROACH", "tasks": tasks})
+
+
+def _agree(verdict="approve", notes="fine"):
+    return json.dumps({"verdict": verdict, "notes": notes})
+
+
+def _replies(started, last, said=None):
+    """A model's answers for a round: notes, then the final plan, then what the other side says."""
+    ids = started["tasks"]
+    n = ids.index(started["finalTaskId"])
+    return [*("notes" for _ in ids[:n]), last, *(said or _agree() for _ in ids[n + 1:])]
+
+
+def _run_all(st, lm, pid, started, last, said=None):
+    lm.replies = _replies(started, last, said)
+    for tid in started["tasks"]:
+        out = call(st, "task-run", {"projectId": pid, "taskId": tid})
+        assert out["ok"] and out["data"]["status"] == "done", out
+
+
+def _tasks_of(st, pid):
+    return {t["id"]: t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]}
+
+
+def _one_task(st, pid):
+    role = call(st, "project-show", {"projectId": pid})["data"]["roles"][0]["name"]
+    return {"key": "a", "title": "T", "role": role, "objective": "o", "acceptance": "", "dependsOn": []}
+
+
+def test_plan_is_drafted_reviewed_agreed_approved_and_becomes_tasks(st, lm):
+    d, pid, at = _item(st)
+    started = call(st, "plan-start", at)["data"]
+    rows = _tasks_of(st, pid)
+    steps = [rows[i] for i in started["tasks"]]
+    assert [t["kind"] for t in steps] == ["plan", *["consult"] * (len(steps) - 3), "plan_final", "plan_approval"] and len(steps) >= 4
+    assert "## Approach" in steps[0]["objective"] and "Accepted when: works" in steps[0]["inputs"]
+    assert steps[-1]["assignee_id"] != steps[-2]["assignee_id"]  # the other side of the hand-over agrees, never the author
+    assert not call(st, "plan-start", at)["ok"]  # one round at a time
+    assert "not finished" in call(st, "plan-approve", at)["error"]["message"]
+
+    task = _one_task(st, pid)
+    _run_all(st, lm, pid, started, _final([{**task, "key": "b", "title": "Second", "dependsOn": ["a"]}, {**task, "title": "First"}]))
+    assert len(_tasks_of(st, pid)) == len(steps)  # nothing to execute before approval
+    ai = {"appId": "app1", "actorId": specialist(d)["id"]}
+    assert call(st, "plan-approve", at, who=ai)["error"]["code"] == "forbidden"
+
+    done = call(st, "plan-approve", at)
+    assert done["ok"], done
+    first, second = done["data"]["created"]
+    rows = _tasks_of(st, pid)
+    assert rows[first]["title"] == "First" and rows[first]["item_id"] == at["itemId"] and rows[first]["assignee_id"]
+    assert rows[second]["depends_on"] == f"{started['finalTaskId']};{first}"
+    assert "THE APPROACH" in call(st, "task-brief", {"projectId": pid, "taskId": first})["data"]["user"]
+    assert rows[started["finalTaskId"]]["review_status"] == "approved"
+    assert vcall(st, "project", "plan-list", {"projectId": pid})["data"]["items"][0]["status"] == "approved"
+    assert not call(st, "plan-approve", at)["ok"]  # approving twice must not create the tasks twice
+
+
+def test_a_plan_not_agreed_is_done_again_and_an_unusable_one_creates_nothing(st, lm):
+    d, pid, at = _item(st)
+    one = at | {"consultantIds": []}
+    first = call(st, "plan-start", one)["data"]
+    _run_all(st, lm, pid, first, _final([_one_task(st, pid)]), _agree("revise", "no tests"))
+    assert "no tests" in call(st, "plan-approve", at)["error"]["message"]
+    again = call(st, "plan-start", one)["data"]
+    draft = _tasks_of(st, pid)[again["tasks"][0]]
+    assert draft["depends_on"] == first["finalTaskId"] and "no tests" in draft["inputs"]  # the redo hears why
+    _run_all(st, lm, pid, again, _final([{**_one_task(st, pid), "role": "Nobody"}]))
+    assert "Nobody" in call(st, "plan-approve", at)["error"]["message"]
+    assert len(_tasks_of(st, pid)) == len(first["tasks"]) + len(again["tasks"])
+
+
+def test_idea_to_milestones_epics_stories_and_a_team_lead(st, lm):
+    d = make(st)["data"]
+    pid = call(st, "project-create", {"name": "Top down", "divisionId": d["divisionId"]})["data"]["projectId"]
+    at = {"projectId": pid}
+    call(st, "plan-settings", at | {"idea": "A thriller people finish"})
+
+    def hand_over(target, key, rows):
+        started = call(st, "plan-start", at | target | {"consultantIds": []})["data"]
+        assert "A thriller people finish" in _tasks_of(st, pid)[started["tasks"][0]]["inputs"]
+        lm.replies = _replies(started, json.dumps({"plan": "p", **({key: rows} if key else rows)}))
+        ran = call(st, "plan-run", at | target)["data"]
+        assert (ran["state"], ran["created"]) == ("ready", []), ran  # a person still has to approve
+        out = call(st, "plan-approve", at | target)
+        assert out["ok"], out
+        return out["data"]["created"]
+
+    m = hand_over({}, "milestones", [{"name": "Beta", "goal": "usable"}])[0]
+    e = hand_over({"milestoneId": m}, "epics", [{"title": "Accounts", "goal": "people can return"}])[0]
+    w = hand_over({"epicId": e}, "items", [{"title": "Sign up", "description": "d"}])[0]
+    lead = next(x for x in d["employees"] if x["level"] == "lead")
+    hand_over({"itemId": w, "track": "detail"}, "", {"description": "in depth", "acceptance": "a", "teamLead": f"{lead['name']} ({lead['id']})"})
+    status = call(st, "plan-status", at)["data"]
+    item = next(i for i in status["items"] if i["id"] == w)
+    assert (item["milestone_id"], item["epic_id"], item["description"], item["lead_id"], item["status"]) == (m, e, "in depth", lead["id"], "ready")
+    work = call(st, "plan-start", at | {"itemId": w, "consultantIds": []})["data"]
+    assert _tasks_of(st, pid)[work["tasks"][0]]["assignee_id"] == lead["id"]  # the lead the story was given to plans its tasks
+
+
+def test_qa_and_audit_have_their_own_plans_and_wait_for_the_work(st, lm):
+    d, pid, at = _item(st)
+    plan = _final([_one_task(st, pid)])
+    lead = next(e["id"] for e in d["employees"] if e["level"] == "lead")
+    assert "leadId" in call(st, "plan-start", at | {"track": "qa"})["error"]["message"]  # this team has no QA person: say who
+    q = call(st, "plan-start", at | {"track": "qa", "leadId": lead, "consultantIds": []})["data"]
+    _run_all(st, lm, pid, q, plan)
+    assert "work plan first" in call(st, "plan-approve", at | {"track": "qa"})["error"]["message"]
+    w = call(st, "plan-start", at | {"consultantIds": []})["data"]
+    _run_all(st, lm, pid, w, plan)
+    built = call(st, "plan-approve", at)["data"]["created"]
+    check = call(st, "plan-approve", at | {"track": "qa"})["data"]["created"][0]
+    assert _tasks_of(st, pid)[check]["depends_on"] == ";".join([q["finalTaskId"], *built])
+
+
+def test_agreement_alone_creates_the_work_only_when_the_project_says_so(st, lm):
+    d, pid, at = _item(st)
+    ai = {"appId": "app1", "actorId": specialist(d)["id"]}
+    assert not call(st, "plan-settings", {"projectId": pid, "approver": "lead"}, who=ai)["ok"]
+    assert call(st, "plan-settings", {"projectId": pid, "approver": "lead"})["data"] == {"approver": "lead"}
+    started = call(st, "plan-start", at | {"consultantIds": []})["data"]
+    lm.replies = _replies(started, _final([_one_task(st, pid)]))
+    one = call(st, "plan-run", at | {"max": 1})["data"]
+    assert (one["ran"], one["state"]) == (started["tasks"][:1], "planning")
+    out = call(st, "plan-run", at)["data"]
+    assert out["state"] == "approved" and len(out["created"]) == 1
+
+
+def test_each_team_plans_its_part_when_the_workflow_says_so(st, lm):
+    d = make(st)["data"]
+    emps = {e["role_template_id"]: e for e in d["employees"] if e["level"] in ("lead", "specialist")}
+    chosen = [next(e for e in d["employees"] if e["level"] == "specialist" and e["department"] == dept) for dept in ("Character", "Plot")]
+    templates = [tpl(st, e["role_template_id"], title=f"Work of {e['department']}", inputSpec="the idea") for e in chosen]
+    wf = call(st, "workflow-add", {"name": "Make", "app": "kathasutra", "section": "Plot",
+                                   "steps": [{"key": "a", "taskTemplateId": templates[0], "dependsOn": []}, {"key": "b", "taskTemplateId": templates[1], "dependsOn": ["a"]}]})
+    assert wf["ok"], (wf, emps)
+    wf = wf["data"]["workflow"]["id"]
+    assert [s["team"] for s in call(st, "workflow-show", {"workflowId": wf})["data"]["steps"]] == ["Character", "Plot"]
+    assert call(st, "workflow-planning", {"workflowId": wf})["data"]["planFirst"] is False
+    call(st, "workflow-planning", {"workflowId": wf, "planFirst": True, "template": "## Why this way"})
+    pid = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Planned teams"})["data"]
+    assert set(pid["tasks"]) == {"a", "b"}
+    rows = _tasks_of(st, pid["projectId"])
+    work = rows[pid["tasks"]["b"]]
+    final = rows[work["depends_on"].split(";")[0]]
+    assert final["kind"] == "plan_final" and "Plot" in final["title"] and pid["tasks"]["a"] in work["depends_on"]
+    draft = next(t for t in rows.values() if t["kind"] == "plan" and "Plot" in t["title"])
+    assert "## Why this way" in draft["objective"] and "Work of Plot" in draft["inputs"] and draft["depends_on"] == pid["tasks"]["a"]
+
+    # the same workflow builds one story of an existing project
+    item = vcall(st, "project", "item-save", {"projectId": pid["projectId"], "title": "Chapter one"})["data"]["item"]
+    run = call(st, "workflow-run", {"projectId": pid["projectId"], "workflowId": wf, "itemId": item["id"]})
+    assert run["ok"], run
+    rows = _tasks_of(st, pid["projectId"])
+    assert all(rows[i]["item_id"] == item["id"] for i in run["data"]["tasks"].values())
+    assert not call(st, "workflow-run", {"projectId": pid["projectId"], "workflowId": wf, "itemId": item["id"]})["ok"]

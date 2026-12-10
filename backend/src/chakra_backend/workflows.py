@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import projects, story, studio, studioprojects, vfs, writes
+from . import planning, projects, story, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 
@@ -99,7 +99,7 @@ def workflow_show(ctx, req: dict) -> dict:
         role = roles.get(t.get("role_template_id"), {})
         st = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
         out.append({"order": n, "key": s["key"], "title": s.get("title") or t.get("title", ""), "taskTemplateId": s["taskTemplateId"], "dependsOn": s["dependsOn"], "note": s.get("note", ""),
-                    "stageId": st, "stage": stages.get(st, {}).get("name", ""), "role": role.get("name", ""), "level": role.get("level", ""),
+                    "stageId": st, "stage": stages.get(st, {}).get("name", ""), "role": role.get("name", ""), "level": role.get("level", ""), "team": role.get("department", ""),
                     "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": s.get("objective") or t.get("objective", ""), "input": t.get("input_spec", ""), "output": s.get("output") or t.get("output_schema", ""),
                     "acceptance": t.get("acceptance", ""), "skills": [skills[i] for i in studio._split(t.get("skill_ids", "")) if i in skills]})
     used = {s["stageId"] for s in out}
@@ -152,6 +152,68 @@ def overrides(s: dict) -> dict:
     return {col: s[key] for key, col in (("title", "title"), ("stage", "stage"), ("objective", "objective"), ("output", "output_schema")) if s.get(key)}
 
 
+def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None) -> tuple[dict, list[str]]:
+    """The tasks of a workflow's steps, in order; with `planFirst`, each team (department) of each stage plans before its
+    first task. Returns (step key -> task id, every task made, plans included)."""
+    def part(s: dict) -> tuple[str, str] | None:
+        t = templates[s["taskTemplateId"]]
+        if "deterministic" in t["runtimes"].split(";"):  # plain code has nothing to plan
+            return None
+        return s.get("stage") or next(iter(studio._split(t["stage"])), ""), who[s["key"]]["department"]
+
+    template = settings["template"] or planning.template_text(ctx)
+    ids: dict[str, str] = {}
+    made: list[str] = []
+    plans: dict[tuple, str] = {}
+    for s in steps:
+        group = part(s) if settings["planFirst"] else None
+        if group and group not in plans:
+            mine = [x for x in steps if part(x) == group]
+            work = [f"{x.get('title') or templates[x['taskTemplateId']]['title']}: {x.get('objective') or templates[x['taskTemplateId']]['objective']}. "
+                    f"Input: {templates[x['taskTemplateId']]['input_spec'] or 'none'}. Output: {x.get('output') or templates[x['taskTemplateId']]['output_schema'] or 'text'}" for x in mine]
+            before = [ids[d] for x in mine for d in x["dependsOn"] if d in ids]
+            added, plans[group] = planning.team_plan(ctx, base, team, group[1], group[0], [who[x["key"]] for x in mine], work, list(dict.fromkeys(before)), template, brief)
+            made += added
+        t = templates[s["taskTemplateId"]]
+        record = {"assignee_id": who[s["key"]]["id"], "depends_on": [*([plans[group]] if group else []), *(ids[d] for d in s["dependsOn"])],
+                  "inputs": "\n\n".join(x for x in inputs(s) if x), **(extra or {}), **overrides(s)}
+        ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
+        made.append(ids[s["key"]])
+    return ids, made
+
+
+def workflow_run(ctx, req: dict) -> dict:
+    """`{projectId, workflowId, itemId}`: build one story with the product's workflow, in the project that holds it."""
+    p = studioprojects._p(ctx, req, manager=True)
+    item = p.need("Items", req.get("itemId"), "story")
+    if item["status"] not in ("draft", "ready"):
+        raise ChakraError("validation_failed", f"story {item['id']} is already {item['status']}")
+    wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
+    div = studio._get(ctx, "divisions", p.row["division_id"], "division")
+    if wf["app"] != div["app"] or wf["status"] != "active":
+        raise ChakraError("validation_failed", f"workflow '{wf['name']}' is not an active workflow of {div['app']}")
+    steps = json.loads(wf["steps"])
+    templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
+    team = studio.team_of(ctx, div)
+    members = {m["employee_id"] for m in p.pm}
+    who = {}
+    for s in steps:
+        role = templates[s["taskTemplateId"]]["role_template_id"]
+        e = next((e for e in team if e["role_template_id"] == role and e["id"] in members), None)
+        if e is None:
+            raise ChakraError("validation_failed", f"step '{s['key']}': nobody in the project has role {role}")
+        who[s["key"]] = e
+    base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
+    brief = "\n".join(x for x in (f"Story: {item['title']}", item["description"], f"Accepted when: {item['acceptance']}" if item["acceptance"] else "") if x)
+    ids, made = _make_tasks(ctx, base, steps, templates, who, [e for e in team if e["id"] in members], planning.workflow_settings(ctx, wf["id"]), brief,
+                            lambda s: (templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), brief if not s["dependsOn"] else ""), {"item_id": item["id"]})
+    sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
+    if sprint:
+        studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": made})
+    p.put("Items", item | {"status": "approved"})
+    return {"tasks": ids, "allTasks": made}
+
+
 def project_start(ctx, req: dict) -> dict:
     """Create a project for a division from a workflow, with every task assigned and ordered, and its first sprint running."""
     div = studio._get(ctx, "divisions", req.get("divisionId"), "division")
@@ -161,6 +223,7 @@ def project_start(ctx, req: dict) -> dict:
     if wf["section"] and wf["section"].lower() != studio.division_section(ctx, div).lower():
         raise ChakraError("validation_failed", f"workflow '{wf['name']}' is for the {wf['section']} section, not this division's")
     steps = json.loads(wf["steps"])
+    plan_first = planning.workflow_settings(ctx, wf["id"])
     tale = None
     if req.get("storyId"):  # built from a handed-over story: only the setup now, the rest part by part (story.part_add)
         tale = story._load(ctx, div["app"], req["storyId"])
@@ -187,14 +250,10 @@ def project_start(ctx, req: dict) -> dict:
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": made["projectId"]}
     start = date.today()
     sprint = studioprojects._via(projects.sprint_create)(ctx, base | {"name": "Sprint 1", "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": wf["name"]})["sprint"]
-    ids: dict[str, str] = {}
-    for s in steps:
-        t = templates[s["taskTemplateId"]]
-        record = {"assignee_id": who[s["key"]]["id"], "depends_on": [ids[d] for d in s["dependsOn"]], "inputs": "\n\n".join(x for x in (t["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "",
-                                                                                   story.overview(tale) if tale and not s["dependsOn"] else "") if x),
-                  **overrides(s)}
-        ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
-    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
+    ids, new_tasks = _make_tasks(ctx, base, steps, templates, who, team, plan_first, brief, lambda s: (
+        templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "",
+        story.overview(tale) if tale and not s["dependsOn"] else ""))
+    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": new_tasks})
     studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
     if tale:
         vfs.write_json(ctx, f"projects/{made['projectId']}/story.json", {"storyId": tale["id"], "workflowId": wf["id"], "setup": list(ids.values()), "parts": []})
@@ -204,5 +263,5 @@ def project_start(ctx, req: dict) -> dict:
 COMMANDS = {
     ("studio", "studio-map"): studio_map,
     ("studio", "workflow-add"): workflow_add, ("studio", "workflow-update"): workflow_update, ("studio", "workflow-list"): workflow_list, ("studio", "workflow-show"): workflow_show,
-    ("studio", "project-start"): project_start,
+    ("studio", "project-start"): project_start, ("studio", "workflow-run"): workflow_run,
 }

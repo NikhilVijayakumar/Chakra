@@ -16,7 +16,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import projects, qa, studio, studioprojects, vfs
+from . import planning, projects, qa, studio, studioprojects, vfs
 from .errors import ChakraError
 
 KINDS = ("audit", "audit_report")
@@ -155,10 +155,19 @@ def start(ctx, req: dict) -> dict:
     base = _base(req, p)
     sprint = _sprint(ctx, p, base, f"Audit round {n}")
     mapped = step_map(ctx, p)
-    made, specialists = [], []
+    made, specialists, after = [], [], []
+    flows = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["app"] == div["app"] and w["status"] == "active"
+             and (w["id"] == req.get("workflowId") or not req.get("workflowId")) and {t["id"] for t in tpls} & {s["taskTemplateId"] for s in json.loads(w["steps"] or "[]")}]
+    wants = next((s for s in (planning.workflow_settings(ctx, w["id"]) for w in flows) if s["planFirst"]), None)
+    if wants:
+        doers = [who[t["id"]] for t in tpls]
+        work = [f"{t['title']}: {t['objective']}" for t in tpls]
+        made, final = planning.team_plan(ctx, base, team, doers[0]["department"], "", doers, work, [], wants["template"] or planning.template_text(ctx),
+                                         f"Audit round {n}. The steps of this project:\n{mapped}")
+        after = [final]
     for t in sorted((t for t in tpls if t["kind"] == "audit"), key=lambda t: t["id"]):
         aimed = [i for i, x in tasks.items() if does[i] & set(studio._split(t["reviews"])) and x["status"] == "done" and x.get("output_ref")]
-        rec = {"assignee_id": who[t["id"]]["id"], "depends_on": aimed, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
+        rec = {"assignee_id": who[t["id"]]["id"], "depends_on": [*after, *aimed], "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
         specialists.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
     made += specialists
     for t in (t for t in tpls if t["kind"] == "audit_report"):
