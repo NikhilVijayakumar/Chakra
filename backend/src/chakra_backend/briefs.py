@@ -143,7 +143,8 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         head = (f"You are {emp['name']}, {role['name']} in the {div['name']} division ({pack['name']}).\nGoal: {emp['goal']}\nBackground: {emp['backstory']}\n\n"
                 "Rules:\n- Do only the task you are given.\n- Work only from the material provided; do not invent facts it does not contain.\n"
                 "- If something you need is missing, say so in your answer instead of guessing.\n"
-                + ("- Reply in exactly the output format given, with nothing before or after it.\n" if parts["output_schema"] else ""))
+                + ("- Reply in exactly the output format given, with nothing before or after it.\n" if parts["output_schema"] else
+                   "- If you cannot follow the task or the agreed plan, answer only `DEVIATION:` and what you need decided; the level above answers.\n"))
         out = head
         sections["system"] = [["The employee and the rules", len(head)]]
         if rules_t:

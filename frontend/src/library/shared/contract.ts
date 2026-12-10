@@ -242,6 +242,7 @@ export const OPS = {
   'studio.planApprove': ['studio', 'plan-approve'],
   'studio.workflowPlanning': ['studio', 'workflow-planning'],
   'studio.workflowRun': ['studio', 'workflow-run'],
+  'studio.consultUp': ['studio', 'consult-up'],
   'studio.runList': ['studio', 'run-list'],
   'studio.runGet': ['studio', 'run-get'],
   'studio.feedbackAdd': ['studio', 'feedback-add'],

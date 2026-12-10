@@ -6,8 +6,10 @@ story is then built by the product's workflow (where each team plans its own par
 own task plan, with separate QA and audit plans (`track`) made from the original requirement.
 
 The planning steps are ordinary studio tasks, so they run, log, version and take feedback like any other. The final plan
-is JSON: the document and what to create. The other side of the hand-over then agrees or not; if not, the whole round is
-done again. Nothing is created until approval: a person's, or on the other side's agreement when the project says so.
+is JSON: the document and what to create. Planning is not optional. Each level consults the level below (product owner the
+project manager, manager the team leads, team lead the team) and every one of them has to agree. A refusal redoes the whole
+round by itself; after `MAX_ROUNDS` it goes up a level. Nothing is created until approval: a person's, or the agreement
+alone when the project says so. In the other direction, whoever cannot follow a plan asks the level above (`consult_up`).
 """
 from __future__ import annotations
 
@@ -32,11 +34,13 @@ TEMPLATE = """# Plan
 ## How the lead will verify the results
 ## Specialist feedback and what was decided
 """
-KINDS = ("plan", "consult", "plan_final", "plan_approval")
+KINDS = ("plan", "consult", "plan_final", "plan_approval")  # the planning round; `consult_up` is a question asked upward
 TRACKS = ("work", "detail", "qa", "audit")
 APPROVERS = ("person", "lead")
 SENIOR = ("lead", "owner", "head", "director")
 MAX_NEW = 30
+MAX_ROUNDS = 3
+DEVIATION = "DEVIATION:"
 MAX_TEXT = 4000
 # level -> (key of the list in the final plan, fields of an entry, the fields it cannot do without, what to ask for)
 LEVELS = {
@@ -102,27 +106,24 @@ def plan_settings(ctx, req: dict) -> dict:
 
 # ---- team plans inside a workflow
 def workflow_settings(ctx, workflow_id: str) -> dict:
-    return {"planFirst": False, "template": ""} | (vfs.read_json(ctx, f"workflows/{workflow_id}/planning.json") or {})
+    return {"template": ""} | (vfs.read_json(ctx, f"workflows/{workflow_id}/planning.json") or {})
 
 
 def workflow_planning(ctx, req: dict) -> dict:
-    """`{workflowId, planFirst?, template?}`: whether each team plans its part before doing it, and with which headings
-    (empty: the studio's plan template)."""
+    """`{workflowId, template?}`: the headings its teams plan with (empty: the studio's plan template). Teams always plan."""
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
     new = workflow_settings(ctx, wf["id"])
-    if "planFirst" in req or "template" in req:
+    if "template" in req:
         _person(ctx, req)
-        if "planFirst" in req:
-            new["planFirst"] = req["planFirst"] is True
-        if "template" in req:
-            new["template"] = studio._t(req, "template", limit=8000)
+        new["template"] = studio._t(req, "template", limit=8000)
         vfs.write_json(ctx, f"workflows/{wf['id']}/planning.json", new)
     return new | {"defaultTemplate": template_text(ctx)}
 
 
-def team_plan(ctx, base: dict, people: list[dict], department: str, stage: str, doers: list[dict], work: list[str], depends: list[str], template: str, brief: str) -> tuple[list[str], str]:
-    """One team's plan for its part of a stage: its lead drafts, its other members challenge, the lead finalises. The
-    team's tasks then depend on the final plan, so each reads what was decided and why. Returns (all ids, the final id)."""
+def team_plan(ctx, base: dict, people: list[dict], department: str, stage: str, doers: list[dict], work: list[str], depends: list[str], template: str, brief: str) -> tuple[list[str], list[str]]:
+    """One team's plan for its part of a stage: its lead drafts, its members challenge, the lead finalises and each member
+    agrees. The team's tasks wait for the final plan and the agreement, so each reads what was decided and why.
+    Returns (all ids, the ids the work waits for)."""
     mine = [e for e in people if e["department"] == department]
     lead = next((e for lv in SENIOR for e in mine if e["level"] == lv), doers[0])
     stage_row = next((s for s in studio._rows(ctx, "stages") if s["id"] == stage), {})
@@ -139,10 +140,19 @@ def team_plan(ctx, base: dict, people: list[dict], department: str, stage: str, 
 
     draft = add("Draft plan", "plan", lead, f"Plan your team's part before it is done. Say what you considered and why you chose this way. Headings:\n{template}", depends)
     others = {e["id"]: e for e in doers if e["id"] != lead["id"]}
+    if not others:
+        others = {e["id"]: e for e in mine if e["id"] != lead["id"] and e["level"] == "specialist"}
+    if not others:  # a team of one: the level above takes the team's place
+        above = next((e for lv in ("lead", "owner", "head", "director") for e in people if e["level"] == lv and e["id"] != lead["id"]), None)
+        others = {above["id"]: above} if above else {}
     reviews = [add("Review plan", "consult", e, "Challenge your team's draft plan: what is missing, wrong or risky, and what you would change. "
                    "Do not simply agree.", [draft]) for e in others.values()]
     final = add("Final plan", "plan_final", lead, "Give the final plan: the same headings, saying what you decided about each review comment and why.", [draft, *reviews])
-    return [draft, *reviews, final], final
+    agreed = [add("Agree plan", "plan_approval", e, AGREE, [final]) for e in others.values()]
+    p = studioprojects._p(ctx, base)
+    for tid in agreed:
+        p.put("Backlog", p.find("Backlog", tid) | {"output_schema": VERDICT_SCHEMA})
+    return [draft, *reviews, final, *agreed], [final, *agreed]
 
 
 # ---- what is planned
@@ -208,7 +218,7 @@ def _lead(team: list[dict], lead_id: str, level: str, track: str, target: dict) 
     return found
 
 
-def _schema(level: str, roles: list[str], leads: list[str]) -> str:
+def _schema(level: str, roles: list[str], leads: list[str], flows: list[str] = ()) -> str:
     key, fields, _, _ = LEVELS[level]
     text = {"type": "string"}
     props = {f: text for f in fields}
@@ -218,12 +228,44 @@ def _schema(level: str, roles: list[str], leads: list[str]) -> str:
     if level == "item":
         props |= {"role": {"type": "string", "enum": roles}, "dependsOn": {"type": "array", "items": text}}
     entry = {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
-    return json.dumps({"type": "object", "additionalProperties": False, "required": ["plan", key],
-                       "properties": {"plan": text, key: {"type": "array", "items": entry}}})
+    extra = {"workflow": {"type": "string", "enum": list(flows)}} if flows else {}
+    return json.dumps({"type": "object", "additionalProperties": False, "required": ["plan", key, *extra],
+                       "properties": {"plan": text, key: {"type": "array", "items": entry}, **extra}})
 
 
+AGREE = ("You work from this plan. Do you agree with it: does it meet the requirement above and can you carry on from it? "
+         "`approve` only if nothing important is missing or wrong; otherwise `revise`, saying exactly what to change.")
 VERDICT_SCHEMA = json.dumps({"type": "object", "additionalProperties": False, "required": ["verdict", "notes"],
                              "properties": {"verdict": {"type": "string", "enum": ["approve", "revise"]}, "notes": {"type": "string"}}})
+
+
+def superior(team: list[dict], emp_id: str) -> dict | None:
+    """The level above: a member's team lead, a lead's project manager, the manager's product owner; nobody above the owner."""
+    me = next((e for e in team if e["id"] == emp_id), None)
+    if not me or me["level"] == "owner":
+        return None
+    if re.search(MANAGER, f"{me['project_role']} {me['department']}", re.I):
+        return _find(team, ("owner",), emp_id)
+    if me["level"] == "specialist":
+        own = [e for e in team if e["department"] == me["department"]]
+        return _find(own, ("lead", "head"), emp_id) or _find(team, ("lead", MANAGER, "owner"), emp_id)
+    return _find(team, (MANAGER, "owner"), emp_id)
+
+
+def _below(team: list[dict], level: str, author: dict) -> list[dict]:
+    """The people the author consults and must agree with. With nobody below, the level above takes their place."""
+    others = [e for e in team if e["id"] != author["id"]]
+    if level == "project":
+        found = _find(others, (MANAGER, "lead"))
+        people = [found] if found else []
+    elif level in ("milestone", "epic", "detail"):
+        people = [e for e in others if e["level"] == "lead"]
+    else:  # a team lead and the team
+        people = [e for e in others if e["department"] == author["department"] and e["level"] == "specialist"]
+    if not people:
+        above = superior(team, author["id"]) or _find(others, SENIOR)
+        people = [above] if above else []
+    return people
 
 
 def _workflow_text(ctx, workflow_id: str) -> str:
@@ -274,12 +316,10 @@ def _brief(ctx, p, level: str, target: dict, roles: list[str], notes: str) -> st
     return "\n".join(x for x in lines if x)
 
 
-# who does a hand-over and who has to agree with it, by what the person is called or their level
+# who does a hand-over, by what the person is called or their level, and the level below that is consulted and must agree
 MANAGER, ANALYST = r"project manager|scrum", r"business (analyst|lead)"
 AUTHOR = {"project": ("owner", "lead"), "milestone": (MANAGER, "owner", "lead"), "epic": (MANAGER, "owner", "lead"),
           "detail": (ANALYST, "lead", "owner"), "item": ("lead", "owner")}
-OTHER_SIDE = {"project": (MANAGER, "lead"), "milestone": ("owner", "head"), "epic": (ANALYST, "lead"),
-              "detail": ("lead", "owner"), "item": (ANALYST, "owner")}
 
 
 def _find(team: list[dict], wanted: tuple, not_id: str = "") -> dict | None:
@@ -293,8 +333,8 @@ def _find(team: list[dict], wanted: tuple, not_id: str = "") -> dict | None:
 
 def plan_start(ctx, req: dict) -> dict:
     """`{projectId, itemId?|epicId?|milestoneId?, track?, leadId?, consultantIds?, notes?}`. Without any of them the
-    project itself is planned. Without `consultantIds` the specialists of the author's department are consulted (leads, for
-    a project, milestone or epic); an empty list skips consultation."""
+    project itself is planned. The level below the author is consulted and must agree; `consultantIds` names other members
+    for that, and cannot be empty."""
     p = studioprojects._p(ctx, req, manager=True)
     level, key, track, target = _target(p, req)
     allowed = {"item": ("draft", "ready") if track == "work" else ("draft", "ready", "approved"), "detail": ("draft", "ready"),
@@ -302,29 +342,31 @@ def plan_start(ctx, req: dict) -> dict:
     if allowed and target["status"] not in allowed:
         raise ChakraError("validation_failed", f"{target['id']} is {target['status']}: there is nothing to plan")
     before = _round(p, key)
-    if any(t["status"] != "done" for t in before):
+    asked = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
+    state, refused = _state(ctx, asked, before)
+    if state != "revise" and any(t["status"] != "done" for t in before):
         raise ChakraError("validation_failed", f"{key} is already being planned")
     team = _team(ctx, p)
     lead = _lead(team, studio._t(req, "leadId"), level, track, target)
     if "consultantIds" in req:
         wanted = set(studio._ids(req, "consultantIds")) - {lead["id"]}
-        consultants = [e for e in team if e["id"] in wanted]
-        if len(consultants) != len(wanted):
+        below = [e for e in team if e["id"] in wanted]
+        if len(below) != len(wanted):
             raise ChakraError("validation_failed", "every consultant must be a member of this project")
     else:
-        consultants = [e for e in team if e["id"] != lead["id"] and
-                       (e["level"] == "specialist" and e["department"] == lead["department"] if level in ("item", "detail") else e["level"] == "lead")]
-    wanted_side = OTHER_SIDE[level] if track in ("work", "detail") else ("owner", "head")
-    approver = _find(team, (*wanted_side, *SENIOR), lead["id"])
-    if not approver and _settings(ctx, p)["approver"] == "lead":
-        raise ChakraError("validation_failed", "no second person to agree with the plan: set the approver back to a person")
+        below = _below(team, level, lead)
+    if not below:
+        raise ChakraError("validation_failed", "somebody has to be consulted and agree: the author cannot plan alone")
     leads = sorted(f"{e['name']} ({e['id']})" for e in team if e["level"] == "lead")
     if level == "detail" and not leads:
         raise ChakraError("validation_failed", "the project has no team lead to give the story to")
 
     roles = sorted({e["project_role"] for e in team if e["project_role"]})
     notes = studio._t(req, "notes", limit=MAX_TEXT)
-    refused = _state(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}, before)[1]
+    flows = []
+    if level == "project" and not _settings(ctx, p).get("workflowId"):
+        app = next((d["app"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
+        flows = [f"{w['name']} ({w['id']})" for w in studio._rows(ctx, "workflows") if w["app"] == app and w["status"] == "active" and (w.get("kind") or "generate") == "generate"]
     brief = _brief(ctx, p, level, target, roles, "; ".join(x for x in (refused, notes) if x))  # a redo hears why it was not agreed
     name = target.get("title") or target.get("name") or p.row["name"]
     label = {"work": "", "detail": " (detail)", "qa": " (QA)", "audit": " (audit)"}[track]
@@ -339,17 +381,13 @@ def plan_start(ctx, req: dict) -> dict:
     previous = [t["id"] for t in before if t["kind"] == "plan_final"]
     draft = add("Draft plan", "plan", lead, f"{PURPOSE[track]} Write the plan with these headings:\n{template_text(ctx)}", previous)
     reviews = [add("Review plan", "consult", e, "Challenge the draft plan from your speciality: what is missing, wrong, risky or unclear, "
-                   "and what you would change. Do not simply agree.", [draft]) for e in consultants]
+                   "and what you would change. Do not simply agree.", [draft]) for e in below]
     final = add("Final plan", "plan_final", lead,
                 "Resolve the review comments and give the final plan. `plan` is the whole document in the template's headings, saying what you "
-                f"decided about each comment and why. Then, at most {MAX_NEW} entries: {LEVELS[level][3]}", [draft, *reviews],
-                output_schema=_schema(level, roles, leads), reviewer_id=approver["id"] if approver else "")
-    ids = [draft, *reviews, final]
-    if approver:
-        ids.append(add("Agree plan", "plan_approval", approver,
-                       "You receive this work. Do you agree with the plan: does it meet the requirement above and can you carry on from it? "
-                       "`approve` only if nothing important is missing or wrong; otherwise `revise`, saying exactly what to change.",
-                       [final], output_schema=VERDICT_SCHEMA))
+                f"decided about each comment and why. Then, at most {MAX_NEW} entries: {LEVELS[level][3]}"
+                + (" Also choose `workflow`: the product workflow that will make this." if flows else ""), [draft, *reviews],
+                output_schema=_schema(level, roles, leads, flows))
+    ids = [draft, *reviews, final, *(add("Agree plan", "plan_approval", e, AGREE, [final], output_schema=VERDICT_SCHEMA) for e in below)]
     sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
     if sprint:
         studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": ids})
@@ -421,14 +459,14 @@ def _approve(ctx, p, req: dict, reviewer: str, notes: str) -> dict:
     level, key, track, target = _target(p, req)
     steps = _round(p, key)
     final = _final(steps)
-    if not final or any(t["status"] != "done" for t in steps) or not final.get("output_ref"):
-        raise ChakraError("validation_failed", "the planning is not finished")
-    if final.get("review_status") == "approved":
-        raise ChakraError("validation_failed", "this plan is already approved")
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
     state, said = _state(ctx, base, steps)
     if state == "revise":
         raise ChakraError("validation_failed", f"the plan was not agreed, so it is done again (plan-start): {said}")
+    if not final or any(t["status"] != "done" for t in steps) or not final.get("output_ref"):
+        raise ChakraError("validation_failed", "the planning is not finished")
+    if final.get("review_status") == "approved":
+        raise ChakraError("validation_failed", "this plan is already approved")
     if level == "detail" and target["status"] not in ("draft", "ready"):
         raise ChakraError("validation_failed", f"{target['id']} is already {target['status']}")
     work = [t for t in _tasks(p) if level == "item" and t.get("item_id") == target["id"] and t.get("kind") not in KINDS]
@@ -466,7 +504,14 @@ def _approve(ctx, p, req: dict, reviewer: str, notes: str) -> dict:
                 row = studioprojects.item_save(sctx, base | {"title": e["title"], "description": str(e.get("description") or ""), "epicId": target["id"]})["item"]
             created.append(row["id"])
     version = studioprojects.artifact_history(ctx, base | {"path": final["output_ref"]})["versions"][0]["version"]
+    if reviewer != base.get("actorId"):
+        p.put("Backlog", p.find("Backlog", final["id"]) | {"reviewer_id": reviewer})  # the one who agreed may record the review
     studioprojects.review_add(ctx, base | {"actorId": reviewer, "taskId": final["id"], "verdict": "approved", "version": str(version), "notes": notes})
+    if level == "project":
+        chosen = re.search(r"\((WF[^()]*)\)\s*$", str(_json(_read(ctx, base, final)).get("workflow") or ""))
+        settings = _settings(ctx, p)
+        if chosen and not settings.get("workflowId") and any(w["id"] == chosen.group(1) for w in studio._rows(ctx, "workflows")):
+            vfs.write_json(ctx, f"projects/{p.id}/planning.json", settings | {"workflowId": chosen.group(1)})
     if level == "item" and track == "work":
         p.put("Items", target | {"status": "approved"})
     return {"planVersion": version, "created": created}
@@ -481,27 +526,137 @@ def plan_approve(ctx, req: dict) -> dict:
 
 
 # ---- running and watching
+def _verdicts(ctx, base: dict, steps: list[dict]) -> list[tuple[bool, str]]:
+    """(agreed, what was said) of every answered agreement of a round."""
+    out = []
+    for t in steps:
+        if t["kind"] != "plan_approval" or not t.get("output_ref"):
+            continue
+        try:
+            said = _json(_read(ctx, base, t))
+            out.append((said.get("verdict") == "approve", str(said.get("notes") or "")))
+        except (ValueError, AttributeError):
+            out.append((False, "the answer could not be read"))
+    return out
+
+
 def _state(ctx, base: dict, steps: list[dict]) -> tuple[str, str]:
-    """(none | planning | blocked | ready | revise | approved, what the AI approver said)."""
+    """(none | planning | blocked | ready | revise | approved, why it was not agreed)."""
     if not steps:
         return "none", ""
-    if any(t["status"] == "blocked" for t in steps):
+    refused = "; ".join(said for agreed, said in _verdicts(ctx, base, steps) if not agreed)
+    waiting = [t for t in steps if t["status"] != "done"]
+    if refused and (not waiting or all(t["kind"] == "plan_approval" and t["status"] == "blocked" for t in waiting)):
+        return "revise", refused
+    if any(t["status"] == "blocked" for t in waiting):
         return "blocked", ""
-    if any(t["status"] != "done" for t in steps):
-        return "planning", ""
-    if not _final(steps):
+    if waiting or not _final(steps):
         return "planning", ""
     if _final(steps).get("review_status") == "approved":
         return "approved", ""
-    check = next((t for t in steps if t["kind"] == "plan_approval"), None)
-    if check:
-        try:
-            said = _json(_read(ctx, base, check))
-            if said.get("verdict") != "approve":
-                return "revise", str(said.get("notes") or "")
-        except (ValueError, AttributeError):
-            return "revise", "the approver's answer could not be read"
     return "ready", ""
+
+
+def _repoint(ctx, p, old: list[dict], new: list[str], made: set[str]) -> None:
+    """Work waiting for a refused plan now waits for the new one."""
+    gone = {t["id"] for t in old if t["kind"] in ("plan_final", "plan_approval")}
+    for t in p.rows("Backlog"):
+        deps = [d for d in t.get("depends_on", "").split(";") if d]
+        if t["id"] not in made and t.get("kind") not in KINDS and gone & set(deps):
+            kept = [d for d in deps if d not in gone]
+            p.put("Backlog", t | {"depends_on": ";".join([*new, *kept])})
+
+
+def _again(ctx, p, base: dict, steps: list[dict], why: str) -> list[str]:
+    """The whole round once more, same people, hearing why it was not agreed."""
+    final = _final(steps)
+    own = {t["id"] for t in _tasks(p) if t.get("plan_for") == final["plan_for"] and t.get("kind") in KINDS}
+    ids: dict[str, str] = {}
+    for t in steps:
+        deps = [d for d in t.get("depends_on", "").split(";") if d]
+        if t["kind"] == "plan":
+            deps = [final["id"], *(d for d in deps if d not in own)]  # the new draft reads the refused plan
+        record = {k: t.get(k, "") for k in ("title", "kind", "plan_for", "stage", "item_id", "assignee_id", "role_id", "objective", "inputs", "output_schema", "retry_max")}
+        record["depends_on"] = [ids.get(d, d) for d in deps]
+        if t["kind"] == "plan":
+            record["inputs"] = f"{t.get('inputs', '')}\nNot agreed last time, change this: {why}"[:20000]
+        ids[t["id"]] = studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
+    if final["plan_for"].startswith("team:"):  # a team's work follows its plan; a hand-over creates nothing before approval
+        gate = [ids[t["id"]] for t in steps if t["kind"] in ("plan_final", "plan_approval")]
+        _repoint(ctx, p, steps, gate, set(ids.values()))
+    sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
+    if sprint:
+        studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
+    return list(ids.values())
+
+
+def settle(ctx, project_req: dict, task: dict) -> None:
+    """After an agreement is answered: once all have answered and one refused, redo the round, or go up a level."""
+    if task.get("kind") != "plan_approval":
+        return
+    p = studioprojects._p(ctx, project_req)
+    base = {k: project_req[k] for k in ("appId",) if k in project_req} | {"projectId": p.id, "actorId": p.row["creator_id"]}
+    steps = _round(p, task["plan_for"])
+    if any(t["kind"] == "plan_approval" and (t["status"] != "done" or not t.get("output_ref")) for t in steps):
+        return
+    why = "; ".join(said for agreed, said in _verdicts(ctx, base, steps) if not agreed)
+    if not why:
+        return
+    rounds = sum(1 for t in _tasks(p) if t.get("plan_for") == task["plan_for"] and t.get("kind") == "plan")
+    if rounds < MAX_ROUNDS:
+        _again(ctx, p, base, steps, why)
+        return
+    for t in steps:  # held: nothing that waits for the agreement may start
+        if t["kind"] == "plan_approval":
+            p.put("Backlog", t | {"status": "blocked"})
+    consult_up_task(ctx, p, base, _final(steps), f"The plan was not agreed after {rounds} rounds. The objections: {why}", hold=False)
+
+
+def need_agreed(p, task: dict) -> None:
+    """No work starts before its plan is final and agreed, or before a question it asked upward is answered."""
+    if task.get("kind") in KINDS:
+        return
+    waits = {d for d in task.get("depends_on", "").split(";") if d}
+    held = [t["id"] for t in _tasks(p) if t["id"] in waits and t.get("kind") in ("plan_final", "plan_approval", "consult_up") and t["status"] != "done"]
+    if held:
+        raise ChakraError("validation_failed", f"task {task['id']} waits for an agreed plan or an answer: {', '.join(held)}")
+
+
+# ---- up the line: whoever cannot follow the plan asks the level above
+def consult_up_task(ctx, p, base: dict, task: dict, question: str, hold: bool = True) -> str:
+    """A task for the level above to decide. With `hold` the asking task waits for the answer and reads it. Returns the new
+    task's id, or "" when there is nobody above: the task is then blocked for the person."""
+    above = superior(_team(ctx, p), task["assignee_id"])
+    row = p.find("Backlog", task["id"])
+    if not above:
+        if hold and row:
+            p.put("Backlog", row | {"status": "blocked"})
+        return ""
+    record = {"title": f"Decide: {task['title']}"[:200], "kind": "consult_up", "assignee_id": above["id"], "role_id": above["project_role_id"],
+              "item_id": task.get("item_id", ""), "stage": task.get("stage", ""), "depends_on": [d for d in task.get("depends_on", "").split(";") if d],
+              "inputs": f"Task: {task['title']}\n{task.get('objective', '')}\n\nWhat is asked of you: {question}"[:20000], "retry_max": "2",
+              "objective": "Somebody below you cannot carry on as planned. Decide what is to be done and why, and say whether the plan changes."}
+    new = studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
+    if hold and row:
+        p.put("Backlog", row | {"status": "todo", "depends_on": ";".join([*record["depends_on"], new])})
+    sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
+    if sprint:
+        studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": [new]})
+    return new
+
+
+def consult_up(ctx, req: dict) -> dict:
+    """`{projectId, taskId, question}`: ask the level above about a task; it waits for the answer."""
+    actor, kind = studio._gate(ctx, req)
+    p = studioprojects._p(ctx, req)
+    task = p.need("Backlog", req.get("taskId"), "task in the backlog")
+    studioprojects._need_owner_or_assignee(p, kind, task)
+    if task["status"] == "done":
+        raise ChakraError("validation_failed", f"task {task['id']} is already done")
+    question = studio._t(req, "question", required=True, limit=MAX_TEXT)
+    base = {k: req[k] for k in ("appId",) if k in req} | {"projectId": p.id, "actorId": p.row["creator_id"]}
+    new = consult_up_task(ctx, p, base, task, question)
+    return {"taskId": new, "forPerson": not new}
 
 
 def plan_run(ctx, req: dict) -> dict:
@@ -510,24 +665,25 @@ def plan_run(ctx, req: dict) -> dict:
     p = studioprojects._p(ctx, req, manager=True)
     key = _target(p, req)[1]
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
-    steps = _round(p, key)
-    if not steps:
+    if not _round(p, key):
         raise ChakraError("validation_failed", "start the plan first")
-    pending = [t for t in steps if t["status"] != "done"]
-    limit = int(req["max"]) if str(req.get("max") or "").isdigit() else len(pending)
-    ran = []
-    for t in pending[:limit]:
+    limit = int(req["max"]) if str(req.get("max") or "").isdigit() else 200
+    ran: list[str] = []
+    while len(ran) < limit:  # a refused round is replaced by a new one, so the list is read afresh each time
+        t = next((t for t in _round(p, key) if t["status"] != "done" and t["id"] not in ran), None)
+        if not t or _state(ctx, base, _round(p, key))[0] == "revise":
+            break
         out = lmstudio.run_task(ctx, base | {k: req[k] for k in ("harness", "model", "baseUrl") if k in req} | {"taskId": t["id"]})
         ran.append(t["id"])
         if out["status"] != "done":
             break
     steps = _round(p, key)
     state, said = _state(ctx, base, steps)
-    check = next((t for t in steps if t["kind"] == "plan_approval"), None)
     created = []
-    if state == "ready" and check and _settings(ctx, p)["approver"] == "lead":
-        approver = check["assignee_id"]
-        created = _approve(ctx, p, req, approver, f"Approved by the AI lead: {_json(_read(ctx, base, check)).get('notes', '')}"[:MAX_TEXT])["created"]
+    if state == "ready" and _settings(ctx, p)["approver"] == "lead":
+        agreed = [t for t in steps if t["kind"] == "plan_approval"]
+        notes = "; ".join(n for _, n in _verdicts(ctx, base, steps))
+        created = _approve(ctx, p, req, agreed[0]["assignee_id"], f"Agreed by the AI team: {notes}"[:MAX_TEXT])["created"]
         state = "approved"
     return {"ran": ran, "state": state, "notes": said, "created": created}
 
@@ -552,4 +708,4 @@ def plan_status(ctx, req: dict) -> dict:
 
 COMMANDS = {("studio", "plan-template"): plan_template, ("studio", "plan-settings"): plan_settings, ("studio", "plan-start"): plan_start,
             ("studio", "plan-run"): plan_run, ("studio", "plan-approve"): plan_approve, ("studio", "plan-status"): plan_status,
-            ("studio", "workflow-planning"): workflow_planning}
+            ("studio", "workflow-planning"): workflow_planning, ("studio", "consult-up"): consult_up}

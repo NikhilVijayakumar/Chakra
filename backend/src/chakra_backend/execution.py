@@ -13,7 +13,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import audit, hr, qa, studio, studiodocs, studioprojects, vfs
+from . import audit, hr, planning, qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 OUTCOME_STATUS = {"success": "done", "needs_fix": "blocked", "blocked": "blocked", "failed": "todo", "abandoned": "todo"}
@@ -86,6 +86,7 @@ def start(ctx, req: dict) -> dict:
     studioprojects._need_owner_or_assignee(p, kind, task)
     if task["status"] == "done":
         raise ChakraError("validation_failed", f"task {task['id']} is already done")
+    planning.need_agreed(p, task)
     harness = studio._one_of(studio._t(req, "harness", required=True), tuple(r for r in studio.RUNTIMES if r != "deterministic"), "harness")
     d = _dir(ctx, p)
     made = _all(ctx, p, task["id"])
@@ -152,6 +153,7 @@ def _after_success(ctx, p, task: dict, rec: dict, me: dict, out_ref: str) -> Non
     qa.close_feedback(ctx, task["id"])
     studiodocs.memory_add(ctx, me | {"taskId": task["id"], "by": task["assignee_id"], "text": f"Finished '{task['title']}' ({out_ref}): {' '.join(answer.split())[:280]}"})
     kind = task.get("kind")
+    planning.settle(ctx, {k: v for k, v in me.items() if k in ("appId", "projectId")} | {"actorId": p.row["creator_id"]}, task)
     if kind in audit.KINDS:
         audit.record(ctx, p, task, answer, log)
     elif kind == "hr_report":

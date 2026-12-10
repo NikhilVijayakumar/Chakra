@@ -22,7 +22,7 @@ ALL_APPS = ("dharma", "riddhi", "samanvaya")  # the apps that manage every studi
 LEVELS = ("director", "head", "owner", "lead", "specialist")
 SHARED = ("director", "head")  # not in any division: they take part in every division's flow of their app (heads: of their section)
 RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
-TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report")
+TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report")  # planning tasks (planning.KINDS, consult_up) have no template
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 
 

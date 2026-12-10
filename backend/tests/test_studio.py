@@ -571,7 +571,8 @@ def test_project_start_builds_ordered_assigned_tasks_and_a_running_sprint(st):
     tasks = {t["id"]: t for t in call(st, "task-list", {"projectId": out["projectId"], "scope": "all"})["data"]["tasks"]}
     a, b, c = (tasks[out["tasks"][k]] for k in "abc")
     assert [a["assignee_id"], b["assignee_id"], c["assignee_id"]] == [emps[r]["id"] for r in list(emps)[:3]]
-    assert b["depends_on"] == a["id"] and c["depends_on"] == f"{a['id']};{b['id']}" and "A short story." in a["inputs"] and "A short story." not in b["inputs"]  # only the first step carries the project input; later steps get the earlier steps' work
+    assert all(any(tasks[d]["kind"] == "plan_approval" for d in t["depends_on"].split(";")) for t in (a, b, c))  # no work before its team agreed
+    assert _work_deps(tasks, a) == [] and _work_deps(tasks, b) == [a["id"]] and _work_deps(tasks, c) == [a["id"], b["id"]] and "A short story." in a["inputs"] and "A short story." not in b["inputs"]  # only the first step carries the project input; later steps get the earlier steps' work
     assert all(t["sprint_id"] == out["sprintId"] for t in tasks.values())
     assert call(st, "sprint-list", {"projectId": out["projectId"]})["data"]["sprints"][0]["status"] == "active"
     assert call(st, "project-start", {"divisionId": div, "workflowId": wf, "name": "Story one"})["ok"] is False  # the name is taken
@@ -915,7 +916,7 @@ def test_project_memory_is_appended_and_workflow_show_lists_steps(st):
         (1, "a", "Pitch", emps[rids[0]]["id"], "in", "out", []), (2, "b", "Pitch", emps[rids[1]]["id"], "in", "out", ["a"])]
     assert [s["name"] for s in shown["stages"]] == ["Pitch"]
     pid = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "P"})["data"]["projectId"]
-    assert [t["stage"] for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]] == [stage, stage]  # a step's stage is kept on its task
+    assert {t["stage"] for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]} == {stage}  # steps and team plans keep the stage
     assert call(st, "memory-get", {"projectId": pid})["data"]["content"] == ""
     call(st, "memory-add", {"projectId": pid, "text": "The lead is a nurse.", "by": "Eva Black"})
     call(st, "memory-add", {"projectId": pid, "text": "No guns."})
@@ -1328,7 +1329,7 @@ def test_workflow_get_lists_who_may_do_each_step_and_profile_get_bundles_the_emp
     me = emps[roles[0]]["id"]
     prof = call(st, "profile-get", {"employeeId": me})["data"]
     assert prof["employee"]["id"] == me and prof["employee"]["division"] and [w["id"] for w in prof["workflows"]] == [wf]
-    assert [a["projectId"] for a in prof["assignments"]] == [pid] and prof["feedback"] == [] and prof["employee"]["tasks"]
+    assert {a["projectId"] for a in prof["assignments"]} == {pid} and prof["feedback"] == [] and prof["employee"]["tasks"]
 
 
 def test_graph_query_links_people_roles_tasks_and_filters_by_word(st):
@@ -1410,7 +1411,7 @@ def test_a_story_is_handed_over_once_and_built_part_by_part(st, lm, monkeypatch)
     one = call(st, "part-add", {"projectId": book, "part": "E1", "force": True})
     assert one["ok"], one
     shot = rows()[one["data"]["tasks"]["shot"]]
-    assert shot["depends_on"] == setup["look"] and shot["title"] == "Draw · E1" and "Mara finds the key." in shot["inputs"]
+    assert _work_deps(rows(), shot) == [setup["look"]] and shot["title"] == "Draw · E1" and "Mara finds the key." in shot["inputs"]
     assert not call(st, "part-add", {"projectId": book, "part": "E1", "force": True})["ok"]
     assert call(st, "part-add", {"projectId": book, "part": "C1", "force": True})["ok"]  # widen to the whole chapter
     info = call(st, "story-project", {"projectId": book})["data"]
@@ -1457,17 +1458,21 @@ def _agree(verdict="approve", notes="fine"):
 
 
 def _replies(started, last, said=None):
-    """A model's answers for a round: notes, then the final plan, then what the other side says."""
+    """A model's answers for a round: notes, then the final plan, then what each of those below says."""
     ids = started["tasks"]
     n = ids.index(started["finalTaskId"])
     return [*("notes" for _ in ids[:n]), last, *(said or _agree() for _ in ids[n + 1:])]
 
 
-def _run_all(st, lm, pid, started, last, said=None):
-    lm.replies = _replies(started, last, said)
-    for tid in started["tasks"]:
+def _run(st, lm, pid, ids, replies):
+    lm.replies = list(replies)
+    for tid in ids:
         out = call(st, "task-run", {"projectId": pid, "taskId": tid})
         assert out["ok"] and out["data"]["status"] == "done", out
+
+
+def _run_all(st, lm, pid, started, last, said=None):
+    _run(st, lm, pid, started["tasks"], _replies(started, last, said))
 
 
 def _tasks_of(st, pid):
@@ -1479,15 +1484,17 @@ def _one_task(st, pid):
     return {"key": "a", "title": "T", "role": role, "objective": "o", "acceptance": "", "dependsOn": []}
 
 
-def test_plan_is_drafted_reviewed_agreed_approved_and_becomes_tasks(st, lm):
+def test_plan_is_consulted_agreed_by_everyone_below_approved_and_becomes_tasks(st, lm):
     d, pid, at = _item(st)
     started = call(st, "plan-start", at)["data"]
     rows = _tasks_of(st, pid)
     steps = [rows[i] for i in started["tasks"]]
-    assert [t["kind"] for t in steps] == ["plan", *["consult"] * (len(steps) - 3), "plan_final", "plan_approval"] and len(steps) >= 4
+    assert [t["kind"] for t in steps] == ["plan", "consult", "consult", "plan_final", "plan_approval", "plan_approval"]
+    team = {e["id"] for e in d["employees"] if e["level"] == "specialist" and e["department"] == "Character"}
+    assert {t["assignee_id"] for t in steps[1:3]} == team == {t["assignee_id"] for t in steps[4:]}  # the lead consults the team, and the team agrees
     assert "## Approach" in steps[0]["objective"] and "Accepted when: works" in steps[0]["inputs"]
-    assert steps[-1]["assignee_id"] != steps[-2]["assignee_id"]  # the other side of the hand-over agrees, never the author
     assert not call(st, "plan-start", at)["ok"]  # one round at a time
+    assert not call(st, "plan-start", at | {"consultantIds": []})["ok"]
     assert "not finished" in call(st, "plan-approve", at)["error"]["message"]
 
     task = _one_task(st, pid)
@@ -1508,45 +1515,60 @@ def test_plan_is_drafted_reviewed_agreed_approved_and_becomes_tasks(st, lm):
     assert not call(st, "plan-approve", at)["ok"]  # approving twice must not create the tasks twice
 
 
-def test_a_plan_not_agreed_is_done_again_and_an_unusable_one_creates_nothing(st, lm):
+def test_one_refusal_redoes_the_round_and_after_three_it_goes_up(st, lm):
     d, pid, at = _item(st)
-    one = at | {"consultantIds": []}
-    first = call(st, "plan-start", one)["data"]
-    _run_all(st, lm, pid, first, _final([_one_task(st, pid)]), _agree("revise", "no tests"))
-    assert "no tests" in call(st, "plan-approve", at)["error"]["message"]
-    again = call(st, "plan-start", one)["data"]
-    draft = _tasks_of(st, pid)[again["tasks"][0]]
-    assert draft["depends_on"] == first["finalTaskId"] and "no tests" in draft["inputs"]  # the redo hears why
-    _run_all(st, lm, pid, again, _final([{**_one_task(st, pid), "role": "Nobody"}]))
+    started = call(st, "plan-start", at)["data"]
+    plan = _final([_one_task(st, pid)])
+    n = started["tasks"].index(started["finalTaskId"])
+    round_ = [*("notes" for _ in range(n)), plan, _agree(), _agree("revise", "no tests")]  # one agrees, one does not
+    lm.replies = round_ * 3
+    out = call(st, "plan-run", at)["data"]
+    assert (out["state"], out["created"], out["notes"]) == ("revise", [], "no tests") and len(out["ran"]) == 3 * len(round_)
+    rows = _tasks_of(st, pid)
+    drafts = sorted((t for t in rows.values() if t["kind"] == "plan"), key=lambda t: t["id"])
+    assert len(drafts) == 3 and "no tests" in drafts[1]["inputs"]  # each redo hears why
+    up = next(t for t in rows.values() if t["kind"] == "consult_up")
+    owner = next(e for e in d["employees"] if e["level"] == "owner")
+    assert up["assignee_id"] == owner["id"] and "no tests" in up["inputs"]  # the lead takes it to the level above
+    assert "not agreed" in call(st, "plan-approve", at)["error"]["message"]
+    assert call(st, "plan-start", at | {"notes": "add tests"})["ok"]
+
+
+def test_an_unusable_plan_creates_nothing(st, lm):
+    d, pid, at = _item(st)
+    started = call(st, "plan-start", at)["data"]
+    _run_all(st, lm, pid, started, _final([{**_one_task(st, pid), "role": "Nobody"}]))
     assert "Nobody" in call(st, "plan-approve", at)["error"]["message"]
-    assert len(_tasks_of(st, pid)) == len(first["tasks"]) + len(again["tasks"])
+    assert len(_tasks_of(st, pid)) == len(started["tasks"])
 
 
 def test_idea_to_milestones_epics_stories_and_a_team_lead(st, lm):
     d = make(st)["data"]
     pid = call(st, "project-create", {"name": "Top down", "divisionId": d["divisionId"]})["data"]["projectId"]
     at = {"projectId": pid}
+    lead = next(x for x in d["employees"] if x["level"] == "lead")
+    wf = call(st, "workflow-add", {"name": "Make", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tpl(st, lead["role_template_id"]), "dependsOn": []}]})["data"]["workflow"]["id"]
     call(st, "plan-settings", at | {"idea": "A thriller people finish"})
 
-    def hand_over(target, key, rows):
-        started = call(st, "plan-start", at | target | {"consultantIds": []})["data"]
+    def hand_over(target, last):
+        started = call(st, "plan-start", at | target)["data"]
         assert "A thriller people finish" in _tasks_of(st, pid)[started["tasks"][0]]["inputs"]
-        lm.replies = _replies(started, json.dumps({"plan": "p", **({key: rows} if key else rows)}))
+        lm.replies = _replies(started, json.dumps(last))
         ran = call(st, "plan-run", at | target)["data"]
         assert (ran["state"], ran["created"]) == ("ready", []), ran  # a person still has to approve
         out = call(st, "plan-approve", at | target)
         assert out["ok"], out
         return out["data"]["created"]
 
-    m = hand_over({}, "milestones", [{"name": "Beta", "goal": "usable"}])[0]
-    e = hand_over({"milestoneId": m}, "epics", [{"title": "Accounts", "goal": "people can return"}])[0]
-    w = hand_over({"epicId": e}, "items", [{"title": "Sign up", "description": "d"}])[0]
-    lead = next(x for x in d["employees"] if x["level"] == "lead")
-    hand_over({"itemId": w, "track": "detail"}, "", {"description": "in depth", "acceptance": "a", "teamLead": f"{lead['name']} ({lead['id']})"})
+    m = hand_over({}, {"plan": "p", "milestones": [{"name": "Beta", "goal": "usable"}], "workflow": f"Make ({wf})"})[0]
+    assert call(st, "plan-settings", at)["data"]["workflowId"] == wf  # the product owner chose how the product is made
+    e = hand_over({"milestoneId": m}, {"plan": "p", "epics": [{"title": "Accounts", "goal": "people can return"}]})[0]
+    w = hand_over({"epicId": e}, {"plan": "p", "items": [{"title": "Sign up", "description": "d"}]})[0]
+    hand_over({"itemId": w, "track": "detail"}, {"plan": "p", "description": "in depth", "acceptance": "a", "teamLead": f"{lead['name']} ({lead['id']})"})
     status = call(st, "plan-status", at)["data"]
     item = next(i for i in status["items"] if i["id"] == w)
     assert (item["milestone_id"], item["epic_id"], item["description"], item["lead_id"], item["status"]) == (m, e, "in depth", lead["id"], "ready")
-    work = call(st, "plan-start", at | {"itemId": w, "consultantIds": []})["data"]
+    work = call(st, "plan-start", at | {"itemId": w})["data"]
     assert _tasks_of(st, pid)[work["tasks"][0]]["assignee_id"] == lead["id"]  # the lead the story was given to plans its tasks
 
 
@@ -1555,10 +1577,10 @@ def test_qa_and_audit_have_their_own_plans_and_wait_for_the_work(st, lm):
     plan = _final([_one_task(st, pid)])
     lead = next(e["id"] for e in d["employees"] if e["level"] == "lead")
     assert "leadId" in call(st, "plan-start", at | {"track": "qa"})["error"]["message"]  # this team has no QA person: say who
-    q = call(st, "plan-start", at | {"track": "qa", "leadId": lead, "consultantIds": []})["data"]
+    q = call(st, "plan-start", at | {"track": "qa", "leadId": lead})["data"]
     _run_all(st, lm, pid, q, plan)
     assert "work plan first" in call(st, "plan-approve", at | {"track": "qa"})["error"]["message"]
-    w = call(st, "plan-start", at | {"consultantIds": []})["data"]
+    w = call(st, "plan-start", at)["data"]
     _run_all(st, lm, pid, w, plan)
     built = call(st, "plan-approve", at)["data"]["created"]
     check = call(st, "plan-approve", at | {"track": "qa"})["data"]["created"][0]
@@ -1570,39 +1592,77 @@ def test_agreement_alone_creates_the_work_only_when_the_project_says_so(st, lm):
     ai = {"appId": "app1", "actorId": specialist(d)["id"]}
     assert not call(st, "plan-settings", {"projectId": pid, "approver": "lead"}, who=ai)["ok"]
     assert call(st, "plan-settings", {"projectId": pid, "approver": "lead"})["data"] == {"approver": "lead"}
-    started = call(st, "plan-start", at | {"consultantIds": []})["data"]
+    started = call(st, "plan-start", at)["data"]
     lm.replies = _replies(started, _final([_one_task(st, pid)]))
     one = call(st, "plan-run", at | {"max": 1})["data"]
     assert (one["ran"], one["state"]) == (started["tasks"][:1], "planning")
     out = call(st, "plan-run", at)["data"]
-    assert out["state"] == "approved" and len(out["created"]) == 1
+    assert out["state"] == "approved" and len(out["created"]) == 1, out
 
 
-def test_each_team_plans_its_part_when_the_workflow_says_so(st, lm):
+def _team_flow(st):
     d = make(st)["data"]
-    emps = {e["role_template_id"]: e for e in d["employees"] if e["level"] in ("lead", "specialist")}
     chosen = [next(e for e in d["employees"] if e["level"] == "specialist" and e["department"] == dept) for dept in ("Character", "Plot")]
-    templates = [tpl(st, e["role_template_id"], title=f"Work of {e['department']}", inputSpec="the idea") for e in chosen]
+    templates = [call(st, "tasktemplate-add", {"roleTemplateId": e["role_template_id"], "title": f"Work of {e['department']}", "objective": "o",
+                                               "inputSpec": "the idea"})["data"]["task_template"]["id"] for e in chosen]
     wf = call(st, "workflow-add", {"name": "Make", "app": "kathasutra", "section": "Plot",
                                    "steps": [{"key": "a", "taskTemplateId": templates[0], "dependsOn": []}, {"key": "b", "taskTemplateId": templates[1], "dependsOn": ["a"]}]})
-    assert wf["ok"], (wf, emps)
-    wf = wf["data"]["workflow"]["id"]
+    return d, wf["data"]["workflow"]["id"]
+
+
+def test_every_team_plans_and_agrees_before_its_work(st, lm):
+    d, wf = _team_flow(st)
     assert [s["team"] for s in call(st, "workflow-show", {"workflowId": wf})["data"]["steps"]] == ["Character", "Plot"]
-    assert call(st, "workflow-planning", {"workflowId": wf})["data"]["planFirst"] is False
-    call(st, "workflow-planning", {"workflowId": wf, "planFirst": True, "template": "## Why this way"})
-    pid = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Planned teams"})["data"]
-    assert set(pid["tasks"]) == {"a", "b"}
-    rows = _tasks_of(st, pid["projectId"])
-    work = rows[pid["tasks"]["b"]]
-    final = rows[work["depends_on"].split(";")[0]]
-    assert final["kind"] == "plan_final" and "Plot" in final["title"] and pid["tasks"]["a"] in work["depends_on"]
-    draft = next(t for t in rows.values() if t["kind"] == "plan" and "Plot" in t["title"])
-    assert "## Why this way" in draft["objective"] and "Work of Plot" in draft["inputs"] and draft["depends_on"] == pid["tasks"]["a"]
+    call(st, "workflow-planning", {"workflowId": wf, "template": "## Why this way"})
+    made = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Planned teams"})["data"]
+    pid = made["projectId"]
+    rows = _tasks_of(st, pid)
+    work = rows[made["tasks"]["a"]]
+    gate = [rows[i] for i in work["depends_on"].split(";")]
+    assert [t["kind"] for t in gate] == ["plan_final", "plan_approval"]
+    draft = next(t for t in rows.values() if t["kind"] == "plan" and "Character" in t["title"])
+    assert "## Why this way" in draft["objective"] and "Work of Character" in draft["inputs"]
+    for cmd in ("task-run", "task-start"):  # whatever a screen thinks is runnable
+        assert "agreed plan" in call(st, cmd, {"projectId": pid, "taskId": work["id"], "harness": "claude" if cmd == "task-start" else "lmstudio"})["error"]["message"]
+
+    # the team refuses: the work now waits for a new round, not for the refused one
+    mine = sorted((t for t in rows.values() if t.get("plan_for") == draft["plan_for"]), key=lambda t: t["id"])
+    _run(st, lm, pid, [t["id"] for t in mine], ["draft", "notes", "final", _agree("revise", "too vague")])
+    rows = _tasks_of(st, pid)
+    waits = [rows[i] for i in rows[made["tasks"]["a"]]["depends_on"].split(";")]
+    assert [t["kind"] for t in waits] == ["plan_final", "plan_approval"] and all(t["status"] == "todo" for t in waits)
+    again = next(t for t in rows.values() if t["kind"] == "plan" and t["plan_for"] == draft["plan_for"] and t["id"] != draft["id"])
+    assert "too vague" in again["inputs"]
 
     # the same workflow builds one story of an existing project
-    item = vcall(st, "project", "item-save", {"projectId": pid["projectId"], "title": "Chapter one"})["data"]["item"]
-    run = call(st, "workflow-run", {"projectId": pid["projectId"], "workflowId": wf, "itemId": item["id"]})
+    item = vcall(st, "project", "item-save", {"projectId": pid, "title": "Chapter one"})["data"]["item"]
+    run = call(st, "workflow-run", {"projectId": pid, "workflowId": wf, "itemId": item["id"]})
     assert run["ok"], run
-    rows = _tasks_of(st, pid["projectId"])
+    rows = _tasks_of(st, pid)
     assert all(rows[i]["item_id"] == item["id"] for i in run["data"]["tasks"].values())
-    assert not call(st, "workflow-run", {"projectId": pid["projectId"], "workflowId": wf, "itemId": item["id"]})["ok"]
+    assert not call(st, "workflow-run", {"projectId": pid, "workflowId": wf, "itemId": item["id"]})["ok"]
+
+
+def test_a_deviation_goes_up_the_line_one_level_at_a_time(st, lm):
+    d, wf = _team_flow(st)
+    made = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Deviation"})["data"]
+    pid, tid = made["projectId"], made["tasks"]["a"]
+    by = {e["id"]: e for e in d["employees"]}
+    rows = _tasks_of(st, pid)
+    key = next(t["plan_for"] for t in rows.values() if t["kind"] == "plan" and "Character" in t["title"])
+    _run(st, lm, pid, sorted(i for i, t in rows.items() if t.get("plan_for") == key), ["draft", "notes", "final", _agree()])
+    lm.replies = ["DEVIATION: the idea does not say who the hero is"]
+    out = call(st, "task-run", {"projectId": pid, "taskId": tid})["data"]
+    rows = _tasks_of(st, pid)
+    up = rows[out["askedAbove"]]
+    assert out["status"] == "todo" and out["askedAbove"] in rows[tid]["depends_on"] and "who the hero is" in up["inputs"]
+    assert by[up["assignee_id"]]["level"] == "lead" and by[up["assignee_id"]]["department"] == "Character"
+    higher = call(st, "consult-up", {"projectId": pid, "taskId": up["id"], "question": "this changes the product"})["data"]
+    assert by[_tasks_of(st, pid)[higher["taskId"]]["assignee_id"]]["level"] == "owner"
+    top = call(st, "consult-up", {"projectId": pid, "taskId": higher["taskId"], "question": "only a person can say"})["data"]
+    assert top == {"taskId": "", "forPerson": True} and _tasks_of(st, pid)[higher["taskId"]]["status"] == "blocked"
+
+
+def _work_deps(tasks, row):
+    """What a task waits for besides its team's plan."""
+    return [d for d in row["depends_on"].split(";") if d and not tasks[d]["kind"].startswith(("plan", "consult"))]

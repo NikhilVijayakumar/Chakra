@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from . import audit, projects, qa, studio, studioprojects, vfs
+from . import audit, planning, projects, qa, studio, studioprojects, vfs
 from .errors import ChakraError
 
 RECORD_TASK = "Write the story record"
@@ -190,18 +190,17 @@ def part_add(ctx, req: dict) -> dict:
     first_deps = [*assembled(link["setup"]), *link["setup"][-1:], *(i for x in (told if world else told[-1:]) for i in assembled(x["tasks"])[-1:])]
     base = audit._base(req, p)
     sprint = audit._sprint(ctx, p, base, f"Part {part}")
-    ids: dict[str, str] = {}
-    for s in steps:
-        t = templates[s["taskTemplateId"]]
-        who = next((e for e in team if e["role_template_id"] == t["role_template_id"]), None)
-        if who is None:
-            raise ChakraError("validation_failed", f"step '{s['key']}': the division has no active employee for it")
-        deps = [ids[d] for d in s["dependsOn"] if d in ids] or list(dict.fromkeys(first_deps))
-        record = {"assignee_id": who["id"], "depends_on": deps, "title": f"{s.get('title') or t['title']} · {part}",
-                  "inputs": "\n\n".join(x for x in (t["input_spec"], s.get("note", ""), text) if x), **workflows.overrides(s)}
-        record["title"] = f"{s.get('title') or t['title']} · {part}"
-        ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
-    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": list(ids.values())})
+    who = {s["key"]: next((e for e in team if e["role_template_id"] == templates[s["taskTemplateId"]]["role_template_id"]), None) for s in steps}
+    lacking = next((k for k, e in who.items() if e is None), None)
+    if lacking:
+        raise ChakraError("validation_failed", f"step '{lacking}': the division has no active employee for it")
+    waits = list(dict.fromkeys(first_deps))
+    # a step with nothing before it inside this part waits for the earlier work; each team plans this part first
+    ids, made = workflows._make_tasks(
+        ctx, base, [s | {"title": f"{s.get('title') or templates[s['taskTemplateId']]['title']} · {part}", "dependsOn": [d for d in s["dependsOn"] if d in who]} for s in steps],
+        templates, who, team, planning.workflow_settings(ctx, wf["id"]), f"Part {part}:\n{text}"[:4000],
+        lambda s: (templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), text), earlier=waits)
+    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": made})
     built.append({"part": part, "tasks": list(ids.values())})
     vfs.write_json(ctx, f"projects/{p.id}/story.json", link)
     return {"projectId": p.id, "part": part, "tasks": ids}

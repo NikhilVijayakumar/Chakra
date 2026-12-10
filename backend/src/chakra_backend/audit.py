@@ -155,16 +155,13 @@ def start(ctx, req: dict) -> dict:
     base = _base(req, p)
     sprint = _sprint(ctx, p, base, f"Audit round {n}")
     mapped = step_map(ctx, p)
-    made, specialists, after = [], [], []
+    made, specialists = [], []
     flows = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["app"] == div["app"] and w["status"] == "active"
              and (w["id"] == req.get("workflowId") or not req.get("workflowId")) and {t["id"] for t in tpls} & {s["taskTemplateId"] for s in json.loads(w["steps"] or "[]")}]
-    wants = next((s for s in (planning.workflow_settings(ctx, w["id"]) for w in flows) if s["planFirst"]), None)
-    if wants:
-        doers = [who[t["id"]] for t in tpls]
-        work = [f"{t['title']}: {t['objective']}" for t in tpls]
-        made, final = planning.team_plan(ctx, base, team, doers[0]["department"], "", doers, work, [], wants["template"] or planning.template_text(ctx),
-                                         f"Audit round {n}. The steps of this project:\n{mapped}")
-        after = [final]
+    template = next((x for x in (planning.workflow_settings(ctx, w["id"])["template"] for w in flows) if x), "") or planning.template_text(ctx)
+    doers = [who[t["id"]] for t in tpls]
+    planned, after = planning.team_plan(ctx, base, team, doers[0]["department"], "", doers, [f"{t['title']}: {t['objective']}" for t in tpls], [], template,
+                                     f"Audit round {n}. The steps of this project:\n{mapped}")
     for t in sorted((t for t in tpls if t["kind"] == "audit"), key=lambda t: t["id"]):
         aimed = [i for i, x in tasks.items() if does[i] & set(studio._split(t["reviews"])) and x["status"] == "done" and x.get("output_ref")]
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": [*after, *aimed], "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
@@ -173,10 +170,10 @@ def start(ctx, req: dict) -> dict:
     for t in (t for t in tpls if t["kind"] == "audit_report"):
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": specialists, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
         made.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
-    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": made})
-    data["rounds"].append({"n": n, "at": qa._now(), "tasks": made, "issues": [], "verdict": ""})
+    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": [*planned, *made]})
+    data["rounds"].append({"n": n, "at": qa._now(), "tasks": [*planned, *made], "issues": [], "verdict": ""})
     _save(ctx, p, data)
-    return {"projectId": p.id, "round": n, "sprintId": sprint, "auditTasks": made}
+    return {"projectId": p.id, "round": n, "sprintId": sprint, "auditTasks": made, "planTasks": planned}
 
 
 def _json(answer: str) -> dict:

@@ -152,9 +152,9 @@ def overrides(s: dict) -> dict:
     return {col: s[key] for key, col in (("title", "title"), ("stage", "stage"), ("objective", "objective"), ("output", "output_schema")) if s.get(key)}
 
 
-def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None) -> tuple[dict, list[str]]:
-    """The tasks of a workflow's steps, in order; with `planFirst`, each team (department) of each stage plans before its
-    first task. Returns (step key -> task id, every task made, plans included)."""
+def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None, earlier: list[str] = ()) -> tuple[dict, list[str]]:
+    """The tasks of a workflow's steps, in order; each team (department) of each stage plans and agrees before its first
+    task. Returns (step key -> task id, every task made, plans included)."""
     def part(s: dict) -> tuple[str, str] | None:
         t = templates[s["taskTemplateId"]]
         if "deterministic" in t["runtimes"].split(";"):  # plain code has nothing to plan
@@ -164,18 +164,18 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
     template = settings["template"] or planning.template_text(ctx)
     ids: dict[str, str] = {}
     made: list[str] = []
-    plans: dict[tuple, str] = {}
+    plans: dict[tuple, list[str]] = {}
     for s in steps:
-        group = part(s) if settings["planFirst"] else None
+        group = part(s)
         if group and group not in plans:
             mine = [x for x in steps if part(x) == group]
             work = [f"{x.get('title') or templates[x['taskTemplateId']]['title']}: {x.get('objective') or templates[x['taskTemplateId']]['objective']}. "
                     f"Input: {templates[x['taskTemplateId']]['input_spec'] or 'none'}. Output: {x.get('output') or templates[x['taskTemplateId']]['output_schema'] or 'text'}" for x in mine]
-            before = [ids[d] for x in mine for d in x["dependsOn"] if d in ids]
+            before = [*(ids[d] for x in mine for d in x["dependsOn"] if d in ids), *earlier]
             added, plans[group] = planning.team_plan(ctx, base, team, group[1], group[0], [who[x["key"]] for x in mine], work, list(dict.fromkeys(before)), template, brief)
             made += added
         t = templates[s["taskTemplateId"]]
-        record = {"assignee_id": who[s["key"]]["id"], "depends_on": [*([plans[group]] if group else []), *(ids[d] for d in s["dependsOn"])],
+        record = {"assignee_id": who[s["key"]]["id"], "depends_on": [*(plans[group] if group else []), *(ids[d] for d in s["dependsOn"]), *(() if s["dependsOn"] else earlier)],
                   "inputs": "\n\n".join(x for x in inputs(s) if x), **(extra or {}), **overrides(s)}
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
         made.append(ids[s["key"]])
