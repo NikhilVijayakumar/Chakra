@@ -101,7 +101,7 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
     const source = opts.dataSource?.((e as { sender?: unknown })?.sender)
     if (source) body.dataSource = source
     const [group, command] = OPS[op as Op]
-    const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, op === 'studio.taskRun' || op === 'studio.planRun' || op === 'studio.portraitGenerate' ? 900_000 : LONG_OPS.has(op as Op) ? 180_000 : 30_000)
+    const go = (): Promise<Envelope<unknown>> => runCli(cliPath, group, command, body, op === 'studio.taskRun' || op === 'studio.planRun' || op === 'studio.sprintRun' || op === 'studio.portraitGenerate' ? 900_000 : LONG_OPS.has(op as Op) ? 180_000 : 30_000)
     let r: Envelope<unknown>
     if (op === 'sync.run' || op === 'attendance.sync' || op === 'project.sync') { // several apps opening at once share one running sync instead of queueing one each
       const key = op + JSON.stringify(body)

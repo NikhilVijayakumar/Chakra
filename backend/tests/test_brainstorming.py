@@ -66,3 +66,31 @@ def test_workflow_can_pin_employee_and_rejects_another_divisions_assignment(st):
     assert _tasks_of(st, made["projectId"])[made["tasks"]["first"]]["assignee_id"] == assigned["id"]
     assert call(st, "workflow-update", wf | {"steps": [step | {"assigneeId": ""}]})["ok"]
     assert call(st, "project-start", wf | {"name": "Resolve by role", "divisionId": second["divisionId"]})["ok"]
+
+
+def test_defined_brainstorm_workflow_assigns_roles_and_records_actual_contributors(st, lm):
+    division, pid, target = _item(st)
+    first, second = division["employees"][:2]
+    steps = [
+        {"key": "ideas", "taskTemplateId": tpl(st, first["role_template_id"], title="Propose options")},
+        {"key": "recommend", "taskTemplateId": tpl(st, second["role_template_id"], title="Recommend an option"), "dependsOn": ["ideas"]},
+    ]
+    config = {"app": "kathasutra", "kind": "brainstorm", "steps": steps}
+    flow = call(st, "workflow-add", config | {"name": "Explore options"})["data"]["workflow"]["id"]
+    later = call(st, "workflow-add", config | {"name": "Separate exploration"})["data"]["workflow"]["id"]
+    wf = {"workflowId": flow}
+    picked = call(st, "workflow-get", wf | {"divisionId": division["divisionId"]})["data"]
+    assert [p["employeeId"] for p in picked["participants"]] == [first["id"], second["id"]]
+    assert picked["contributors"] == []
+    run = call(st, "workflow-run", target | wf)
+    assert run["ok"], run
+    ids = run["data"]["tasks"]
+    assert run["data"]["allTasks"] == list(ids.values())
+    assert not call(st, "task-run", {"projectId": pid, "taskId": ids["recommend"]})["ok"]
+    _run(st, lm, pid, list(ids.values()), ["Several approaches", "A recommendation based on the approaches"])
+    from test_studio import vcall
+    assert vcall(st, "project", "plan-list", {"projectId": pid})["data"]["items"][0]["status"] == "draft"
+    history = call(st, "workflow-get", wf)["data"]
+    assert {e["employeeId"] for e in history["contributors"]} == {first["id"], second["id"]}
+    assert [s["runs"][0]["employeeId"] for s in history["steps"]] == [first["id"], second["id"]]
+    assert call(st, "workflow-get", {"workflowId": later})["data"]["contributors"] == []

@@ -13,7 +13,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import audit, hr, planning, qa, studio, studiodocs, studioprojects, vfs
+from . import audit, delivery, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 OUTCOME_STATUS = {"success": "done", "needs_fix": "blocked", "blocked": "blocked", "failed": "todo", "abandoned": "todo"}
@@ -91,6 +91,8 @@ def start(ctx, req: dict) -> dict:
     session_run = brainstorming.run_config(ctx, p, task, req)
     if session_run:
         req = req | {"model": session_run["model"] or req.get("model")}
+    if (task.get("kind") or "").startswith("vani_") or task.get("validation_rules") == "vani-repair-review":
+        raise ChakraError("validation_failed", "this Vani step checks product records: run it with task-run")
     harness = studio._one_of(studio._t(req, "harness", required=True), tuple(r for r in studio.RUNTIMES if r != "deterministic"), "harness")
     d = _dir(ctx, p)
     made = _all(ctx, p, task["id"])
@@ -137,7 +139,11 @@ def finish(ctx, req: dict) -> dict:
     vfs.write_json(ctx, f"{_dir(ctx, p)}/{eid}.json", rec)
     me = _me(req, p, task)
     parts = [f"started {_iso(rec['startedAt'])}", f"ended {_iso(end)}"] + [f"{lbl} {tok[k]}" for lbl, k in (("in", "in"), ("out", "out"), ("cache read", "cacheRead"), ("cache write", "cacheWrite")) if tok[k] is not None]
-    studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rec["harness"], "model": model or "", "outcome": outcome, "outputRef": studio._t(req, "outputRef", limit=300), "durationS": str(dur),
+    ref = studio._t(req, "outputRef", limit=300)
+    quality = ""
+    if ref and outcome == "success":
+        quality = str(qa.score(qa.measure(studioprojects.artifact_read(ctx, me | {"path": ref})["content"], None, ref.endswith(".json"))))
+    studioprojects.worklog_add(ctx, me | {"quality": quality, "taskId": task["id"], "runtime": rec["harness"], "model": model or "", "outcome": outcome, "outputRef": studio._t(req, "outputRef", limit=300), "durationS": str(dur),
                                           "tokens": "" if tok["total"] is None else str(tok["total"]), "tokensIn": "" if tok["in"] is None else str(tok["in"]), "tokensOut": "" if tok["out"] is None else str(tok["out"]),
                                           "startedAt": _iso(rec["startedAt"]), "endedAt": _iso(end), "summary": studio._t(req, "summary", limit=500), "note": "; ".join(parts + [f"tokens: {source}"]), "harnessRef": rec["id"]})
     status = OUTCOME_STATUS[outcome]
@@ -157,6 +163,9 @@ def _after_success(ctx, p, task: dict, rec: dict, me: dict, out_ref: str) -> Non
     qa.close_feedback(ctx, task["id"])
     studiodocs.memory_add(ctx, me | {"taskId": task["id"], "by": task["assignee_id"], "text": f"Finished '{task['title']}' ({out_ref}): {' '.join(answer.split())[:280]}"})
     kind = task.get("kind")
+    planframe.on_done(ctx, p, task, answer, me)
+    messages.on_done(ctx, p, task, answer)
+    delivery.on_done(ctx, p, task, answer)
     planning.settle(ctx, {k: v for k, v in me.items() if k in ("appId", "projectId")} | {"actorId": p.row["creator_id"]}, task)
     if kind in audit.KINDS:
         audit.record(ctx, p, task, answer, log)

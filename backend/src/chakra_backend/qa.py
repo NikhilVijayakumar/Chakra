@@ -19,7 +19,9 @@ from .errors import ChakraError
 
 SOURCES = ("user", "agent", "qa", "audit")
 CATEGORIES = ("quality", "format", "consistency", "truncation", "missing", "genre", "missed", "other")
-FEEDBACK_STATUS = ("open", "applied", "dismissed")
+FEEDBACK_STATUS = ("open", "in_progress", "submitted", "escalated", "applied", "dismissed")
+FEEDBACK_PRIORITY = ("critical", "high", "medium", "low")
+UNRESOLVED = FEEDBACK_STATUS[:4]
 PLACEHOLDER = re.compile(r"\b(TODO|TBD|lorem ipsum|as an ai\b|\[insert|\[\.\.\.\]|xxx+)", re.I)
 MIN_CHARS = 200
 
@@ -168,7 +170,7 @@ def record_signoff(ctx, p, task: dict, answer: str, run: dict) -> dict:
 # ---- feedback: kept in the studio, outside every project
 def lessons(ctx, emp_id: str, task_template_id: str, task_id: str, limit: int = 1500) -> str:
     """Open feedback an employee should act on in this task: notes on this very task (from a QA rework), then on this person or this kind of task."""
-    rows = [r for r in studio._rows(ctx, "feedback") if r["status"] == "open" and r["source"] in SOURCES
+    rows = [r for r in studio._rows(ctx, "feedback") if r["status"] in UNRESOLVED and r["source"] in SOURCES
             and (r["task_id"] == task_id or r["employee_id"] == emp_id and (not r["task_template_id"] or r["task_template_id"] == task_template_id)
                  or not r["employee_id"] and r["task_template_id"] and r["task_template_id"] == task_template_id)]
     rows.sort(key=lambda r: (r["task_id"] != task_id, r["created_at"]), reverse=False)
@@ -186,7 +188,7 @@ def close_feedback(ctx, task_id: str) -> int:
     """A task passed its checks again: the feedback that was written about this very task has been acted on."""
     n = 0
     for r in studio._rows(ctx, "feedback"):
-        if r["task_id"] == task_id and r["status"] == "open":
+        if r["task_id"] == task_id and r["status"] == "open" and r["priority"] != "critical":  # a critical note is closed only by a verified correction or a person
             studio._save(ctx, "feedback", {**r, "status": "applied"})
             n += 1
     return n
@@ -207,7 +209,8 @@ def feedback_add(ctx, req: dict) -> dict:
         "task_id": studio._t(req, "taskId"), "run_id": studio._t(req, "runId"), "source": studio._one_of(studio._t(req, "source") or "user", SOURCES, "source"),
         "author": studio._t(req, "author", limit=200) or str(req.get("actorId") or "owner"), "rating": "" if rating in (None, "") else str(rating),
         "category": studio._one_of(studio._t(req, "category") or "other", CATEGORIES, "category"), "text": studio._t(req, "text", required=True, limit=2000),
-        "status": "open", "created_at": _now()}
+        "status": "open", "created_at": _now(), "priority": studio._one_of(studio._t(req, "priority") or "medium", FEEDBACK_PRIORITY, "priority"),
+        "expected": studio._t(req, "expected", limit=2000), "assigned_to": emp["id"] if emp else "", "attempts": "0"}
     if not (rec["employee_id"] or rec["task_template_id"] or rec["skill_ids"]):
         raise ChakraError("validation_failed", "feedback must name an employee, a task template or a skill")
     rec["id"] = writes.next_id(ctx.db, content)

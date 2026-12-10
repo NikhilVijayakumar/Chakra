@@ -11,7 +11,7 @@ import re
 
 from pathlib import Path
 
-from . import qa, studio, studiodocs, studioprojects, vfs
+from . import messages, planframe, qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 CONTEXT_TOKENS = 40000  # what the local models are run with
@@ -19,6 +19,34 @@ ANSWER_TOKENS = 6000  # kept free for the reply
 MEMORY_CHARS = 4000  # the newest part of the project memory a brief carries
 CHARS_PER_TOKEN = 3  # a cautious estimate for mixed text
 CUT = "\n[... cut to fit the context ...]"
+
+
+# Planning steps have no task template, so their skill comes with the step's kind. `skills/<kind>.md` in the studio replaces one.
+PLAN_SKILLS = {
+    "plan": ("Draft a plan", """- Start from the requirement, not from what is easy: restate the objective and what is out of scope.
+- Write what you considered, what you chose and why, so a reader can see how you think and correct it.
+- Split the work so that each part has one owner, one deliverable and a way to check it. A milestone is an outcome; an epic delivers part of a milestone; a story is one usable result with acceptance criteria; a task is one person's single step.
+- Name what you need from another team, in what form and by when, and what you hand over to whom.
+- List assumptions and open questions instead of inventing an answer."""),
+    "consult": ("Review a plan", """- Do not simply agree. Check it from your speciality: missing requirements, wrong assumptions, risks, work nobody owns, tasks too big to verify.
+- Check the hand-overs: does your part receive what it needs, and does the next team get what it needs?
+- Each comment says what is wrong, why it matters and what to change."""),
+    "plan_fill": ("Fit the standard plan to this input", """- Answer from the input only; quote names, numbers and limits exactly.
+- Short entries, one fact each. Do not repeat the standard plan.
+- If the input does not say something the work needs, list it as missing instead of inventing it."""),
+    "plan_final": ("Finalise a plan and fill the backlog", """- Answer every review comment: what you changed, or why you did not.
+- The entries you list become the backlog. Each needs a clear title, an outcome that can be checked and the right role.
+- Order them by dependency; depend on another entry only when its output is really needed.
+- Keep entries small and few: do not repeat what already exists and do not add work the requirement does not ask for."""),
+    "plan_approval": ("Agree a plan", """- Approve only if you can start your part from it today and it meets the requirement.
+- Revise for what would make the result wrong or leave you blocked, not for style. Say exactly what to change."""),
+    "consult_up": ("Decide for the level below", """- Decide; do not return the question. Say what to do, why, and whether the plan changes.
+- If it changes the work of another team, say which team and what they now receive."""),
+    "correction": ("Correct your work", """- Fix what the feedback names and nothing else; keep the format and everything that was right.
+- If the feedback cannot be met, say why instead of pretending."""),
+    "verification": ("Verify a correction", """- Check the named problem first, then that nothing else changed for the worse.
+- Never approve while the problem is still there."""),
+}
 
 
 def _cut(text: str, limit: int) -> str:
@@ -119,10 +147,10 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": dep["output_ref"]})["content"]
         earlier.append([f"{dep['title']} ({dep['output_ref']})", text])
 
-    independent = task.get("kind") == "brainstorm_ideate"
+    independent = task.get("kind") == "brainstorm_ideate" or (task.get("brainstorm_workflow_id") and not task.get("depends_on"))
     memory = "" if independent else studiodocs.memory_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id}).strip()
     lessons = [] if independent else qa.lessons(ctx, emp["id"], task.get("task_template_id", ""), task["id"])
-
+    inbox = [] if independent else messages.inbox(ctx, p, task)
     rules_text = (vfs.read(ctx, genre_rules_file(ctx, pack["id"])) or "").strip()
     if not rules_text:
         warnings.append(f"genre '{pack['name']}' has no rules text (run asset-import)")
@@ -140,6 +168,11 @@ def build(ctx, p, task: dict, req: dict) -> dict:
             skill_texts.append([skills[sid]["name"], text.strip(), sid])
         else:
             warnings.append(f"skill '{skills[sid]['name']}' has no text (run asset-import)")
+
+    kind = "plan_fill" if planframe.is_fill(task) else task.get("kind") or ""
+    if kind in PLAN_SKILLS:
+        title, text = PLAN_SKILLS[kind]
+        skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, kind)) or text).strip(), kind])
 
     sections: dict = {}  # what each part of the prompt is and how long, for the run log
 
@@ -171,6 +204,9 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         if lessons:
             out += f"\n# Feedback to act on\n{lessons}\n"
             sections["user"].append(["Feedback to act on", len(lessons)])
+        if inbox:
+            out += f"\n# Messages for you\n{inbox}\n"
+            sections["user"].append(["Messages", len(inbox)])
         for title, text in earlier_t:
             out += f"\n# Earlier work: {title}\n{text}\n"
             sections["user"].append([f"Earlier work: {title}", len(text)])

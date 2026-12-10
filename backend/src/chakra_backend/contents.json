@@ -468,7 +468,15 @@
         "category",
         "text",
         "status",
-        "created_at"
+        "created_at",
+        "priority",
+        "expected",
+        "assigned_to",
+        "resolution",
+        "verification",
+        "version",
+        "fix_task_id",
+        "attempts"
       ],
       "writable": true,
       "direct_write": false,

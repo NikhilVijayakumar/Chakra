@@ -4,7 +4,8 @@ Chakra gives the harness the task brief on standard input, in an empty work fold
 so the run is the employee's work and nothing else (a plain `claude` loads about 40,000 tokens of the owner's setup for a one-word answer; isolated it loads 3,000).
 Chakra times the run itself. Tokens come from what the harness reports; a number the harness does not report is None, never 0.
 `tokens.total` is everything the model processed: for Claude input + output + both cache counts; for Codex input (cache already inside it) + output; for Antigravity its own total.
-Model names come from the harness when it says (Claude); otherwise they are the model asked for. OpenCode is not here yet: its run stream carries no usage (read it with `opencode session export`).
+Model names come from the harness when it says (Claude, OpenCode); otherwise they are the model asked for. OpenCode's run stream carries no usage, so its answer and tokens
+are read from `opencode session export` after the run.
 """
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from pathlib import Path
 
 from .errors import ChakraError
 
-HARNESSES = ("claude", "codex", "agy")
+HARNESSES = ("opencode", "agy", "claude", "codex")
+DENY_ALL = '{"permission":{"*":"deny"}}'  # OpenCode allows every tool by default; this file in the empty work folder turns them all off
 MAX_ARG = 30000  # a Windows command line holds about 32,000 characters; Claude and Codex read the prompt from standard input, Antigravity takes it as an argument
 
 
@@ -80,29 +82,57 @@ def parse_agy(out: str) -> dict:
             "apiMs": int(r["duration_seconds"] * 1000) if isinstance(r.get("duration_seconds"), (int, float)) else None, "turns": _n(r.get("num_turns")), "reportedCostUsd": None, "costBasis": ""}
 
 
-def command(harness: str, model: str, work: Path, prompt: str) -> tuple[list[str], str | None]:
+def parse_opencode(export: str) -> dict:
+    try:
+        data = json.loads(export)
+        info = data["info"]
+        replies = [m for m in data["messages"] if m.get("type") == "assistant"]
+        last = replies[-1]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ChakraError("runtime_error", "OpenCode gave no reply") from None
+    if last.get("error"):
+        raise ChakraError("runtime_error", f"OpenCode failed: {str(last['error'].get('message') or last['error'].get('type'))[:300]}")
+    u = info.get("tokens") or {}
+    cache = u.get("cache") or {}
+    i, o, r, cr, cw = (_n(x) for x in (u.get("input"), u.get("output"), u.get("reasoning"), cache.get("read"), cache.get("write")))
+    parts = [x for x in (i, o, r, cr, cw) if x is not None]
+    model = info.get("model") or {}
+    return {"answer": "".join(c.get("text", "") for c in last.get("content") or [] if c.get("type") == "text").strip(),
+            "model": "/".join(x for x in (model.get("providerID"), model.get("id")) if x) or None, "sessionId": info.get("id"),
+            "tokens": _tokens(i, o, cr, cw, r, sum(parts) if parts else None), "apiMs": None, "turns": len(replies), "reportedCostUsd": info.get("cost"), "costBasis": ""}
+
+
+def command(harness: str, model: str, work: Path, prompt: str, web: bool = False) -> tuple[list[str], str | None]:
     """The command line and what goes to its standard input. Raises when the harness is not installed."""
-    exe = shutil.which({"claude": "claude", "codex": "codex", "agy": "agy"}[harness])
+    exe = shutil.which({"claude": "claude", "codex": "codex", "agy": "agy", "opencode": "opencode"}[harness])
     if not exe:
         raise ChakraError("runtime_error", f"{harness} is not installed or not on the PATH")
     m = ["--model", model] if model else []
+    if web and harness not in ("claude", "codex"):
+        raise ChakraError("validation_failed", "web research runs on claude or codex: Antigravity cannot be limited to web search")
+    if harness == "opencode":
+        (work / "opencode.json").write_text(DENY_ALL, encoding="utf-8")
+        return [exe, "run", "--standalone", "--format", "json", *m], prompt
     if harness == "claude":  # no tools, no skills, no MCP, only project settings (there are none in the empty folder): the owner's own setup stays out
-        return [exe, "-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence",
+        tools = ["--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch"] if web else ["--tools", ""]
+        return [exe, "-p", "--output-format", "stream-json", "--verbose", *tools, "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence",
                 "--setting-sources", "project", *m], prompt
     if harness == "codex":
-        return [exe, "exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--ephemeral", "-s", "read-only", "-C", str(work), *(["-m", model] if model else []), "-"], prompt
+        # web: search only, with the shell off, so a hostile page cannot make it read local files
+        extra = ["--disable", "shell_tool", "--disable", "unified_exec", "-c", 'web_search="live"'] if web else []
+        return [exe, "exec", *extra, "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--ephemeral", "-s", "read-only", "-C", str(work), *(["-m", model] if model else []), "-"], prompt
     if len(prompt) > MAX_ARG:
         raise ChakraError("validation_failed", f"the brief is {len(prompt):,} characters; Antigravity takes it as an argument and fits {MAX_ARG:,}. Use claude or codex for this task")
     return [exe, "-p", prompt, "--output-format", "stream-json", *m], None
 
 
-PARSERS = {"claude": parse_claude, "codex": parse_codex, "agy": parse_agy}
+PARSERS = {"claude": parse_claude, "codex": parse_codex, "agy": parse_agy, "opencode": parse_opencode}
 
 
-def execute(harness: str, prompt: str, model: str, work: Path, timeout: float) -> dict:
+def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, web: bool = False) -> dict:
     """One run: the normalised record plus `elapsedMs`, measured by Chakra. The work folder is empty so no project file or setting is picked up."""
     work.mkdir(parents=True, exist_ok=True)
-    cmd, stdin = command(harness, model, work, prompt)
+    cmd, stdin = command(harness, model, work, prompt, web)
     t0 = time.monotonic()
     try:
         done = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, timeout=timeout, stdin=None if stdin is not None else subprocess.DEVNULL)
@@ -112,7 +142,17 @@ def execute(harness: str, prompt: str, model: str, work: Path, timeout: float) -
         raise ChakraError("runtime_error", f"cannot start {harness}: {e}") from e
     elapsed = int((time.monotonic() - t0) * 1000)
     try:
-        rec = PARSERS[harness](done.stdout)
+        out = done.stdout
+        if harness == "opencode":
+            events = _events(out)
+            error = next((e.get("error") or {} for e in events if e.get("type") == "error"), None)
+            if error is not None:
+                raise ChakraError("runtime_error", f"OpenCode failed: {str(error.get('message') or error.get('type'))[:300]}")
+            session = next((e["sessionID"] for e in events if e.get("sessionID")), "")
+            if not session:
+                raise ChakraError("runtime_error", "OpenCode started no session")
+            out = subprocess.run([cmd[0], "session", "export", session], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, timeout=120, stdin=subprocess.DEVNULL).stdout
+        rec = PARSERS[harness](out)
     except ChakraError:
         if done.returncode:
             raise ChakraError("runtime_error", f"{harness} exited {done.returncode}: {(done.stderr or done.stdout)[-300:].strip()}") from None

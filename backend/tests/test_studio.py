@@ -8,7 +8,8 @@ import pytest
 
 from chakra_backend.localsheets import LocalSheets, RoutingSheets
 from chakra_backend import portraits
-from chakra_backend import vfs
+from chakra_backend import studioprojects, vfs
+from chakra_backend.errors import ChakraError
 from chakra_backend.studio import studio_root
 
 OWNER = {"appId": "app1", "actorId": "e1"}
@@ -595,7 +596,13 @@ class FakeLmStudio:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.requests.append(body)
                 text = outer.replies.pop(0) if outer.replies else "{}"
-                data = json.dumps({"model": body["model"] + "-q4", "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": outer.finishes.pop(0) if outer.finishes else "stop"}], "usage": {"total_tokens": 100}}).encode()
+                model, finish = body["model"] + "-q4", outer.finishes.pop(0) if outer.finishes else "stop"
+                if body.get("stream"):  # the runner streams: server-sent chunks, the last one with the usage
+                    sse = lambda o: b"data: " + json.dumps(o).encode() + b"\n\n"  # noqa: E731
+                    data = (sse({"model": model, "choices": [{"delta": {"content": text}, "finish_reason": None}]}) + sse({"model": model, "choices": [{"delta": {}, "finish_reason": finish}]})
+                            + sse({"model": model, "choices": [], "usage": {"total_tokens": 100}}) + b"data: [DONE]\n\n")
+                else:
+                    data = json.dumps({"model": model, "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": finish}], "usage": {"total_tokens": 100}}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -1649,8 +1656,8 @@ def test_a_deviation_goes_up_the_line_one_level_at_a_time(st, lm):
     pid, tid = made["projectId"], made["tasks"]["a"]
     by = {e["id"]: e for e in d["employees"]}
     rows = _tasks_of(st, pid)
-    key = next(t["plan_for"] for t in rows.values() if t["kind"] == "plan" and "Character" in t["title"])
-    _run(st, lm, pid, sorted(i for i, t in rows.items() if t.get("plan_for") == key), ["draft", "notes", "final", _agree()])
+    key = next(t["plan_for"] for t in rows.values() if t["kind"] == "plan_final" and "Character" in t["title"])
+    _run(st, lm, pid, sorted(i for i, t in rows.items() if t.get("plan_for") == key), [_answers(), _agree()])
     lm.replies = ["DEVIATION: the idea does not say who the hero is"]
     out = call(st, "task-run", {"projectId": pid, "taskId": tid})["data"]
     rows = _tasks_of(st, pid)
@@ -1663,6 +1670,150 @@ def test_a_deviation_goes_up_the_line_one_level_at_a_time(st, lm):
     assert top == {"taskId": "", "forPerson": True} and _tasks_of(st, pid)[higher["taskId"]]["status"] == "blocked"
 
 
+def _answers(about="A hero returns home"):
+    return json.dumps({"this_input_is_about": about, "must_keep": ["the hero is nine"], "missing_or_assumed": [],
+                       "risks": [{"task": "a", "risk": "tone drifts", "do": "keep it gentle"}], "change_to_standard_plan": "none"})
+
+
+def test_the_standard_plan_comes_from_the_workflow_and_the_lead_only_fits_it_to_the_input(st, lm):
+    d, wf = _team_flow(st)
+    stages = call(st, "workflow-planning", {"workflowId": wf})["data"]["stages"]
+    assert not call(st, "workflow-planning", {"workflowId": wf, "guidance": {"nowhere": "x"}})["ok"]
+    call(st, "workflow-planning", {"workflowId": wf, "guidance": {"": "Never kill the dog.", **{s["id"]: "Stage rule." for s in stages}}})
+    made = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Framed"})["data"]
+    pid = made["projectId"]
+    rows = _tasks_of(st, pid)
+    gate = [rows[i] for i in rows[made["tasks"]["a"]]["depends_on"].split(";")]
+    assert [t["kind"] for t in gate] == ["plan_final", "plan_approval"]
+    mine = [t for t in rows.values() if t.get("plan_for") == gate[0]["plan_for"]]
+    assert len(mine) == 2  # one answer and one check, not draft, reviews, final and agreements
+
+    def plan_of(task_id):
+        ref = _tasks_of(st, pid)[task_id]["output_ref"]
+        return call(st, "artifact-read", {"projectId": pid, "path": ref})["data"]["content"]
+
+    _run(st, lm, pid, [gate[0]["id"]], [_answers()])
+    plan = plan_of(gate[0]["id"])
+    for part in ("A hero returns home", "- the hero is nine", "tone drifts → keep it gentle", "## Who does what, in order", "## Deliverables", "Never kill the dog."):
+        assert part in plan, part
+    _run(st, lm, pid, [gate[1]["id"]], [_agree("revise", "the age is missing")])
+    assert "the hero is nine" in lm.requests[-1]["messages"][1]["content"]  # the check reads the joined plan
+    rows = _tasks_of(st, pid)
+    again = [rows[i] for i in rows[made["tasks"]["a"]]["depends_on"].split(";")]
+    assert [t["kind"] for t in again] == ["plan_final", "plan_approval"] and again[0]["id"] != gate[0]["id"]
+    assert "the age is missing" in again[0]["inputs"]
+    _run(st, lm, pid, [t["id"] for t in again], [_answers("Second try"), _agree()])
+    assert "Second try" in plan_of(again[0]["id"]) and "## Who does what, in order" in plan_of(again[0]["id"])
+    out = call(st, "task-run", {"projectId": pid, "taskId": made["tasks"]["a"]})
+    assert out["ok"] and "Second try" in lm.requests[-1]["messages"][1]["content"]  # the work reads the agreed plan
+
+
 def _work_deps(tasks, row):
     """What a task waits for besides its team's plan."""
     return [d for d in row["depends_on"].split(";") if d and not tasks[d]["kind"].startswith(("plan", "consult"))]
+
+
+def test_a_big_team_plans_and_a_failed_start_leaves_nothing_and_planners_have_a_skill(st, monkeypatch):
+    d = make(st)["data"]
+    emps = d["employees"]
+    tt = call(st, "tasktemplate-add", {"roleTemplateId": emps[0]["role_template_id"], "title": "Long step", "objective": "o" * 3900, "inputSpec": "i" * 3900,
+                                       "runtimes": "lmstudio"})["data"]["task_template"]["id"]
+    wf = call(st, "workflow-add", {"name": "Big", "app": "kathasutra", "steps": [{"key": f"s{i}", "taskTemplateId": tt} for i in range(4)]})["data"]["workflow"]["id"]
+    req = {"divisionId": d["divisionId"], "workflowId": wf, "name": "Big one"}
+
+    real, made = studioprojects.task_add, []
+
+    def fail_third(ctx, r):
+        made.append(1)
+        if len(made) == 3:
+            raise ChakraError("validation_failed", "boom")
+        return real(ctx, r)
+    monkeypatch.setattr(studioprojects, "task_add", fail_third)
+    assert not call(st, "project-start", req)["ok"]
+    assert call(st, "project-list")["data"]["projects"] == []
+    monkeypatch.setattr(studioprojects, "task_add", real)
+
+    out = call(st, "project-start", req)  # the same name is free again, and the long task list fits
+    assert out["ok"], out
+    pid = out["data"]["projectId"]
+    fill = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["kind"] == "plan_final")
+    brief = call(st, "task-brief", {"projectId": pid, "taskId": fill["id"]})["data"]
+    assert "# Skill: Fit the standard plan to this input" in brief["system"] and "# Standard plan" in brief["user"]
+
+
+def test_correction_is_verified_before_it_replaces_the_work_and_messages_are_signed(st, lm):
+    d, pid, task, spec = work(st)
+    run = lambda tid: call(st, "task-run", {"projectId": pid, "taskId": tid})["data"]  # noqa: E731
+    lm.replies = ['{"title": "weak", "beats": [1]}']
+    path = run(task["id"])["outputRef"]
+    read = lambda: call(st, "artifact-read", {"projectId": pid, "path": path})["data"]["content"]  # noqa: E731
+    note = call(st, "feedback-add", {"employeeId": spec["id"], "projectId": pid, "taskId": task["id"], "text": "Beat two is missing.", "priority": "critical"})["data"]["feedback"]
+    status = lambda: next(f for f in call(st, "feedback-list", {})["data"]["items"] if f["id"] == note["id"])["status"]  # noqa: E731
+    assert "critical" in call(st, "review-add", {"projectId": pid, "taskId": task["id"], "verdict": "approved"})["error"]["message"]
+
+    fix, check = call(st, "feedback-correct", {"projectId": pid, "feedbackId": note["id"]})["data"]["tasks"]
+    lm.replies = ['{"title": "better", "beats": [1, 2]}', '{"verdict": "revise", "notes": "Beat two is thin."}']
+    run(fix)
+    assert status() == "submitted" and "weak" in read()  # submitted is not adopted
+    run(check)
+    assert status() == "in_progress" and "weak" in read()  # refused: a second correction opened
+
+    tasks = call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"]
+    fix2, check2 = (next(t["id"] for t in tasks if t["kind"] == k and t["status"] == "todo") for k in ("correction", "verification"))
+    brief = call(st, "task-brief", {"projectId": pid, "taskId": fix2})["data"]
+    assert "# Skill: Correct your work" in brief["system"]
+    lm.replies = ['{"title": "good", "beats": [1, 2]}', '{"verdict": "approve", "notes": "Gone."}']
+    run(fix2)
+    run(check2)
+    assert status() == "applied" and "good" in read()
+
+    sent = call(st, "message-list", {"projectId": pid})["data"]["messages"]
+    assert sent and all(m["text"].endswith(f"— {m['from']['name']}, {m['from']['role']}") and m["from"]["role"] for m in sent)
+
+
+def test_a_sprint_stops_at_its_limit_and_leaves_what_needs_a_person(st, lm):
+    d, pid, task, spec = work(st)
+    sprint = call(st, "sprint-create", {"projectId": pid, "name": "S", "start": "2026-01-01", "end": "2026-01-02"})["data"]["sprint"]["id"]
+    person = call(st, "task-add", {"projectId": pid, "record": {"title": "Choose the cover", "assignee_id": spec["id"], "runtimes": "human"}})["data"]["task"]["id"]
+    second = call(st, "task-add", {"projectId": pid, "record": {"title": "Next", "assignee_id": spec["id"]}})["data"]["task"]["id"]
+    call(st, "task-plan", {"projectId": pid, "sprintId": sprint, "taskIds": [task["id"], person, second]})
+    call(st, "sprint-start", {"projectId": pid, "sprintId": sprint})
+    assert not call(st, "sprint-limits", {"projectId": pid, "tokens": -1})["ok"]
+    assert not call(st, "sprint-limits", {"projectId": pid, "harness": "gpt"})["ok"]
+    set_ = call(st, "sprint-limits", {"projectId": pid, "tokens": 100, "harness": "lmstudio"})["data"]
+    assert set_["settings"]["tokens"] == 100.0 and set_["harnesses"][:5] == ["lmstudio", "opencode", "agy", "claude", "codex"]
+
+    lm.replies = ['{"title": "T", "beats": [1]}']
+    out = call(st, "sprint-run", {"projectId": pid})["data"]
+    assert [r["taskId"] for r in out["ran"]] == [task["id"]] and out["stoppedBy"] == "tokens" and out["used"]["tokens"] == 100
+    assert any("needs you" in w for w in out["waiting"]) and len(lm.requests) == 1
+
+    estimate = call(st, "sprint-estimate", {"projectId": pid})["data"]
+    assert estimate["tasksWithoutHistory"] == 1  # no history for this kind: unknown, not zero (the person's task is not counted)
+    report = call(st, "sprint-report", {"projectId": pid})["data"]
+    row = report["tasks"][0]
+    assert report["tasksDone"] == 1 and 0 <= row["quality"] <= 100 and row["seconds"] >= 0 and row["tokens"] == 100 and row["harness"] == "lmstudio"
+    assert call(st, "benchmarks", {})["data"]["rows"][0]["runs"] == 1
+
+
+def test_opencode_runs_with_every_tool_denied_and_is_read_from_its_session(tmp_path, monkeypatch):
+    from chakra_backend import harness
+    export = json.dumps({"info": {"id": "ses_1", "model": {"providerID": "p", "id": "m"}, "tokens": {"input": 10, "output": 5, "reasoning": 1, "cache": {"read": 2, "write": 0}}},
+                         "messages": [{"type": "user"}, {"type": "assistant", "content": [{"type": "reasoning", "text": "hm"}, {"type": "text", "text": "OK"}]}, {"type": "idle"}]})
+    seen = []
+
+    def fake(cmd, **kw):
+        seen.append(cmd[1:3])
+        return type("R", (), {"returncode": 0, "stderr": "", "stdout": export if cmd[1] == "session" else '{"type":"step","sessionID":"ses_1"}'})()
+    monkeypatch.setattr(harness.shutil, "which", lambda name: name)
+    monkeypatch.setattr(harness.subprocess, "run", fake)
+    out = harness.execute("opencode", "brief", "p/m", tmp_path, 5)
+    assert (out["answer"], out["model"], out["tokens"]["total"]) == ("OK", "p/m", 18)
+    assert json.loads((tmp_path / "opencode.json").read_text())["permission"] == {"*": "deny"} and seen == [["run", "--standalone"], ["session", "export"]]
+
+
+def test_a_list_of_every_other_cli_harness_also_allows_antigravity():
+    from chakra_backend import delivery, studio
+    task = {"runtimes": "lmstudio;claude;codex;opencode;human"}
+    assert delivery.choose(task, {"harness": "agy", "model": ""}, {}) == ("agy", "")
+    assert studio.runtimes_of("claude") == ["claude"] and studio.runtimes_of("") == []

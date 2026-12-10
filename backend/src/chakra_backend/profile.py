@@ -57,22 +57,46 @@ def workflow_get(ctx, req: dict) -> dict:
     out = workflows.workflow_show(ctx, {k: req[k] for k in ("appId", "actorId", "workflowId", "divisionId") if k in req})
     m = _of(ctx)
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
-    done: dict[str, list] = {}  # who did what so far: the work log rows of every project, by the task template of the step
+    brainstorm = wf.get("kind") == workflows.BRAINSTORM
+    done: dict[str, list] = {}
     for pr in studio._rows(ctx, "studio_projects"):
         p = studioprojects._p(ctx, {"projectId": pr["id"]}, write=False)
-        tpl = {t["id"]: t.get("task_template_id", "") for t in [*p.rows("Backlog"), *p.rows("Archive")]}
+        if req.get("divisionId") and brainstorm and pr["division_id"] != req["divisionId"]:
+            continue
+        tasks = [*p.rows("Backlog"), *p.rows("Archive")]
+        keys = {t["id"]: t.get("workflow_step_key", "") for t in tasks if t.get("brainstorm_workflow_id") == wf["id"]} if brainstorm else {
+            t["id"]: t.get("task_template_id", "") for t in tasks if not t.get("brainstorm_workflow_id")
+        }
         for w in p.rows("WorkLog"):
+            key = keys.get(w["task_id"])
+            if not key:
+                continue
             e = m["virtual_employees"].get(w["employee_id"], {})
-            done.setdefault(tpl.get(w["task_id"], ""), []).append({
+            done.setdefault(key, []).append({
                 "project": pr["name"], "projectId": pr["id"], "employeeId": w["employee_id"], "employee": e.get("name", ""), "outcome": w["outcome"], "runtime": w["runtime"],
                 "model": w["model"], "durationS": float(w["duration_s"] or 0), "tokensIn": int(float(w["tokens_in"] or 0)), "tokensOut": int(float(w["tokens_out"] or 0)), "at": w["at"]})
     for st, raw in zip(out["steps"], _steps(wf)):
         t = m["task_templates"].get(raw["taskTemplateId"], {})
-        st["runs"] = sorted(done.get(raw["taskTemplateId"], []), key=lambda r: r["at"], reverse=True)[:10]
+        st["runs"] = sorted(done.get(raw["key"] if brainstorm else raw["taskTemplateId"], []), key=lambda r: r["at"], reverse=True)[:10]
         st["agents"] = [{"id": e["id"], "name": e["name"], "divisionId": e["division_id"]} for e in m["virtual_employees"].values()
                         if e["role_template_id"] == t.get("role_template_id") and e["status"] == "active" and e["app"] == wf["app"]]
         st["skillIds"] = studio._split(t.get("skill_ids", ""))
         st["roleTemplateId"] = t.get("role_template_id", "")
+    if brainstorm:
+        roster = {}
+        for step in out["steps"]:
+            who = step["who"]
+            key = who["id"] if who else step["assigneeId"] or step["roleTemplateId"]
+            entry = roster.setdefault(key, {"employeeId": who["id"] if who else step["assigneeId"],
+                                            "name": who["name"] if who else "", "role": step["role"], "steps": []})
+            entry["steps"].append(step["key"])
+        out["participants"] = list(roster.values())
+        contributors = {}
+        for runs in done.values():
+            for run in runs:
+                if run["outcome"] == "success":
+                    contributors[run["employeeId"]] = {"employeeId": run["employeeId"], "name": run["employee"]}
+        out["contributors"] = list(contributors.values())
     return out
 
 
