@@ -1420,3 +1420,22 @@ def test_a_story_is_handed_over_once_and_built_part_by_part(st, lm, monkeypatch)
     assert not call(st, "part-add", {"projectId": book, "part": "world", "force": True})["ok"]  # not a game division
     text = story.slice_of(call(st, "story-show", {"app": "kathasutra", "storyId": sid})["data"]["story"], "E2")
     assert "Mara opens the door." in text and "Mara has the key" in text and "Dev" not in text  # only who is in the part
+
+
+def test_milestones_and_work_items_are_for_ai_projects_only(st):
+    d = make(st)["data"]
+    pid = call(st, "project-create", {"name": "Planned", "divisionId": d["employees"][0]["division_id"]})["data"]["projectId"]
+    at = {"projectId": pid}
+    m = vcall(st, "project", "milestone-save", {**at, "name": "Beta", "goal": "usable"})["data"]["milestone"]
+    w = vcall(st, "project", "item-save", {**at, "title": "Login", "milestoneId": m["id"]})["data"]["item"]
+    assert (m["status"], w["status"], w["milestone_id"]) == ("open", "draft", m["id"])
+    # a change keeps what it does not carry
+    w2 = vcall(st, "project", "item-save", {**at, "itemId": w["id"], "status": "approved"})["data"]["item"]
+    assert w2 == {**w, "status": "approved"}
+    assert vcall(st, "task", "add", {**at, "record": {"title": "T", "item_id": w["id"]}})["data"]["task"]["item_id"] == w["id"]
+    assert not vcall(st, "task", "add", {**at, "record": {"title": "T", "item_id": "W999"}})["ok"]
+    assert [i["tasks"] for i in vcall(st, "project", "plan-list", at)["data"]["items"]] == [1]
+    assert not vcall(st, "project", "item-save", {**at, "title": "x", "milestoneId": "M999"})["ok"]
+    # a call that is not from Riddhi is refused
+    for cmd in ("plan-list", "milestone-save", "item-save"):
+        assert st.call("project", cmd, {**OWNER, **at, "name": "x", "title": "x"})["error"]["code"] == "not_applicable"

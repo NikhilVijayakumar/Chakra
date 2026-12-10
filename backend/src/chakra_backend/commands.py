@@ -61,6 +61,9 @@ COMMANDS = {
     ("attendance", "status"): attendance.status, ("attendance", "sync"): attendance.sync, ("attendance", "init-year"): attendance.init_year,
     ("google", "status"): googleuser.status, ("google", "signin"): googleuser.signin, ("google", "signout"): googleuser.signout,
     **projects.COMMANDS,
+    # AI employee projects only (Riddhi): refused for company projects
+    ("project", "plan-list"): studioprojects.plan_list, ("project", "milestone-save"): studioprojects.milestone_save,
+    ("project", "item-save"): studioprojects.item_save,
     # every studio command runs confined to the calling app's own studio (the CLI on this machine, with no app, is unconfined)
     **{k: studio.scoped(v) for k, v in {**studio.COMMANDS, **studioprojects.COMMANDS, **studiodocs.COMMANDS, **profile.COMMANDS, **qa.COMMANDS, **audit.COMMANDS, **execution.COMMANDS, **hr.COMMANDS, **porting.COMMANDS, **workflows.COMMANDS, **briefs.COMMANDS, **lmstudio.COMMANDS, **portraits.COMMANDS, **story.COMMANDS, **bundle.COMMANDS}.items()},
     ("config", "get"): config_get, ("config", "set"): config_set,
