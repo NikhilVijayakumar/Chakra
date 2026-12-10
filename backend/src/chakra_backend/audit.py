@@ -16,7 +16,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import planning, projects, qa, studio, studioprojects, vfs
+from . import planning, projects, qa, studio, studioprojects, vani_quality, vfs
 from .errors import ChakraError
 
 KINDS = ("audit", "audit_report")
@@ -142,6 +142,10 @@ def start(ctx, req: dict) -> dict:
     if len(data["rounds"]) >= MAX_ROUNDS and not req.get("force"):
         raise ChakraError("validation_failed", f"{MAX_ROUNDS} audit rounds are done; the owner decides what is left (force=true runs another)")
     n = len(data["rounds"]) + 1
+    targets = None
+    if vani_quality.is_project(ctx, p):  # a Vani audit is paired with its workflow, starts only on finished work, and is bound to those versions
+        req = {**req, "workflowId": vani_quality.audit_workflow(ctx, p, tasks, req.get("workflowId"))["id"]}
+        targets = vani_quality.audit_targets(ctx, p, {i: t for i, t in tasks.items() if t.get("kind") not in (*planning.KINDS, "consult_up")}, data)
     team = studio.team_of(ctx, div)
     tpls = [t for t in _audit_templates(ctx, p, req) if (not studio._split(t["genres"]) or pack["id"] in studio._split(t["genres"]))]
     from .workflows import step_assignee
@@ -160,10 +164,10 @@ def start(ctx, req: dict) -> dict:
     made, specialists = [], []
     flows = [w for w in studio._rows(ctx, "workflows") if w.get("kind") == "audit" and w["app"] == div["app"] and w["status"] == "active"
              and (w["id"] == req.get("workflowId") or not req.get("workflowId")) and {t["id"] for t in tpls} & {s["taskTemplateId"] for s in json.loads(w["steps"] or "[]")}]
-    template = next((x for x in (planning.workflow_settings(ctx, w["id"])["template"] for w in flows) if x), "") or planning.template_text(ctx)
+    settings = next((x for x in (planning.workflow_settings(ctx, w["id"]) for w in flows) if x["template"] or x["guidance"]), {})
     doers = [who[t["id"]] for t in tpls]
-    planned, after = planning.team_plan(ctx, base, team, doers[0]["department"], "", doers, [f"{t['title']}: {t['objective']}" for t in tpls], [], template,
-                                     f"Audit round {n}. The steps of this project:\n{mapped}")
+    planned, after = planning.team_plan(ctx, base, team, doers[0]["department"], "", [(t, who[t["id"]]) for t in tpls], [],
+                                        f"Audit round {n}. The steps of this project:\n{mapped}", settings)
     for t in sorted((t for t in tpls if t["kind"] == "audit"), key=lambda t: t["id"]):
         aimed = [i for i, x in tasks.items() if does[i] & set(studio._split(t["reviews"])) and x["status"] == "done" and x.get("output_ref")]
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": [*after, *aimed], "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
@@ -173,7 +177,7 @@ def start(ctx, req: dict) -> dict:
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": specialists, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
         made.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": [*planned, *made]})
-    data["rounds"].append({"n": n, "at": qa._now(), "tasks": [*planned, *made], "issues": [], "verdict": ""})
+    data["rounds"].append({"n": n, "at": qa._now(), "tasks": [*planned, *made], "issues": [], "verdict": ""} | ({} if targets is None else {"targets": targets}))
     _save(ctx, p, data)
     return {"projectId": p.id, "round": n, "sprintId": sprint, "auditTasks": made, "planTasks": planned}
 
@@ -193,7 +197,13 @@ def record(ctx, p, task: dict, answer: str, run: dict) -> dict:
            "by": {"employeeId": task["assignee_id"], "role": run["employee"]["role"]}, "harness": {"runtime": run["runtime"], "model": run["model"]}}
     data["findings"] = [f for f in data["findings"] if f["taskId"] != task["id"]] + [row]
     opened = []
-    if task["kind"] == "audit_report" and rnd and row["verdict"] != "pass":
+    if task["kind"] == "audit_report" and vani_quality.is_project(ctx, p):
+        wrong = vani_quality.findings(ctx, p, task, answer)
+        if wrong:
+            raise ChakraError("validation_failed", " ".join(wrong))
+        if rnd and row["verdict"] != "pass" and not rnd.get("repairs"):
+            opened = vani_quality.open_repairs(ctx, p, rnd, row["issues"])
+    elif task["kind"] == "audit_report" and rnd and row["verdict"] != "pass":
         opened = [i for x in row["issues"] for i in _open_issue(ctx, p, rnd["n"], x)]
     if rnd:
         rnd["issues"] += opened
@@ -261,6 +271,8 @@ def _feedback(ctx, p, n: int, target: dict, sev: str, what: str, fix: str, tasks
 
 def apply_fixes(ctx, p, req: dict | None = None) -> list[str]:
     """A fix that is done and verified by its own work replaces the weak output: same path, new version, so every task that reads it sees the fix."""
+    if vani_quality.is_project(ctx, p):
+        return []  # Vani adopts a repair only through its verifier
     data = _load(ctx, p)
     tasks = _tasks(p)
     out = []
@@ -291,7 +303,8 @@ def status(ctx, req: dict) -> dict:
     data = _load(ctx, p)
     tasks = _tasks(p)
     rounds = [r | {"done": sum(tasks.get(i, {}).get("status") == "done" for i in r["tasks"]), "total": len(r["tasks"]), "open": [i for i in r["tasks"] if tasks.get(i, {}).get("status") != "done"]} for r in data["rounds"]]
-    return {"rounds": rounds, "findings": data["findings"], "applied": data["applied"]}
+    ready = {"ready": vani_quality.ready(ctx, p, data, tasks)} if vani_quality.is_project(ctx, p) else {}
+    return {"rounds": rounds, "findings": data["findings"], "applied": data["applied"], **ready}
 
 
 def record_cmd(ctx, req: dict) -> dict:

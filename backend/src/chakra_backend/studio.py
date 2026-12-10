@@ -22,8 +22,15 @@ ALL_APPS = ("dharma", "riddhi", "samanvaya")  # the apps that manage every studi
 LEVELS = ("director", "head", "owner", "lead", "specialist")
 SHARED = ("director", "head")  # not in any division: they take part in every division's flow of their app (heads: of their section)
 RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
-TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report")  # planning tasks (planning.KINDS, consult_up) have no template
+TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report",
+              "vani_dialogue_submit", "vani_dialogue_verify", "vani_evidence", "vani_repair_evidence")  # planning tasks (planning.KINDS, consult_up) have no template
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
+
+
+def runtimes_of(listed: str) -> list[str]:
+    """A task's allowed runtimes. A list naming every other CLI harness was written before agy (Antigravity CLI) ran here: it allows agy too."""
+    names = [r for r in listed.split(";") if r]
+    return [*names, "agy"] if {"claude", "codex", "opencode"} <= set(names) and "agy" not in names else names
 
 
 # ---- where things live

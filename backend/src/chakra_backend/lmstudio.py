@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, brainstorming, briefs, harness, hr, planning, qa, studio, studiodocs, studioprojects, vfs
+from . import audit, brainstorming, briefs, delivery, harness, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -92,20 +92,35 @@ def _save_run(ctx, p, rec: dict) -> str:
     return rec["id"]
 
 
+VANI_CODE = (*vani_dialogue.KINDS, vani_production.KIND, vani_quality.MEDIA_FIX)  # plain code asking the Vani CLI
+
+
+def _vani(ctx, p, task: dict, req: dict) -> dict:
+    if task["kind"] == vani_quality.MEDIA_FIX:
+        return vani_quality.media_repair(ctx, p, task, req)
+    if task["kind"] == vani_production.KIND:
+        return vani_production.run(ctx, p, task, req, studio._get(ctx, "task_templates", task["task_template_id"], "task template")["tools"])
+    return vani_dialogue.run(ctx, p, task, req)
+
+
 def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
     """A QA check: plain code measures the outputs this task waits for. No model, so no prompt; the report is the task's output."""
     me = {k: req[k] for k in ("appId",) if k in req} | {"projectId": p.id, "actorId": task["assignee_id"]}
     emp = studio._get(ctx, "virtual_employees", task["assignee_id"], "employee")
     role = studio._get(ctx, "role_templates", emp["role_template_id"], "role template")
+    code = task.get("kind") in VANI_CODE
+    if code:  # a refusal from Vani leaves the task as it was, ready to run again
+        product = _vani(ctx, p, task, me | {"variables": req.get("variables")})
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
     t0 = time.monotonic()
-    report = hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me)
+    report = product | {"score": 100, "failures": 0, "checked": 1, "failed": []} if code else hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me)
     path = f"{task['id']}/{_slug(task['title'])}.json"
-    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": json.dumps(report, ensure_ascii=False, indent=1), "reason": f"deterministic checks: score {report['score']}, {report['failures']} failures"})
+    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": json.dumps(product if code else report, ensure_ascii=False, indent=1), "reason": f"deterministic checks: score {report['score']}, {report['failures']} failures"})
     summary = f"{report['checked']} outputs measured, score {report['score']}, {report['failures']} failed measures"
     studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": "deterministic", "model": "qa-measures", "outcome": "success", "outputRef": path, "summary": summary,
                                           "durationS": f"{time.monotonic() - t0:.1f}", "tokens": "0"})
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "done", "output_ref": path}})
+    messages.on_done(ctx, p, task, summary)
     studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task["assignee_id"], "text": f"QA measures for '{task['title']}': {summary}."})
     log = {"taskId": task["id"], "title": task["title"], "taskTemplateId": task.get("task_template_id", ""), "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]},
            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "runtime": "deterministic", "model": "qa-measures", "endpoint": "", "temperature": 0, "timeoutS": 0, "structuredOutput": False,
@@ -127,8 +142,9 @@ def run_task(ctx, req: dict) -> dict:
         _, kind = studioprojects._actor(ctx, req)
         studioprojects._need_owner_or_assignee(p, kind, task)
         req = req | {"harness": session_run["harness"], "model": session_run["model"] or req.get("model")}
-    runtimes = [r for r in task.get("runtimes", "").split(";") if r]
-    if "deterministic" in runtimes:
+    runtimes = studio.runtimes_of(task.get("runtimes", ""))
+    candidate = vani_quality.before_run(ctx, p, task) if vani_quality.is_project(ctx, p) else None
+    if "deterministic" in runtimes or task.get("kind") in VANI_CODE:
         return _run_deterministic(ctx, p, task, req)
     rt = studio._one_of(studio._t(req, "harness") or RUNTIME, (RUNTIME, *harness.HARNESSES), "harness")  # lmstudio, or a CLI harness run by Chakra
     if runtimes and rt not in runtimes:
@@ -148,7 +164,7 @@ def run_task(ctx, req: dict) -> dict:
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
 
     fmt = _json_schema(brief["schema"])
-    messages = [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["user"]}]
+    chat = [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["user"]}]
     attempts = int(task.get("retry_max") or 2) + 1
     tokens, started, answer, findings, used = 0, time.monotonic(), "", [], model
     began = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -164,7 +180,7 @@ def run_task(ctx, req: dict) -> dict:
         for n in range(1, attempts + 1):
             t0 = time.monotonic()
             if rt == RUNTIME:
-                body = {"model": model, "messages": messages, "temperature": temperature}
+                body = {"model": model, "messages": chat, "temperature": temperature}
                 if session_run:
                     body["max_tokens"] = session_run["remaining"]["tokens"] - prompt_tokens
                 if fmt:
@@ -194,16 +210,18 @@ def run_task(ctx, req: dict) -> dict:
                     findings = [error.message]
             if session_run and (tokens > session_run["remaining"]["tokens"] or time.monotonic() - started > session_run["remaining"]["durationS"]):
                 findings = [*findings, "the run exceeded the remaining brainstorming budget"]
+            if not findings and not deviated and task.get("kind") == "audit_report" and vani_quality.is_project(ctx, p):
+                findings = vani_quality.findings(ctx, p, task, answer)
             if cut:  # the model ran out of tokens in the middle of its answer
                 findings = [*findings, "the answer was cut off: the model ran out of tokens before it finished"]
             dur = round(time.monotonic() - t0, 1)
             log["attempts"].append({"n": n, "durationS": dur, "model": used, "finishReason": finish, "cutOff": cut, "usage": u, "stats": stats, **extra,
-                                    "sentMessages": len(messages), "sent": messages[-2:] if n > 1 else [], "answer": answer, "findings": findings})
+                                    "sentMessages": len(chat), "sent": chat[-2:] if n > 1 else [], "answer": answer, "findings": findings})
             studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": answer,
                                                     "reason": f"{rt} {used} attempt {n}: " + ("passed the checks" if not findings else "; ".join(findings))[:300]})
             if not findings:
                 break
-            messages += [{"role": "assistant", "content": answer},
+            chat += [{"role": "assistant", "content": answer},
                          {"role": "user", "content": "Your answer has these problems:\n- " + "\n- ".join(findings) + "\nAnswer again in the same output format, fixing them."}]
     except ChakraError as e:  # the model could not be used: record it, hand the task back
         log.update(outcome="failed", status="todo", error=e.message, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[])
@@ -223,8 +241,10 @@ def run_task(ctx, req: dict) -> dict:
         return {"taskId": task["id"], "runId": _save_run(ctx, p, log), "outcome": "blocked", "status": status, "attempts": n, "model": used, "outputRef": path,
                 "findings": [], "tokens": tokens, "promptVersion": brief["promptVersion"], "warnings": brief["warnings"], "askedAbove": asked}
     outcome = "success" if not findings else "needs_fix"
+    quality = qa.score(qa.measure(answer, log, path.endswith(".json")))  # the form of what was generated; judged quality is the QA sign-off
+    log["quality"] = quality
     studioprojects.worklog_add(ctx, me | {
-        "taskId": task["id"], "runtime": rt, "model": used, "outcome": outcome, "inputVersions": brief["promptVersion"], "outputRef": path,
+        "quality": str(quality), "taskId": task["id"], "runtime": rt, "model": used, "outcome": outcome, "inputVersions": brief["promptVersion"], "outputRef": path,
         "validation": "ok" if not findings else "; ".join(findings), "retries": str(n - 1), "durationS": f"{time.monotonic() - started:.3f}", **_sheet(log, began),
         "summary": f"{'answered' if not findings else 'answered, checks still failing'} in {n} attempt{'s' if n > 1 else ''}"})
     status = "done" if not findings else "blocked"  # done goes to review; blocked waits for the owner or another harness
@@ -236,7 +256,12 @@ def run_task(ctx, req: dict) -> dict:
         studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task.get("assignee_id", ""), "text": f"Finished '{task['title']}' ({path}): {gist}"})
     log.update(outcome=outcome, status=status, model=used, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=findings, error="")
     run_id = _save_run(ctx, p, log)
+    review = task.get("validation_rules") == vani_quality.REPAIR_REVIEW
     if not findings:
+        if not review:
+            planframe.on_done(ctx, p, task, answer, me)
+            messages.on_done(ctx, p, task, answer)
+            delivery.on_done(ctx, p, task, answer)
         planning.settle(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}, task)
     if task.get("kind") in audit.KINDS and not findings:  # the audit's answer opens issues in the backlog
         audit.record(ctx, p, task, answer, log)
@@ -246,7 +271,11 @@ def run_task(ctx, req: dict) -> dict:
         audit.apply_fixes(ctx, p, req)
     if task.get("kind") == "qa_review" and not findings:  # a specialist's notes go to the people whose work it checked
         qa.record_review(ctx, p, task, answer, log)
-    if task.get("kind") == "qa_signoff" and not findings:  # the QA lead's verdict is kept with who gave it, on which harness, and when; a rework verdict holds the stage
+    if review and not findings:  # Vani's repair verifier decides whether the candidate replaces the audited version
+        if vani_quality.finish_review(ctx, p, task, answer, candidate, {k: req[k] for k in ("appId",) if k in req} | {"projectId": p.id}) != "pass":
+            status, outcome = "todo", "needs_fix"
+            studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status}})
+    elif task.get("kind") == "qa_signoff" and not findings:  # the QA lead's verdict is kept with who gave it, on which harness, and when; a rework verdict holds the stage
         so = qa.record_signoff(ctx, p, task, answer, log)
         if so["verdict"] != "pass":
             status, outcome = "blocked", "needs_fix"

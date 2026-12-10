@@ -15,9 +15,10 @@ from .errors import ChakraError
 
 MAX_FIELD = 20000  # characters in one text field of a task
 STUDIO_TASK = ["task_template_id", "objective", "depends_on", "inputs", "output_schema", "acceptance", "validation_rules", "runtimes",
-               "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id", "plan_for"]
+               "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id", "plan_for",
+               "brainstorm_workflow_id", "workflow_step_key"]
 WORKLOG = ["id", "task_id", "employee_id", "runtime", "model", "input_versions", "output_ref", "validation", "retries", "duration_s", "tokens", "blockers", "at", "note",
-           "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out"]
+           "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out", "quality"]
 REVIEWS = ["id", "task_id", "artifact_path", "version", "reviewer_id", "verdict", "notes", "at"]
 # planning above tasks, for AI employees only: a milestone groups work items (what agile calls a story; "story" is narrative here)
 MILESTONES = ["id", "name", "goal", "due", "status"]
@@ -108,6 +109,15 @@ def _need_owner_or_assignee(p: projects.P, kind: str, task: dict) -> None:
 
 
 # ---- projects
+def discard(ctx, pid: str) -> None:
+    """Remove every trace of a project that could not be set up (studio rows only, nothing remote)."""
+    ctx.db.rollback()
+    for table, col in (("project_rows", "project_id"), ("docs", "project_id"), ("artifact_versions", "project_id"),
+                       ("c_studio_project_members", "project_id"), ("c_studio_projects", "id")):
+        ctx.db.execute(f"DELETE FROM {table} WHERE {col}=?", (pid,))
+    ctx.db.commit()
+
+
 def project_create(ctx, req: dict) -> dict:
     actor = studio._owner(ctx, req)
     name = studio._t(req, "name", required=True, limit=80)
@@ -277,7 +287,7 @@ def worklog_add(ctx, req: dict) -> dict:
     row = {c: studio._t(req, k, limit=4000) for c, k in (("runtime", "runtime"), ("model", "model"), ("input_versions", "inputVersions"), ("output_ref", "outputRef"),
                                                         ("validation", "validation"), ("retries", "retries"), ("duration_s", "durationS"), ("tokens", "tokens"),
                                                         ("blockers", "blockers"), ("note", "note"), ("outcome", "outcome"), ("summary", "summary"),
-                                                        ("harness_ref", "harnessRef"), ("started_at", "startedAt"), ("ended_at", "endedAt"), ("tokens_in", "tokensIn"), ("tokens_out", "tokensOut"))}
+                                                        ("harness_ref", "harnessRef"), ("started_at", "startedAt"), ("ended_at", "endedAt"), ("tokens_in", "tokensIn"), ("tokens_out", "tokensOut"), ("quality", "quality"))}
     # who did it (employee), with what (harness and model), what they did, and how it ended: the record a workflow is improved from
     row["runtime"] = studio._one_of(row["runtime"] or studio._t(req, "runtime", required=True), studio.RUNTIMES, "runtime")
     row["outcome"] = studio._one_of(row["outcome"] or studio._t(req, "outcome", required=True), OUTCOMES, "outcome")
@@ -349,6 +359,9 @@ def review_add(ctx, req: dict) -> dict:
         raise ChakraError("forbidden", "only the owner or a lead may review an artifact")
     elif not studio._t(req, "artifactPath"):
         raise ChakraError("validation_failed", "taskId or artifactPath is required")
+    if task and verdict == "approved" and any(f["project_id"] == p.id and f["task_id"] == task["id"] and f["priority"] == "critical" and f["status"] not in ("applied", "dismissed")
+                                              for f in studio._rows(ctx, "feedback")):
+        raise ChakraError("validation_failed", f"task {task['id']} has unresolved critical feedback")
     row = {"id": projects._next(p.ctx, p.id, "RV", "Reviews"), "task_id": task["id"] if task else "", "artifact_path": studio._t(req, "artifactPath"),
            "version": studio._t(req, "version"), "reviewer_id": actor, "verdict": verdict, "notes": studio._t(req, "notes", limit=8000), "at": str(int(ctx.now()))}
     p.put("Reviews", row)
@@ -374,7 +387,7 @@ def _versions(ctx, p: projects.P, rel: str) -> list[dict]:
     return [{"version": r["version"], "commit": hashlib.sha1(r["body"].encode("utf-8")).hexdigest()[:12], "reason": r["reason"], "at": r["at"]} for r in rows]
 
 
-def artifact_save(ctx, req: dict) -> dict:
+def artifact_save(ctx, req: dict, *, commit: bool = True) -> dict:
     _, kind = _actor(ctx, req)
     p = _p(ctx, req)
     if kind != "owner":
@@ -389,7 +402,8 @@ def artifact_save(ctx, req: dict) -> dict:
     if not last or last["body"] != content:  # saving the same text again makes no new version
         ctx.db.execute("INSERT INTO artifact_versions (project_id, path, version, body, reason, at, sync, is_dirty) VALUES (?,?,?,?,?,?,NULL,1)",
                        (p.id, rel, (last["version"] if last else 0) + 1, content, reason, time.strftime("%Y-%m-%dT%H:%M:%S%z")))
-        ctx.db.commit()
+        if commit:
+            ctx.db.commit()
     versions = _versions(ctx, p, rel)
     return {"path": rel, "version": len(versions), "commit": versions[0]["commit"] if versions else ""}
 

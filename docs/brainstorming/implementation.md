@@ -8,6 +8,10 @@ Set `assigneeId` on a step when saving with `studio workflow-add` or `studio wor
 
 ## Brainstorming sessions
 
+For repeatable brainstorming, set the Samanvaya workflow kind to **Brainstorming**. Define the steps and their role templates in the workflow editor, using dependencies to describe where ideas are compared, challenged or combined. The workflow shows participant tags before a run and records the employees who actually contributed after a run. Review and change future assignments in the editor. Starting the workflow resolves the saved roles against the selected team. A brainstorming run against an existing story keeps its planning status.
+
+Use the session commands below for an ad hoc exploration where the steps are generated from the session settings.
+
 | Studio command | Request |
 | --- | --- |
 | `brainstorm-start` | `projectId`, `objective`, optional `scope` and target ID, and optional session settings |
