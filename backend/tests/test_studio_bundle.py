@@ -1,10 +1,9 @@
 """Tests for Chakra studio bundle-push and bundle-pull (chakra-bundle/1)."""
 
-from chakra_backend import bundle, studio
+from test_studio import st  # noqa: F401
 
 
 def test_bundle_push_and_pull_round_trip(st):
-    ctx = studio.scoped(lambda c, r: c)(st, {})
     payload = {
         "schema_version": "chakra-bundle/1",
         "app_id": "vyasa",
@@ -18,17 +17,17 @@ def test_bundle_push_and_pull_round_trip(st):
         "projects": [{"project_id": "proj-1", "scope_id": "desktop-1", "name": "Alpha"}],
     }
 
-    res1 = bundle.bundle_push(ctx, payload)
+    res1 = st.call("studio", "bundle-push", payload)
     assert res1["ok"] is True
-    assert res1["imported"]["divisions"] == 1
-    assert res1["imported"]["virtual_employees"] == 1
-    assert res1["imported"]["workflows"] == 1
+    assert res1["data"]["imported"]["divisions"] == 1
+    assert res1["data"]["imported"]["virtual_employees"] == 1
+    assert res1["data"]["imported"]["workflows"] == 1
 
     # Idempotent repeat push inserts 0 duplicates
-    res2 = bundle.bundle_push(ctx, payload)
-    assert res2["imported"]["divisions"] == 0 and res2["imported"]["virtual_employees"] == 0
+    res2 = st.call("studio", "bundle-push", payload)
+    assert res2["data"]["imported"]["divisions"] == 0 and res2["data"]["imported"]["virtual_employees"] == 0
 
-    pulled = bundle.bundle_pull(ctx, {"app_id": "vyasa", "scope_id": "desktop-1"})
+    pulled = st.call("studio", "bundle-pull", {"app_id": "vyasa", "scope_id": "desktop-1"})["data"]
     assert pulled["schema_version"] == "chakra-bundle/1"
     assert [d["id"] for d in pulled["divisions"]] == ["desktop-1-core-1"]
     assert [e["id"] for e in pulled["virtual_employees"]] == ["desktop-1-grace-1"]
