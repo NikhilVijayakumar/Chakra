@@ -32,3 +32,46 @@ def test_bundle_push_and_pull_round_trip(st):
     assert [d["id"] for d in pulled["divisions"]] == ["desktop-1-core-1"]
     assert [e["id"] for e in pulled["virtual_employees"]] == ["desktop-1-grace-1"]
     assert [w["id"] for w in pulled["workflows"]] == ["desktop-1-flow-1"]
+
+
+def _seed(st):
+    st.call("studio", "bundle-push", {
+        "schema_version": "chakra-bundle/1", "app_id": "vyasa",
+        "skills": [{"id": "sk1", "title": "S", "description": "short", "instructions": "FULL BODY"}],
+        "role_templates": [{"id": "r1", "name": "Dev", "category": "c", "department": "d", "skills": ["sk1"]}],
+        "task_templates": [{"id": "t1", "role_id": "r1", "title": "B", "skills": ["sk1"],
+                            "acceptance_criteria": ["Runs", "Fast"], "validation_rules": ["lint"]}],
+    })
+    return st.call("studio", "bundle-pull", {"app_id": "all"})["data"]
+
+
+def test_bundle_export_keeps_task_fields_and_skill_text(st):
+    out = _seed(st)
+    task = next(t for t in out["task_templates"] if t["id"] == "t1")
+    assert task["role_id"] == "r1" and task["skills"] == ["sk1"]
+    assert task["acceptance_criteria"] == ["Runs", "Fast"] and task["validation_rules"] == ["lint"]
+    assert next(s for s in out["skills"] if s["id"] == "sk1")["instructions"] == "FULL BODY"
+    assert out["chakra"]["documents"]["skills/sk1.md"] == "FULL BODY"
+
+
+def test_bundle_restore_is_lossless_and_overwrites_only_when_asked(st):
+    out = _seed(st)
+    # same studio again: nothing to do
+    same = st.call("studio", "bundle-push", out)["data"]
+    assert not same["conflicts"] and not any(same["imported"].values())
+
+    row = next(r for r in out["chakra"]["rows"]["role_templates"] if r["id"] == "r1")
+    row["rubric"] = "new rubric"
+    out["chakra"]["documents"]["skills/sk1.md"] = "NEW BODY"
+    kept = st.call("studio", "bundle-push", out)["data"]
+    assert kept["conflicts"] == {"role_templates": ["r1"], "documents": ["skills/sk1.md"]}
+
+    done = st.call("studio", "bundle-push", out | {"overwrite": True})["data"]
+    assert done["imported"]["role_templates"] == 1 and done["imported"]["documents"] == 1
+    assert st.call("studio", "bundle-pull", {"app_id": "all"})["data"]["chakra"] == out["chakra"]
+
+
+def test_bundle_restore_refuses_unsafe_input(st):
+    for bad in ({"documents": {"../x": "y"}}, {"documents": {"projects/p/a": "y"}}, {"rows": {"employees": []}},
+                {"rows": {"virtual_employees": [{"id": "v", "portrait_path": "/etc/passwd"}]}}):
+        assert st.call("studio", "bundle-push", {"schema_version": "chakra-bundle/1", "chakra": bad})["ok"] is False
