@@ -655,7 +655,7 @@ def _task_fields(p: P, rec: dict, cur: dict | None = None) -> dict:
     return out | (extra(p, rec, cur) if extra else {})
 
 
-def task_add(ctx, req: dict) -> dict:
+def task_add(ctx, req: dict, *, commit: bool = True) -> dict:
     p = P(ctx, req)
     rec = req.get("record")
     if not isinstance(rec, dict):
@@ -664,7 +664,7 @@ def task_add(ctx, req: dict) -> dict:
         raise ChakraError("project_forbidden", "only a manager may assign a task or give it a role")
     row = {c: "" for c in _sp(ctx).backlog} | {"status": "todo"} | _task_fields(p, rec)
     row |= {"id": _next(ctx, p.id, "T", "Backlog", "Archive"), "sprint_id": "", "created_by": p.actor, "created_at": date.fromtimestamp(ctx.now()).isoformat()}
-    p.put("Backlog", row)
+    p.put("Backlog", row, commit=commit)
     return {"task": row}
 
 

@@ -102,6 +102,10 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     for key in ("objective", "inputs", "output_schema", "acceptance"):
         parts[key], miss = _fill(task.get(key, ""), values)
         left |= miss
+    if task.get("kind", "").startswith("brainstorm_") and task["kind"] not in ("brainstorm_ideate", "brainstorm_consolidate"):
+        session = vfs.read_json(ctx, f"projects/{p.id}/brainstorming/{task['plan_for']}.json", {})
+        if session.get("humanFeedback"):
+            parts["inputs"] += f"\n\nHuman feedback on the consolidated ideas:\n{session['humanFeedback']}"
     if left:
         warnings.append("unfilled placeholders: " + ", ".join(sorted(left)) + " (pass them as variables)")
 
@@ -115,9 +119,9 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": dep["output_ref"]})["content"]
         earlier.append([f"{dep['title']} ({dep['output_ref']})", text])
 
-    memory = studiodocs.memory_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id}).strip()  # what the project has decided and finished so far
-
-    lessons = qa.lessons(ctx, emp["id"], task.get("task_template_id", ""), task["id"])  # what QA, agents and the owner said about this work: acted on, not just kept
+    independent = task.get("kind") == "brainstorm_ideate"
+    memory = "" if independent else studiodocs.memory_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id}).strip()
+    lessons = [] if independent else qa.lessons(ctx, emp["id"], task.get("task_template_id", ""), task["id"])
 
     rules_text = (vfs.read(ctx, genre_rules_file(ctx, pack["id"])) or "").strip()
     if not rules_text:

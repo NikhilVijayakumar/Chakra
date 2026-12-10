@@ -26,6 +26,8 @@ def _steps(ctx, req: dict, app: str) -> list[dict]:
     roles = {r["id"]: r for r in studio._rows(ctx, "role_templates")}
     seen, out = set(), []
     for s in steps:
+        if not isinstance(s, dict):
+            raise ChakraError("validation_failed", "each step must be an object")
         key, tid = str(s.get("key", "")).strip(), s.get("taskTemplateId")
         if not key or key in seen:
             raise ChakraError("validation_failed", f"step key '{key}' is missing or repeated")
@@ -34,11 +36,17 @@ def _steps(ctx, req: dict, app: str) -> list[dict]:
         role = roles.get(templates[tid]["role_template_id"])
         if not role or role["app"] != app:
             raise ChakraError("validation_failed", f"step '{key}': its task template belongs to another app")
+        assignee = studio._t(s, "assigneeId", limit=80)
+        if assignee:
+            employee = studio.active_employee(ctx, assignee)
+            if employee["app"] != app or employee["role_template_id"] != role["id"]:
+                raise ChakraError("validation_failed", f"step '{key}': the assignee must have the task's AI role in {app}")
         deps = [str(d) for d in s.get("dependsOn", [])]
         if any(d not in seen for d in deps):
             raise ChakraError("validation_failed", f"step '{key}' depends on a step that does not come before it")
         seen.add(key)
         out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note", "stage", "objective", "output") if s.get(k)},
+                    **({"assigneeId": assignee} if assignee else {}),
                     **({"covers": [str(c) for c in s["covers"]]} if s.get("covers") else {})})  # covers: tasks this step does as well
     return out
 
@@ -51,10 +59,11 @@ def _save(ctx, req: dict, rec: dict) -> dict:
             rec[col] = studio._t(req, key)
     if "kind" in req or not rec.get("kind"):
         rec["kind"] = studio._one_of(studio._t(req, "kind") or "generate", KINDS, "kind")
+    old_app = rec["app"]
     if "app" in req:
         rec["app"] = studio._one_of(studio._t(req, "app", required=True), studio.known_apps(ctx), "app")
-    if "steps" in req or not rec["steps"]:
-        rec["steps"] = json.dumps(_steps(ctx, req, rec["app"]))
+    if "steps" in req or not rec["steps"] or rec["app"] != old_app:
+        rec["steps"] = json.dumps(_steps(ctx, {"steps": req.get("steps", rec["steps"])}, rec["app"]))
     if not rec["name"]:
         raise ChakraError("validation_failed", "name is required")
     studio._store_no_commit(ctx, ctx.registry.get("workflows"), rec)
@@ -63,13 +72,37 @@ def _save(ctx, req: dict, rec: dict) -> dict:
 
 
 def workflow_add(ctx, req: dict) -> dict:
+    _edit_by_person(ctx, req)
     content = ctx.registry.get("workflows")
     rec = {c: "" for c in content.columns} | {"id": writes.next_id(ctx.db, content), "status": "active"}
     return {"workflow": _save(ctx, req, rec)}
 
 
 def workflow_update(ctx, req: dict) -> dict:
+    _edit_by_person(ctx, req)
     return {"workflow": _save(ctx, req, dict(studio._get(ctx, "workflows", req.get("workflowId"), "workflow")))}
+
+
+def _edit_by_person(ctx, req: dict) -> None:
+    if studio._gate(ctx, req)[1] != "owner":
+        raise ChakraError("forbidden", "a signed-in person manages workflow assignments")
+
+
+def step_assignee(step: dict, template: dict, team: list[dict]) -> dict | None:
+    return next((e for e in team if e["role_template_id"] == template.get("role_template_id")
+                 and (not step.get("assigneeId") or e["id"] == step["assigneeId"])), None)
+
+
+def assign_steps(steps: list[dict], templates: dict, team: list[dict]) -> dict:
+    assigned = {}
+    for step in steps:
+        template = templates.get(step["taskTemplateId"], {})
+        employee = step_assignee(step, template, team)
+        if employee is None:
+            required = step.get("assigneeId") or template.get("role_template_id") or step["taskTemplateId"]
+            raise ChakraError("validation_failed", f"step '{step['key']}': no eligible active AI employee for {required}")
+        assigned[step["key"]] = employee
+    return assigned
 
 
 def workflow_list(ctx, req: dict) -> dict:
@@ -90,17 +123,21 @@ def workflow_show(ctx, req: dict) -> dict:
     roles = {r["id"]: r for r in studio._rows(ctx, "role_templates")}
     skills = {s["id"]: s["name"] for s in studio._rows(ctx, "skills")}
     stages = {s["id"]: s for s in studio._rows(ctx, "stages")}
-    team = studio.team_of(ctx, studio._get(ctx, "divisions", req["divisionId"], "division")) if req.get("divisionId") else []
+    division = studio._get(ctx, "divisions", req["divisionId"], "division") if req.get("divisionId") else None
+    if division and division["app"] != wf["app"]:
+        raise ChakraError("validation_failed", "division and workflow must belong to the same app")
+    team = studio.team_of(ctx, division) if division else studio._rows(ctx, "virtual_employees", app=wf["app"], status="active")
     steps = json.loads(wf["steps"] or "[]")
     out = []
     for n, s in enumerate(steps, 1):
         t = templates.get(s["taskTemplateId"], {})
-        who = next((e for e in team if e["role_template_id"] == t.get("role_template_id")), None)
+        who = step_assignee(s, t, team) if division or s.get("assigneeId") else None
         role = roles.get(t.get("role_template_id"), {})
         st = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
         out.append({"order": n, "key": s["key"], "title": s.get("title") or t.get("title", ""), "taskTemplateId": s["taskTemplateId"], "dependsOn": s["dependsOn"], "note": s.get("note", ""),
+                    "taskOverrides": {key: s[key] for key in ("title", "objective", "output", "covers") if key in s},
                     "stageId": st, "stage": stages.get(st, {}).get("name", ""), "role": role.get("name", ""), "level": role.get("level", ""), "team": role.get("department", ""),
-                    "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": s.get("objective") or t.get("objective", ""), "input": t.get("input_spec", ""), "output": s.get("output") or t.get("output_schema", ""),
+                    "assigneeId": s.get("assigneeId", ""), "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": s.get("objective") or t.get("objective", ""), "input": t.get("input_spec", ""), "output": s.get("output") or t.get("output_schema", ""),
                     "acceptance": t.get("acceptance", ""), "skills": [skills[i] for i in studio._split(t.get("skill_ids", "")) if i in skills]})
     used = {s["stageId"] for s in out}
     return {"workflow": {k: wf[k] for k in ("id", "name", "section", "description", "input_spec")} | {"kind": wf.get("kind") or "generate"},
@@ -194,18 +231,12 @@ def workflow_run(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", f"workflow '{wf['name']}' is not an active workflow of {div['app']}")
     steps = json.loads(wf["steps"])
     templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
-    team = studio.team_of(ctx, div)
     members = {m["employee_id"] for m in p.pm}
-    who = {}
-    for s in steps:
-        role = templates[s["taskTemplateId"]]["role_template_id"]
-        e = next((e for e in team if e["role_template_id"] == role and e["id"] in members), None)
-        if e is None:
-            raise ChakraError("validation_failed", f"step '{s['key']}': nobody in the project has role {role}")
-        who[s["key"]] = e
+    team = [e for e in studio.team_of(ctx, div) if e["id"] in members]
+    who = assign_steps(steps, templates, team)
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
     brief = "\n".join(x for x in (f"Story: {item['title']}", item["description"], f"Accepted when: {item['acceptance']}" if item["acceptance"] else "") if x)
-    ids, made = _make_tasks(ctx, base, steps, templates, who, [e for e in team if e["id"] in members], planning.workflow_settings(ctx, wf["id"]), brief,
+    ids, made = _make_tasks(ctx, base, steps, templates, who, team, planning.workflow_settings(ctx, wf["id"]), brief,
                             lambda s: (templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), brief if not s["dependsOn"] else ""), {"item_id": item["id"]})
     sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
     if sprint:
@@ -234,13 +265,7 @@ def project_start(ctx, req: dict) -> dict:
             raise ChakraError("validation_failed", f"the {wf['section']} section cannot yet be built part by part")
     templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
     team = studio.team_of(ctx, div)  # the division's own people, then the app's directors and the section head
-    who = {}
-    for s in steps:  # every step needs a person before anything is created
-        role = templates[s["taskTemplateId"]]["role_template_id"]
-        e = next((e for e in team if e["role_template_id"] == role), None)
-        if e is None:
-            raise ChakraError("validation_failed", f"step '{s['key']}': the division has no active employee for role {role}")
-        who[s["key"]] = e
+    who = assign_steps(steps, templates, team)
     inputs = req.get("inputs")
     brief = inputs if isinstance(inputs, str) else json.dumps(inputs, ensure_ascii=False) if inputs else ""
     if len(brief) > MAX_INPUT:

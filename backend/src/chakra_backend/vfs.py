@@ -26,11 +26,12 @@ def read(ctx, path: str) -> str | None:
     return r[0] if r else None
 
 
-def write(ctx, path: str, body: str) -> None:
+def write(ctx, path: str, body: str, *, commit: bool = True) -> None:
     p = _norm(path)
     pid, kind = _parts(p)
     ctx.db.execute("INSERT OR REPLACE INTO docs (path, project_id, kind, body, updated_at, is_dirty, is_deleted) VALUES (?,?,?,?,?,1,0)", (p, pid, kind, body, ctx.now()))
-    ctx.db.commit()
+    if commit:
+        ctx.db.commit()
 
 
 def exists(ctx, path: str) -> bool:
@@ -53,5 +54,5 @@ def read_json(ctx, path: str, default=None):
     return json.loads(t) if t is not None else default
 
 
-def write_json(ctx, path: str, data, *, indent: int = 1) -> None:
-    write(ctx, path, json.dumps(data, ensure_ascii=False, indent=indent))
+def write_json(ctx, path: str, data, *, indent: int = 1, commit: bool = True) -> None:
+    write(ctx, path, json.dumps(data, ensure_ascii=False, indent=indent), commit=commit)

@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, briefs, harness, hr, planning, qa, studio, studiodocs, studioprojects, vfs
+from . import audit, brainstorming, briefs, harness, hr, planning, qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -122,6 +122,11 @@ def run_task(ctx, req: dict) -> dict:
     if task["status"] == "done":
         raise ChakraError("validation_failed", f"task {task['id']} is already done")
     planning.need_agreed(p, task)
+    session_run = brainstorming.run_config(ctx, p, task, req)
+    if session_run:
+        _, kind = studioprojects._actor(ctx, req)
+        studioprojects._need_owner_or_assignee(p, kind, task)
+        req = req | {"harness": session_run["harness"], "model": session_run["model"] or req.get("model")}
     runtimes = [r for r in task.get("runtimes", "").split(";") if r]
     if "deterministic" in runtimes:
         return _run_deterministic(ctx, p, task, req)
@@ -134,6 +139,11 @@ def run_task(ctx, req: dict) -> dict:
     base = str(req.get("baseUrl") or ctx.settings.get("lmstudio_url") or DEFAULT_URL).rstrip("/")
     timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
     brief = briefs.build(ctx, p, task, req)
+    if session_run:
+        timeout = min(timeout, session_run["remaining"]["durationS"])
+        prompt_tokens = brief["tokensEstimate"]
+        if prompt_tokens >= session_run["remaining"]["tokens"]:
+            raise ChakraError("validation_failed", "estimated prompt exceeds the remaining brainstorming token budget")
     me = {k: req[k] for k in ("appId",) if k in req} | {"projectId": p.id, "actorId": task["assignee_id"]}  # the employee does the work
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
 
@@ -148,13 +158,15 @@ def run_task(ctx, req: dict) -> dict:
                  "runtime": rt, "model": model, "endpoint": base if rt == RUNTIME else "", "temperature": temperature, "timeoutS": timeout, "structuredOutput": bool(fmt),
                  "skills": brief["skills"], "sections": brief["sections"], "contextTokens": brief["contextTokens"], "answerTokens": brief["answerTokens"],
                  "tokensEstimate": brief["tokensEstimate"], "promptVersion": brief["promptVersion"], "warnings": list(brief["warnings"]),
-                 "system": brief["system"], "user": brief["user"], "attempts": [], "outputRef": path, "coldStart": _cold(base, model) if rt == RUNTIME else None}
+                 "system": brief["system"], "user": brief["user"], "attempts": [], "outputRef": path, "coldStart": _cold(base, model) if rt == RUNTIME and not session_run else None}
     n = 0
     try:
         for n in range(1, attempts + 1):
             t0 = time.monotonic()
             if rt == RUNTIME:
                 body = {"model": model, "messages": messages, "temperature": temperature}
+                if session_run:
+                    body["max_tokens"] = session_run["remaining"]["tokens"] - prompt_tokens
                 if fmt:
                     body["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "strict": True, "schema": fmt}}
                 reply = _post(f"{base}/chat/completions", body, timeout)
@@ -173,8 +185,15 @@ def run_task(ctx, req: dict) -> dict:
                 u = {"prompt": tk["in"], "completion": tk["out"], "total": tk["total"], "reasoning": tk["reasoning"]}
                 extra = {"harness": {k: res[k] for k in ("sessionId", "apiMs", "turns", "reportedCostUsd", "costBasis")} | {"cacheRead": tk["cacheRead"], "cacheWrite": tk["cacheWrite"]}}
             tokens += int(u["total"] or 0)
-            deviated = answer.lstrip().startswith(planning.DEVIATION)  # not an output: a question for the level above
+            deviated = not session_run and answer.lstrip().startswith(planning.DEVIATION)
             findings = [] if deviated else check(answer, brief["schema"])
+            if task.get("kind") == "brainstorm_recommend" and not findings:
+                try:
+                    brainstorming.recommendation(answer)
+                except ChakraError as error:
+                    findings = [error.message]
+            if session_run and (tokens > session_run["remaining"]["tokens"] or time.monotonic() - started > session_run["remaining"]["durationS"]):
+                findings = [*findings, "the run exceeded the remaining brainstorming budget"]
             if cut:  # the model ran out of tokens in the middle of its answer
                 findings = [*findings, "the answer was cut off: the model ran out of tokens before it finished"]
             dur = round(time.monotonic() - t0, 1)

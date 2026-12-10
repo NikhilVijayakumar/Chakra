@@ -182,6 +182,7 @@ def part_add(ctx, req: dict) -> dict:
     from . import workflows  # workflows imports this module
     templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
     team = studio.team_of(ctx, div)
+    who = workflows.assign_steps(steps, templates, team)
     audit._members(ctx, p, team)
 
     def assembled(ids: list[str]) -> list[str]:  # the collected results (bibles, final script) among these tasks
@@ -190,10 +191,6 @@ def part_add(ctx, req: dict) -> dict:
     first_deps = [*assembled(link["setup"]), *link["setup"][-1:], *(i for x in (told if world else told[-1:]) for i in assembled(x["tasks"])[-1:])]
     base = audit._base(req, p)
     sprint = audit._sprint(ctx, p, base, f"Part {part}")
-    who = {s["key"]: next((e for e in team if e["role_template_id"] == templates[s["taskTemplateId"]]["role_template_id"]), None) for s in steps}
-    lacking = next((k for k, e in who.items() if e is None), None)
-    if lacking:
-        raise ChakraError("validation_failed", f"step '{lacking}': the division has no active employee for it")
     waits = list(dict.fromkeys(first_deps))
     # a step with nothing before it inside this part waits for the earlier work; each team plans this part first
     ids, made = workflows._make_tasks(

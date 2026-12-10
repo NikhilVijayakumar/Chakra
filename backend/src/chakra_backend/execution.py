@@ -87,6 +87,10 @@ def start(ctx, req: dict) -> dict:
     if task["status"] == "done":
         raise ChakraError("validation_failed", f"task {task['id']} is already done")
     planning.need_agreed(p, task)
+    from . import brainstorming
+    session_run = brainstorming.run_config(ctx, p, task, req)
+    if session_run:
+        req = req | {"model": session_run["model"] or req.get("model")}
     harness = studio._one_of(studio._t(req, "harness", required=True), tuple(r for r in studio.RUNTIMES if r != "deterministic"), "harness")
     d = _dir(ctx, p)
     made = _all(ctx, p, task["id"])

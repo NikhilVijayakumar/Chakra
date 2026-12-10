@@ -13,6 +13,7 @@ import time
 from . import projects, studio, writes
 from .errors import ChakraError
 
+MAX_FIELD = 20000  # characters in one text field of a task
 STUDIO_TASK = ["task_template_id", "objective", "depends_on", "inputs", "output_schema", "acceptance", "validation_rules", "runtimes",
                "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id", "plan_for"]
 WORKLOG = ["id", "task_id", "employee_id", "runtime", "model", "input_versions", "output_ref", "validation", "retries", "duration_s", "tokens", "blockers", "at", "note",
@@ -47,7 +48,7 @@ def _task_fields(p, rec: dict, cur: dict | None) -> dict:
         if col == "runtimes":
             for r in (x for x in v.split(";") if x):
                 studio._one_of(r, studio.RUNTIMES, "runtime")
-        if len(v) > 20000:
+        if len(v) > MAX_FIELD:
             raise ChakraError("validation_failed", f"{col} is too long")
         out[col] = v
     if out.get("item_id") and not p.find("Items", out["item_id"]):
@@ -223,7 +224,7 @@ def item_save(ctx, req: dict) -> dict:
 
 
 # ---- tasks
-def task_add(ctx, req: dict) -> dict:
+def task_add(ctx, req: dict, *, commit: bool = True) -> dict:
     p = _p(ctx, req, manager=True)  # only the owner adds tasks
     rec = dict(req.get("record") or {})
     tid = req.get("fromTemplateId")
@@ -238,9 +239,9 @@ def task_add(ctx, req: dict) -> dict:
                "acceptance": t["acceptance"], "validation_rules": t["validation_rules"], "runtimes": t["runtimes"], "retry_max": t["retry_max"],
                "needs_decomposition": t["needs_decomposition"], "reviewer_id": reviewer, "kind": t["kind"], "stage": studio._split(t["stage"])[0] if t["stage"] else ""} | rec
     rec.setdefault("review_status", "none")
-    row = projects.task_add(p.ctx, {**req, "record": {k: v for k, v in rec.items() if k != "review_status"}})["task"]
+    row = projects.task_add(p.ctx, {**req, "record": {k: v for k, v in rec.items() if k != "review_status"}}, commit=False)["task"]
     row = {**row, "review_status": "none", "attempts": row.get("attempts") or "0"}
-    projects._put(p.ctx, p.id, "Backlog", row)
+    projects._put(p.ctx, p.id, "Backlog", row, commit=commit)
     return {"task": row}
 
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import lmstudio, projects, studio, studioprojects, vfs
+from . import brainstorming, lmstudio, projects, studio, studioprojects, vfs
 from .errors import ChakraError
 
 TEMPLATE_PATH = "templates/plan.md"
@@ -332,6 +332,12 @@ def _find(team: list[dict], wanted: tuple, not_id: str = "") -> dict | None:
 
 
 def plan_start(ctx, req: dict) -> dict:
+    with ctx.db:
+        ctx.db.execute("BEGIN IMMEDIATE")
+        return _start_round(ctx, req)
+
+
+def _start_round(ctx, req: dict) -> dict:
     """`{projectId, itemId?|epicId?|milestoneId?, track?, leadId?, consultantIds?, notes?}`. Without any of them the
     project itself is planned. The level below the author is consulted and must agree; `consultantIds` names other members
     for that, and cannot be empty."""
@@ -363,6 +369,10 @@ def plan_start(ctx, req: dict) -> dict:
 
     roles = sorted({e["project_role"] for e in team if e["project_role"]})
     notes = studio._t(req, "notes", limit=MAX_TEXT)
+    session = None
+    if "brainstormingId" in req:
+        session, approved = brainstorming.handoff(ctx, p, req, level, target)
+        notes = "\n\n".join(x for x in (approved, notes) if x)
     flows = []
     if level == "project" and not _settings(ctx, p).get("workflowId"):
         app = next((d["app"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
@@ -374,9 +384,9 @@ def plan_start(ctx, req: dict) -> dict:
 
     def add(title: str, kind: str, who: dict, objective: str, depends: list[str], **extra) -> str:
         record = {"title": f"{title}{label}: {name}"[:200], "kind": kind, "plan_for": key, "assignee_id": who["id"], "role_id": who["project_role_id"],
-                  "item_id": target["id"] if level in ("item", "detail") else "", "objective": objective, "inputs": brief, "depends_on": depends,
+                  "item_id": target["id"] if level in ("item", "detail") else "", "objective": objective, "inputs": brief[:studioprojects.MAX_FIELD], "depends_on": depends,
                   "retry_max": "2", **extra}
-        return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
+        return studioprojects.task_add(ctx, base | {"record": record}, commit=False)["task"]["id"]
 
     previous = [t["id"] for t in before if t["kind"] == "plan_final"]
     draft = add("Draft plan", "plan", lead, f"{PURPOSE[track]} Write the plan with these headings:\n{template_text(ctx)}", previous)
@@ -390,8 +400,11 @@ def plan_start(ctx, req: dict) -> dict:
     ids = [draft, *reviews, final, *(add("Agree plan", "plan_approval", e, AGREE, [final], output_schema=VERDICT_SCHEMA) for e in below)]
     sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
     if sprint:
-        studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": ids})
-    return {"tasks": ids, "finalTaskId": final}
+        for task_id in ids:
+            p.put("Backlog", p.find("Backlog", task_id) | {"sprint_id": sprint["id"]}, commit=False)
+    if session is not None:
+        brainstorming.record_handoff(ctx, p, session, final)
+    return {"tasks": ids, "finalTaskId": final} | ({"brainstormingId": session["id"]} if session else {})
 
 
 # ---- approval

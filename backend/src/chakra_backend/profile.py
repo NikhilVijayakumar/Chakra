@@ -34,7 +34,7 @@ def profile_get(ctx, req: dict) -> dict:
     div = m["divisions"].get(emp["division_id"])
     wfs = []
     for w in studio._rows(ctx, "workflows"):
-        mine = [s["key"] for s in _steps(w) if m["task_templates"].get(s["taskTemplateId"], {}).get("role_template_id") == emp["role_template_id"]]
+        mine = [s["key"] for s in _steps(w) if workflows.step_assignee(s, m["task_templates"].get(s["taskTemplateId"], {}), [emp])]
         if mine and w["app"] == emp["app"]:
             wfs.append({"id": w["id"], "name": w["name"], "kind": w.get("kind") or "generate", "steps": mine})
     work = []

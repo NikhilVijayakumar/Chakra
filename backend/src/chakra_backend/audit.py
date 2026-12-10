@@ -113,7 +113,8 @@ def _audit_templates(ctx, p, req: dict) -> list[dict]:
     for st in json.loads(wfs[0]["steps"]):
         t = tpl.get(st["taskTemplateId"])
         if t:
-            out.append(t | ({"input_spec": t["input_spec"] + chr(10) * 2 + st["note"]} if st.get("note") else {}))  # a step's note joins its input
+            out.append(t | ({"input_spec": t["input_spec"] + chr(10) * 2 + st["note"]} if st.get("note") else {})
+                       | {"workflow_assignee": st.get("assigneeId", "")})
     return out
 
 
@@ -142,12 +143,13 @@ def start(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", f"{MAX_ROUNDS} audit rounds are done; the owner decides what is left (force=true runs another)")
     n = len(data["rounds"]) + 1
     team = studio.team_of(ctx, div)
-    _members(ctx, p, team)
     tpls = [t for t in _audit_templates(ctx, p, req) if (not studio._split(t["genres"]) or pack["id"] in studio._split(t["genres"]))]
-    who = {t["id"]: next((e for e in team if e["role_template_id"] == t["role_template_id"]), None) for t in tpls}
+    from .workflows import step_assignee
+    who = {t["id"]: step_assignee({"assigneeId": t.get("workflow_assignee")}, t, team) for t in tpls}
     lacking = sorted({t["title"] for t in tpls if not who[t["id"]]})
     if not tpls or lacking:
         raise ChakraError("validation_failed", "the division has no auditors" + (f" for: {', '.join(lacking)}" if lacking else " (run scripts/plot_audit_seed.py --grow)"))
+    _members(ctx, p, team)
     covered = _covered(ctx)
     does = {i: covered.get(x.get("task_template_id"), {x.get("task_template_id")}) for i, x in tasks.items()}
     ran = set().union(*does.values()) if does else set()  # an auditor aimed only at work this project does not have sits this one out
