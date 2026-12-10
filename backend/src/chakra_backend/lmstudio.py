@@ -14,7 +14,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, briefs, harness, hr, qa, studio, studiodocs, studioprojects, vfs
+from . import audit, briefs, harness, hr, planning, qa, studio, studiodocs, studioprojects, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -121,6 +121,7 @@ def run_task(ctx, req: dict) -> dict:
     task = studioprojects._own_task(p, req.get("taskId"))
     if task["status"] == "done":
         raise ChakraError("validation_failed", f"task {task['id']} is already done")
+    planning.need_agreed(p, task)
     runtimes = [r for r in task.get("runtimes", "").split(";") if r]
     if "deterministic" in runtimes:
         return _run_deterministic(ctx, p, task, req)
@@ -172,7 +173,8 @@ def run_task(ctx, req: dict) -> dict:
                 u = {"prompt": tk["in"], "completion": tk["out"], "total": tk["total"], "reasoning": tk["reasoning"]}
                 extra = {"harness": {k: res[k] for k in ("sessionId", "apiMs", "turns", "reportedCostUsd", "costBasis")} | {"cacheRead": tk["cacheRead"], "cacheWrite": tk["cacheWrite"]}}
             tokens += int(u["total"] or 0)
-            findings = check(answer, brief["schema"])
+            deviated = answer.lstrip().startswith(planning.DEVIATION)  # not an output: a question for the level above
+            findings = [] if deviated else check(answer, brief["schema"])
             if cut:  # the model ran out of tokens in the middle of its answer
                 findings = [*findings, "the answer was cut off: the model ran out of tokens before it finished"]
             dur = round(time.monotonic() - t0, 1)
@@ -191,6 +193,16 @@ def run_task(ctx, req: dict) -> dict:
                                               "durationS": f"{time.monotonic() - started:.3f}", "retries": str(max(0, n - 1)), **_sheet(log, began)})
         studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "todo"}})
         raise
+    if deviated:
+        studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rt, "model": used, "outcome": "blocked", "outputRef": path, "blockers": answer.strip()[:1000],
+                                              "inputVersions": brief["promptVersion"], "durationS": f"{time.monotonic() - started:.3f}", **_sheet(log, began), "summary": "asked the level above"})
+        studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "todo"}})
+        owner = me | {"actorId": p.row["creator_id"]}
+        asked = planning.consult_up_task(ctx, p, owner, p.find("Backlog", task["id"]), answer.strip()[len(planning.DEVIATION):].strip()[:4000])
+        status = "todo" if asked else "blocked"
+        log.update(outcome="blocked", status=status, model=used, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[], error="")
+        return {"taskId": task["id"], "runId": _save_run(ctx, p, log), "outcome": "blocked", "status": status, "attempts": n, "model": used, "outputRef": path,
+                "findings": [], "tokens": tokens, "promptVersion": brief["promptVersion"], "warnings": brief["warnings"], "askedAbove": asked}
     outcome = "success" if not findings else "needs_fix"
     studioprojects.worklog_add(ctx, me | {
         "taskId": task["id"], "runtime": rt, "model": used, "outcome": outcome, "inputVersions": brief["promptVersion"], "outputRef": path,
@@ -205,6 +217,8 @@ def run_task(ctx, req: dict) -> dict:
         studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task.get("assignee_id", ""), "text": f"Finished '{task['title']}' ({path}): {gist}"})
     log.update(outcome=outcome, status=status, model=used, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=findings, error="")
     run_id = _save_run(ctx, p, log)
+    if not findings:
+        planning.settle(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}, task)
     if task.get("kind") in audit.KINDS and not findings:  # the audit's answer opens issues in the backlog
         audit.record(ctx, p, task, answer, log)
     if task.get("kind") == "hr_report" and not findings:  # the director's findings go to the improvement register
