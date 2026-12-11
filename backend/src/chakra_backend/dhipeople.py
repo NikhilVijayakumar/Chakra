@@ -67,13 +67,44 @@ def _runtime(req: dict, template: dict) -> str:
 
 
 # ---- Dhi's own team and workflows, as Samanvaya defines them
+# What Dhi steers now: one genre (psychological thriller), in the order the work needs. section -> (needs, apps whose projects count).
+PRODUCTS = {
+    "Plot": ([], ("kathasutra",)),
+    "Novel": (["Plot"], ("kathasutra",)),
+    "Comics": (["Plot"], ("kathasutra", "chitrakathasutra")),
+    "Audio": (["Plot"], ("kathasutra", "vani")),
+    "Film": (["Plot", "Audio"], ("kathasutra", "chitrakathasutra")),
+    "Publishing": (["Novel", "Comics", "Film"], ("naradasutra",)),  # marketing, channels and analysis are NaradaSutra's
+}
+LATER = {"Finance", "Legal", "Funding"}  # kept, but not shown first until a product is published
+
+
+def _owner(s, roles: dict, section: str, apps: tuple) -> dict | None:
+    """The product owner a director talks to: one per product, the first of its section in the first app that has one."""
+    mine = [e for e in _active(s) if e["section"] == section and e["app"] in apps and roles.get(e["role_template_id"], {}).get("name", "").endswith("Product Owner")]
+    mine.sort(key=lambda e: (apps.index(e["app"]), e["id"]))
+    return {"id": mine[0]["id"], "name": mine[0]["name"], "app": mine[0]["app"], "candidates": len(mine)} if mine else None
+
+
 def team(ctx, req: dict) -> dict:
     dhi.actor_of(ctx, req)
     s = studio.studio_ctx(ctx)
     roles = _roles(s)
-    return {"employees": [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"]} for e in _active(s) if e["app"] == APP],
-            "workflows": [{"id": w["id"], "name": w["name"], "section": w["section"], "steps": len(json.loads(w["steps"] or "[]"))}
-                          for w in studio._rows(s, "workflows") if w["app"] == APP and w["status"] == "active"]}
+    active = _active(s)
+    flows = [w for w in studio._rows(s, "workflows") if w["status"] == "active"]
+    plan = {str(r.get("product", "")).lower(): r for r in dhi.rows(ctx, "portfolio")}
+    products = []
+    for name, (needs, apps) in PRODUCTS.items():
+        row = plan.get(name.lower(), {})
+        products.append({"product": name, "needs": needs, "apps": list(apps), "owner": _owner(s, roles, name, apps),
+                         "workflows": sum(1 for w in flows if w["app"] in apps and w["section"] == name and w.get("kind") != "import"),
+                         "readiness": row.get("readiness", ""), "remaining_hours": row.get("remaining_hours", ""), "status": row.get("status", "")})
+    return {"employees": [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"]} for e in active if e["app"] == APP],
+            "workflows": [{"id": w["id"], "name": w["name"], "section": w["section"], "steps": len(json.loads(w["steps"] or "[]"))} for w in flows if w["app"] == APP],
+            # Only the people a human or the Virtual CEO talks to: Dhi's directors and heads; below them nobody is listed.
+            "leaders": [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"],
+                         "later": e["section"] in LATER} for e in active if e["app"] == APP and e["level"] in ("director", "owner")],
+            "products": products}
 
 
 def advise(ctx, req: dict) -> dict:
