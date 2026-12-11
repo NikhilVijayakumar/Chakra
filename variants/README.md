@@ -36,7 +36,8 @@ A release installs one Chakra with a Start-menu shortcut per variant (`Chakra.ex
 Chakra owns every build. A variant's apps are listed in its `apps.json`; `shell` names its window UI.
 
 - `variants/shell/`: the window UI of Dharma and Karma (`src/renderer/src/brand.ts` holds what differs).
-- `variants/riddhi/app/`: Riddhi's selector app; its `chakra-app.json` names the apps shown inside it. Dhi is listed beside it.
+- Riddhi lists its apps directly. `"dataSource": "virtual"` on an entry of `apps.json` makes that app answer from the AI employees (Dhi too: it names no person but the one signed in, and no other virtual tool may call it).
+- `variants/riddhi/app/`: Riddhi's selector app, for a host that carries Riddhi as one entry (Vyasa); its `chakra-app.json` names the apps shown inside it.
 - `../dharma`, `../karma`, `../riddhi` (beside Chakra): the build cache, one folder per variant. Not repositories; delete them to build afresh.
 
     python scripts/build.py --only karma       # only Karma

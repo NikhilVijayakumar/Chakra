@@ -29,10 +29,8 @@ def companies(ctx, req: dict) -> dict:
     ok = dhi.allowed(ctx, actor)
     s = studio.studio_ctx(ctx)
     working = Counter(e["app"] for e in studio._rows(s, "virtual_employees") if e["status"] == "active")
-    return {"group": _group(ctx), "companies": [{**c, "virtualEmployees": sum(working[a] for a in c["apps"])} for c in dhi.rows(ctx, "companies") if c["id"] in ok], "domains": dhi.DOMAINS,
-            "apps": _app_choices(s),
-            "people": [{"id": i, "name": n} for i, n in dhi.employees(ctx).items()],
-            "teams": [{"id": t["id"], "name": t["name"]} for t in studio._rows(ctx, "teams") if str(t["status"]).strip().lower() == "active"]}
+    found = [{**c, "virtualEmployees": sum(working[a] for a in c["apps"])} for c in dhi.rows(ctx, "companies") if c["id"] in ok]
+    return {"group": _group(ctx), "companies": found, "domains": dhi.DOMAINS, "apps": _app_choices(s)}
 
 
 def group_save(ctx, req: dict) -> dict:
@@ -55,7 +53,7 @@ def _list(record: dict, key: str, known) -> list[str]:
 
 
 def company_save(ctx, req: dict) -> dict:
-    """`{id?, record: {name, description?, domains?, employees?, teams?}}`. Nobody listed: everyone with Dhi sees it."""
+    """`{id?, record: {name, description?, domains?, apps?}}`. Everyone with Dhi sees every company."""
     actor = dhi.actor_of(ctx, req, human=True)
     rid, record = req.get("id"), req.get("record")
     if not isinstance(record, dict):
@@ -67,10 +65,7 @@ def company_save(ctx, req: dict) -> dict:
     if any(c["name"].lower() == name.lower() and c["id"] != rid for c in dhi.rows(ctx, "companies")):
         raise ChakraError("validation_failed", f"there is already a company '{name}'")
     data = {"name": name, "description": studio._t(record, "description", limit=dhi.MAX_TEXT), "domains": _list(record, "domains", dhi.DOMAINS),
-            "apps": _list(record, "apps", _app_choices(studio.studio_ctx(ctx))),
-            "employees": _list(record, "employees", dhi.employees(ctx)), "teams": _list(record, "teams", {t["id"] for t in studio._rows(ctx, "teams")})}
-    if (data["employees"] or data["teams"]) and actor not in data["employees"] and not dhi.teams_of(ctx, actor) & set(data["teams"]):
-        raise ChakraError("validation_failed", "keep yourself (or a team of yours) in the list, or you lose this company")
+            "apps": _list(record, "apps", _app_choices(studio.studio_ctx(ctx))), "employees": [], "teams": []}
     if taken := next((c for c in dhi.rows(ctx, "companies") if c["id"] != rid and set(c["apps"]) & set(data["apps"])), None):
         raise ChakraError("validation_failed", f"an app can belong to one company only; {taken['name']} already has one of these")
     old = next((c["name"] for c in dhi.stored(ctx, "companies") if c["id"] == rid), "")

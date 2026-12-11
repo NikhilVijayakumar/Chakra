@@ -32,7 +32,7 @@
       "group": "riddhi"
     },
     {
-      "name": "Dhi",
+      "name": "Dhi", "dataSource": "virtual",
       "script": "E:/Workspace/InternalTools/dhi/scripts/chakra-build.py",
       "group": "riddhi"
     }

@@ -24,7 +24,7 @@ MAX_TEXT = 8000
 DECISIONS = ("approved", "modified", "deferred", "rejected")
 APPROVED = "approved"  # a register record with this status was approved by a person
 
-DOMAINS = ["novels", "comics", "audio", "films", "games", "developer_tools", "company"]
+DOMAINS = ["plot", "novels", "comics", "audio", "films", "games", "developer_tools", "company"]
 # Default names hold "{company}", filled from CHAKRA_COMPANY_NAME (setting `company_name`). A name a person types is kept as typed.
 BRAND = "Bavans"
 GROUP = "{company} Group of Companies"
@@ -48,6 +48,7 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "profile": ("company", "Company profile", [_f("attribute"), _f("value", "long")]),
     "objectives": ("company", "Business objectives", [_f("title"), _f("period", options=["annual", "quarterly", "monthly"]), _f("target"), _f("due_date", "date"), _f("progress", "number"), _s("proposed", APPROVED, "achieved", "missed")]),
     "portfolio": ("strategy", "Product portfolio", [_f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("remaining_hours", "number"), _f("notes", "long"), _s("proposed", "active", "supporting", "research", "deferred", "published")]),
+    "divisions": ("strategy", "Product divisions", [_f("division"), _f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("notes", "long"), _s("proposed", "active", "research", "deferred")]),
     "monthly_plans": ("strategy", "Monthly plans", [_f("month"), _f("product", "number"), _f("rnd", "number"), _f("marketing", "number"), _f("operations", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
     "capacity": ("operations", "Human capacity", [_f("person"), _f("week"), _f("hours", "number"), _f("commitments", "long"), _f("skills")]),
     "releases": ("operations", "Release calendar", [_f("product"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
@@ -180,33 +181,31 @@ def employees(ctx) -> dict[str, str]:
     return {r["id"]: r["name"] for r in studio._rows(ctx, "employees") if str(r["status"]).strip().lower() == "active"}
 
 
+def me(ctx, actor: str) -> list[dict]:
+    """The only person any screen is told about: the one signed in. Dhi shows AI employees; people are never listed."""
+    return [{"id": i, "name": n} for i, n in employees(ctx).items() if i == actor]
+
+
 def actor_of(ctx, req: dict, *, human: bool = False) -> str:
     """From an app: an active employee with access to it. Without an app (agent, script, scheduler): 'cli', never for a human-only act."""
     if not req.get("appId"):
         if human:
-            raise ChakraError("forbidden", "only a person signed in to Dhi, or their linked Telegram account, may do this")
+            raise ChakraError("forbidden", "only a person signed in to Dhi may do this")
         return "cli"
     who = req.get("actorId")
-    if req.get("dataSource") == "virtual" or who not in employees(ctx):
+    # Dhi sits with the AI employees in Riddhi (virtual); no other tool there may reach its data
+    if req.get("dataSource") == "virtual" and req["appId"] != appfeatures.resolve_app(ctx, {"appName": APP_NAME})["appId"]:
+        raise ChakraError("forbidden", "Dhi's data is read in Dhi only")
+    if who not in employees(ctx):
         raise ChakraError("forbidden", "an active company employee is required")
     appfeatures.require_user_access(ctx, req, who)
     return who
 
 
-# ---- companies of the group: which of them a person may see
-def teams_of(ctx, person: str) -> set[str]:
-    live = lambda r: str(r["status"]).strip().lower() == "active"  # noqa: E731
-    teams = {r["id"] for r in studio._rows(ctx, "teams") if live(r)}
-    return {r["team_id"] for r in studio._rows(ctx, "employee_teams") if live(r) and r["employee_id"] == person} & teams
-
-
+# ---- companies of the group
 def allowed(ctx, actor: str) -> set[str]:
-    """A company with nobody listed is open to everyone who has Dhi. The terminal and the scheduler see all."""
-    companies = rows(ctx, "companies")
-    if actor in ("cli", "scheduler"):
-        return {c["id"] for c in companies}
-    teams = teams_of(ctx, actor)
-    return {c["id"] for c in companies if not (c["employees"] or c["teams"]) or actor in c["employees"] or teams & set(c["teams"])}
+    """Whoever has Dhi sees every company: the data is this machine's, and the permission on Dhi is the only gate."""
+    return {c["id"] for c in rows(ctx, "companies")}
 
 
 def apps_of(ctx, companies) -> set[str]:
@@ -279,7 +278,7 @@ def _kind(req: dict) -> str:
 
 def schema(ctx, req: dict) -> dict:
     actor_of(ctx, req)
-    return {"kinds": [{"kind": k, "area": a, "label": label, "fields": f} for k, (a, label, f) in KINDS.items()], "people": [{"id": i, "name": n} for i, n in employees(ctx).items()]}
+    return {"kinds": [{"kind": k, "area": a, "label": label, "fields": f} for k, (a, label, f) in KINDS.items()], "people": me(ctx, req.get("actorId", ""))}
 
 
 def record_list(ctx, req: dict) -> dict:
@@ -292,7 +291,10 @@ def record_save(ctx, req: dict) -> dict:
     kind, rid, record = _kind(req), req.get("id"), req.get("record")
     if not isinstance(record, dict):
         raise ChakraError("invalid_request", "record must be an object")
-    old = get_for(ctx, actor_of(ctx, req), kind, rid) if rid else {}
+    who = actor_of(ctx, req)
+    old = get_for(ctx, who, kind, rid) if rid else {}
+    if not rid and not record.get("person") and any(f["name"] == "person" for f in KINDS[kind][2]):
+        record = {**record, "person": employees(ctx).get(who, "")}  # what a person adds is theirs
     data = _clean(kind, {**{f["name"]: old[f["name"]] for f in KINDS[kind][2] if f["name"] in old}, **record})  # last_run and the like are not fields
     human = APPROVED in (old.get("status"), data.get("status")) or kind == "schedules"
     actor = actor_of(ctx, req, human=human)
@@ -330,7 +332,7 @@ def propose(ctx, req: dict, *, advisor: str = "", scope: list[str] | None = None
     data = {k: _text(req, k, required=k in ("title", "summary")) for k in _PARTS}
     data |= {"decision_maker": _text(req, "decisionMaker"), "advisor": advisor, "status": "proposed", "review": "", "decided_by": "", "decision_note": "", "outcome": "", "at": time.strftime("%Y-%m-%d"), "scope": scope}
     row = save(ctx, "recommendations", next_id(ctx, "recommendations", "REC"), data, advisor or actor, "propose")
-    notify_all(ctx, f"rec:{row['id']}", f"{advisor or employees(ctx).get(actor, actor)} recommends {row['id']}: {row['title']}\n\n{row['summary'][:1500]}\n\nHuman decision needed: /approve {row['id']}, /reject {row['id']} or /defer {row['id']}", scope)
+    notify_all(ctx, f"rec:{row['id']}", f"{advisor or employees(ctx).get(actor, actor)} recommends {row['id']}: {row['title']}\n\n{row['summary'][:1500]}\n\nA person decides it in Dhi.", scope)
     return {"recommendation": row}
 
 
@@ -351,7 +353,7 @@ def decide_as(ctx, actor: str, rid, decision, note: str) -> dict:
     if rec["status"] not in ("proposed", "deferred"):
         raise ChakraError("validation_failed", f"{rid} is already {rec['status']}")
     if rec["decision_maker"] and rec["decision_maker"] != actor:
-        raise ChakraError("forbidden", f"{rid} is for {employees(ctx).get(rec['decision_maker'], rec['decision_maker'])} to decide")
+        raise ChakraError("forbidden", f"{rid} is for another person to decide")
     if decision == "modified" and not note:
         raise ChakraError("validation_failed", "say what was modified")
     return save(ctx, "recommendations", rid, {**rec, "status": decision, "decided_by": actor, "decision_note": note}, actor, f"decide:{decision}")
@@ -439,15 +441,31 @@ def _parse(answer: str) -> dict:
 
 
 # ---- notifications: queued here, sent by dhitelegram
+MAIL = "mail:"  # kv `mail:<person>`: they want mail too; an outbox row for `mail:<person>` goes by mail
+
+
+def mailed(ctx) -> set[str]:
+    return {r["k"][len(MAIL):] for r in db(ctx).execute("SELECT k FROM kv WHERE k LIKE 'mail:%'")}
+
+
+def linked(ctx) -> set[str]:
+    return {r["person"] for r in db(ctx).execute("SELECT person FROM links WHERE chat_id IS NOT NULL")}
+
+
 def notify(ctx, person: str, text: str, key: str | None = None, scope=()) -> None:
-    """Queue one message for one person. `key` makes it go out once however often it is asked for."""
-    db(ctx).execute("INSERT OR IGNORE INTO outbox (key, person, text, at, scope) VALUES (?,?,?,?,?)", (key, person, text[:4000], time.time(), ",".join(sorted(scope))))
+    """Queue one message for one person: Telegram, and mail if they asked. `key` makes it go out once however often it is asked for."""
+    by_mail = person in mailed(ctx)
+    to = [(person, key)] if person in linked(ctx) or not by_mail else []
+    if by_mail:
+        to.append((MAIL + person, f"{key}:mail" if key else None))
+    for who, once in to:
+        db(ctx).execute("INSERT OR IGNORE INTO outbox (key, person, text, at, scope) VALUES (?,?,?,?,?)", (once, who, text[:4000], time.time(), ",".join(sorted(scope))))
     db(ctx).commit()
 
 
 def notify_all(ctx, key: str, text: str, scope=()) -> int:
-    """Every linked person who may see the companies the text is about."""
-    people = [r["person"] for r in db(ctx).execute("SELECT person FROM links WHERE chat_id IS NOT NULL") if set(scope) <= allowed(ctx, r["person"])]
+    """Everyone who linked Telegram or asked for mail."""
+    people = sorted(linked(ctx) | mailed(ctx))
     for person in people:
         notify(ctx, person, text, f"{key}:{person}", scope)
     return len(people)
@@ -487,8 +505,6 @@ def sheets_push(ctx, req: dict) -> dict:
     if not isinstance(books, dict) or not books:
         raise ChakraError("validation_failed", "no workbook is set for Dhi")
     names = {c["id"]: c["name"] for c in rows(ctx, "companies")}
-    if allowed(ctx, actor) != set(names):  # the mirror is replaced whole: a partial view would erase the rest
-        raise ChakraError("forbidden", "pushing needs access to every company")
     tables = [(a, label, k, [f["name"] for f in fields]) for k, (a, label, fields) in KINDS.items() if k != "schedules"]
     tables.append(("governance", "Recommendations", "recommendations", [*_PARTS, "advisor", "status", "decided_by", "decision_note", "review", "outcome", "at"]))
     pushed = []

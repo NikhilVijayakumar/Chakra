@@ -1,0 +1,100 @@
+"""Dhi's product divisions, taken from the AI divisions that already exist, and NaradaSutra's project research workflow per product.
+
+    python scripts/product_research_seed.py        # safe to run again: what exists is left alone
+
+A product is a section of the creative apps (Film, Comics, Novel, Game, Audio); its divisions are the genres that have a team for it.
+Plot is listed with them though nobody sells it, because every product is built from it; NaradaSutra's Direction team of the genre does its research.
+The workflow is made of the steps NaradaSutra already has (market research, then creative direction), so no new role is needed.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend" / "src"))
+
+from chakra_backend import dhi, insight, studio, workflows  # noqa: E402
+from chakra_backend.cli import default_context  # noqa: E402
+
+PRODUCTS = {insight.PLOT: "plot", "Film": "films", "Comics": "comics", "Novel": "novels", "Game": "games", "Audio": "audio"}
+
+
+def seed_divisions(sctx) -> int:
+    """One Dhi division per product and genre that NaradaSutra has a team for, in the company that holds the product."""
+    base = studio.company(sctx)
+    import dataclasses
+    d = dataclasses.replace(sctx, db=base, cdb=None)
+    packs = {g["id"]: g["name"] for g in studio._rows(sctx, "genre_packs")}
+    teams = sorted({(studio.division_section(sctx, x), packs.get(x["genre_pack_id"], "")) for x in studio._rows(sctx, "divisions")
+                    if x["app"] == "naradasutra" and x["status"] == "active"})
+    holds = {p["product"]: p.get("company", "") for p in dhi.stored(d, "portfolio")}
+    holds[insight.PLOT] = holds.get("Novel", "")  # plot sits with the company that makes the stories
+    teams += [(insight.PLOT, genre) for section, genre in teams if section == insight.TEAM_SECTION[insight.PLOT]]
+    have = {(r.get("product"), r.get("division")) for r in dhi.stored(d, "divisions")}
+    made = 0
+    for product, genre in teams:
+        if product not in PRODUCTS or not genre or (product, genre) in have or not holds.get(product):
+            continue
+        dhi._put(dhi.db(d), "divisions", dhi.next_id(d, "divisions", "DIV"), {"division": genre, "product": product, "domain": PRODUCTS[product], "readiness": "", "notes": "",
+                                                                             "status": "proposed", "company": holds[product]}, "seed")
+        made += 1
+    dhi.db(d).commit()
+    return made
+
+
+def seed_workflows(sctx) -> int:
+    flows = [w for w in studio._rows(sctx, "workflows") if w["app"] == "naradasutra" and w["status"] == "active"]
+    made = 0
+    for product in PRODUCTS:
+        if product == insight.PLOT:
+            continue
+        name = f"{insight.WORKFLOW} - {product}"
+        market = next((w for w in flows if w["section"] == product and "market research" in w["name"]), None)
+        creative = next((w for w in flows if w["section"] == product and "creative direction" in w["name"]), None)
+        if not market or not creative:
+            continue
+        if not any(w["name"] == name for w in flows):
+            part = lambda w, prefix: [s | {"key": prefix + s["key"], "dependsOn": [prefix + d for d in s["dependsOn"]]} for s in json.loads(w["steps"])]  # noqa: E731
+            first = [s for s in part(market, "m-") if not s["key"].startswith("m-qa")]
+            then = part(creative, "c-")
+            then[0]["dependsOn"] = [first[-1]["key"]]
+            workflows.workflow_add(sctx, {"name": name, "app": "naradasutra", "section": product, "kind": "other", "steps": first + then,
+                                          "inputSpec": "The core idea: story name, setting and premise.",
+                                          "description": "Market research and creative direction for one project before it is built, or the periodic research of a product division."})
+            made += 1
+        advice = f"{insight.ADVICE} - {product}"
+        if not any(w["name"] == advice for w in flows):  # one market and one creative opinion, side by side
+            take = lambda w, key: next(s for s in json.loads(w["steps"]) if s["key"] == key) | {"dependsOn": []}  # noqa: E731
+            workflows.workflow_add(sctx, {"name": advice, "app": "naradasutra", "section": product, "kind": "other",
+                                          "steps": [take(market, "s3") | {"key": "market"}, take(creative, "s1") | {"key": "creative"}],
+                                          "inputSpec": "The options of a brainstorming.", "description": "Marketing and creative advice before an option is chosen."})
+            made += 1
+    direction = next((w for w in flows if w["section"] == insight.TEAM_SECTION[insight.PLOT] and "marketing direction" in w["name"]), None)
+    if direction:
+        steps = json.loads(direction["steps"])
+        side = [s | {"dependsOn": []} for s in steps if s["key"] in ("s2", "s3")]  # audience research and creative strategy
+        for name, chosen in ((f"{insight.WORKFLOW} - {insight.PLOT}", steps), (f"{insight.ADVICE} - {insight.PLOT}", side)):
+            if not any(w["name"] == name for w in flows):
+                workflows.workflow_add(sctx, {"name": name, "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": chosen,
+                                              "inputSpec": "The core idea, or the options of a brainstorming.", "description": "Market and creative research for the plot."})
+                made += 1
+    sctx.db.commit()
+    return made
+
+
+def main() -> int:
+    sctx = studio.studio_ctx(default_context())
+    root = studio.studio_root(sctx)
+    sctx.db.commit()
+    for path in (root / "riddhi.sqlite", root / "dhi" / "dhi.sqlite"):
+        if path.is_file():
+            shutil.copy2(path, path.with_name(f"{path.name}.before-product-research-{time.strftime('%Y%m%d-%H%M%S')}.bak"))
+    print("divisions added:", seed_divisions(sctx), "| workflows added:", seed_workflows(sctx))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

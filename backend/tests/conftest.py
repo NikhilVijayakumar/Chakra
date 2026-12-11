@@ -122,6 +122,9 @@ class FakeDrive:
 
 
 class FakeMailer:
+    def send(self, to, subject, text):
+        self.mails.append((to, subject, text))
+
     def __init__(self):
         self.sent = []
         self.broken = False

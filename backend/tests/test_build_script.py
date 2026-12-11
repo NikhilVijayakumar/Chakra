@@ -137,6 +137,13 @@ def _fake_run(ran, entry="index.html"):
     return run
 
 
+def test_an_entry_can_mark_its_app_as_answering_from_the_ai_employees(tmp_path, monkeypatch):
+    _variant(monkeypatch, [{"name": "Rita", "script": str(_script(_app(tmp_path, "rita"))), "dataSource": "virtual"}])
+    monkeypatch.setattr(build, "run", _fake_run([]))
+    build.build_apps(tmp_path / "out", "dharma", "pro")
+    assert json.loads((tmp_path / "out" / "apps" / "dharma" / "rita" / "chakra-app.json").read_text("utf-8"))["dataSource"] == "virtual"
+
+
 def test_each_app_is_built_by_its_own_script_with_env_and_out_then_post_processed(tmp_path, monkeypatch):
     rita = _app(tmp_path, "rita")
     script = _script(rita)
