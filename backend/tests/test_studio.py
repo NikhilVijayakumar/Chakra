@@ -1858,3 +1858,11 @@ def test_an_old_data_folder_is_never_given_a_second_empty_workforce(env):
     with pytest.raises(ChakraError, match="still at"):
         studio.studio_db(ctx)
     assert not (studio.studio_root(ctx) / "riddhi.sqlite").exists()
+
+
+def test_planning_team_gives_an_app_its_planners_once(st):
+    first = call(st, "planning-team", {"app": "kathasutra"})["data"]
+    assert [e["level"] for e in first["employees"]] == ["director"] * 3 and len(first["roleTemplateIds"]) == 3  # manager, analyst, audit lead
+    again = call(st, "planning-team", {"app": "kathasutra"})["data"]
+    assert again["employees"] == [] and again["roleTemplateIds"] == first["roleTemplateIds"]  # nothing twice
+    assert not call(st, "planning-team", {"app": "nope"})["ok"]
