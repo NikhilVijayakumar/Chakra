@@ -2,7 +2,7 @@
 
 The tools inside Riddhi (Rita, Mula, Arpana, Yojana, Kaala) are the same builds as Dharma's and call the same operations. The host puts
 `dataSource: virtual` on every call; from then on the operations that carry master data and project work are answered
-from the studio database (`dharma.sqlite`), never from the company's:
+from the studio database (`riddhi.sqlite`), never from the company's:
 
     employees      <- virtual employees (no e-mail, no password: they never sign in)
     departments    <- the app's feature areas: `kathasutra-plot`, `kathasutra-comics` ...

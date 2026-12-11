@@ -369,7 +369,7 @@ def main() -> int:
     try:
         ctx.db.commit()
         home = Path(ctx.settings.home)
-        shutil.copy2(studio_root(ctx) / "dharma.sqlite", studio_root(ctx) / "dharma.sqlite.before-plot-stages.bak")
+        shutil.copy2(studio_root(ctx) / "riddhi.sqlite", studio_root(ctx) / "riddhi.sqlite.before-plot-stages.bak")
         packs = {p["name"]: p["id"] for p in studio._rows(ctx, "genre_packs")}
         roles = {r["name"]: r for r in studio._rows(ctx, "role_templates") if r["app"] == APP and r["status"] == "active"}
         have = {s["name"]: s for s in studio._rows(ctx, "stages") if s["app"] == APP and s["section"] == SECTION}

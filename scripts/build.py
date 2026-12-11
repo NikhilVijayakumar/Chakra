@@ -14,7 +14,7 @@
 
 Chakra owns every build. Each variant's apps are listed in its apps.json and built by their own scripts; Dharma's and Karma's
 window UI (variants/shell) and Riddhi's selector app (variants/riddhi/app) live in this repository. What was built is kept in
-the folder of the variant's name beside Chakra (../dharma, ../karma, ../riddhi): a cache, safe to delete, not a repository.
+the folder of the variant's name beside Chakra (../dharma, ../karma, ../riddhi; ../vyasa-build, as ../vyasa is a repository): a cache, safe to delete, not a repository.
 Chakra and each app's repository are switched to develop and fast-forwarded before they are built; --no-pull builds them as
 checked out. Picking something builds only that: the CLI is built when asked for (`cli`), the shared host only when it is not
 there yet. A change to the host (new operations) needs --ui; a CLI change should rebuild every UI.
@@ -350,8 +350,10 @@ PLACEHOLDER_APPS = {"naradasutra"}  # no code yet, so nothing to build
 
 
 def cache_dir(variant: str) -> Path:
-    """Where a variant's builds are kept: the folder of its name beside Chakra."""
-    return Path(os.environ.get("CHAKRA_BUILD_CACHE") or ROOT.parent) / variant
+    """Where a variant's builds are kept: the folder of its name beside Chakra, or `<name>-build` when a repository has that
+    name (Vyasa): a cache is never written into sources."""
+    folder = Path(os.environ.get("CHAKRA_BUILD_CACHE") or ROOT.parent) / variant
+    return folder.with_name(f"{variant}-build") if (folder / ".git").exists() else folder
 
 
 def folder_of(name: str) -> str:
@@ -423,7 +425,7 @@ def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) 
                 print(f"{name}: backend {bpath} ({sum(f.stat().st_size for f in (dest / bpath).rglob('*') if f.is_file()) // 1_000_000} MB)")
         if not own.get("backend") and not own.get("cli") and name.lower() not in PLACEHOLDER_APPS:
             print(f"warning: {name} ships no backend (no `backend` or `cli` in its chakra-app.json); it will need one chosen in its Settings")
-        (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, **own}, indent=2), encoding="utf-8")
+        (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, "group": str(app.get("group") or variant), **own}, indent=2), encoding="utf-8")
         done[folder] = dest
         print(f"installed {name} ({env}) into {dest}")
     shell_dir = apps_dir / SHELL_DIR
@@ -583,7 +585,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, help="output folder for both parts (overrides the CHAKRA_BUILD_* settings)")
     ap.add_argument("--env", choices=["dev", "pre", "prp", "pro"], help="environment the apps are built for (default: dev with --dev, else pro)")
     ap.add_argument("--dev", action="store_true", help="dev build: CLI folder and npm tarball, no installer")
-    ap.add_argument("--only", help="build only these (comma-separated: dharma, karma, riddhi, cli); nothing else")
+    ap.add_argument("--only", help="build only these (comma-separated: dharma, karma, riddhi, vyasa, cli); nothing else")
     ap.add_argument("--no-pull", action="store_true", help="build the apps as checked out, without `git pull --ff-only` first")
     ap.add_argument("--app", help="build only these apps (comma-separated names, e.g. Mula,Vani), ignoring the build cache; nothing else")
     ap.add_argument("--reuse-cli", action="store_true", help="use the CLI already built instead of building it again")

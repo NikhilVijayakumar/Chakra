@@ -33,6 +33,8 @@ export interface InstalledApp {
   main?: { module: string; exportName: string; electron: boolean }
   /** A suite is one app (one tab) that shows other apps, by name, one at a time; those apps are not in the launcher on their own. */
   suite?: string[]
+  /** The suite whose data folder holds the app's own (`group`, written by the build). */
+  group?: string
   /** `virtual` (a suite's `dataSource`): every call from the page of that suite, and of the apps it shows, is marked `dataSource: virtual`, so the CLI answers from the virtual workforce, not the company. */
   dataSource?: 'virtual'
 }
@@ -92,6 +94,10 @@ export const readManifest = (dir: string): InstalledApp | null => {
     if (m.suite !== undefined) {
       if (!Array.isArray(m.suite) || m.suite.length > 20 || !m.suite.every((n) => typeof n === 'string' && n.trim())) return null
       app.suite = (m.suite as string[]).map((n) => n.trim().toLowerCase())
+    }
+    if (m.group !== undefined) {  // the suite whose data folder holds this app's own
+      if (typeof m.group !== 'string' || !ID.test(m.group)) return null
+      app.group = m.group
     }
     if (m.dataSource !== undefined) {
       if (m.dataSource !== 'virtual') return null
@@ -363,14 +369,15 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     const where = opts.registry ? await opts.registry.dataGet() : null
     const data = where?.ok && where.data.path ? where.data.path : join(opts.dataRoot, 'common')
     if (opts.registry && where?.ok && !where.data.path) await opts.registry.dataSet(data)
-    const own = join(data, app.slug)
+    const suite = app.group ? join(data, app.group) : data // <data>/<suite>/<app>; the app a suite is named after has the suite's folder
+    const own = app.group === app.slug ? suite : join(suite, app.slug)
     mkdirSync(own, { recursive: true })
     const pick = chosen.get(app.slug)
     if (pick && app.cli) {
       if (!existsSync(pick)) return fail('cli_missing', `The CLI chosen for ${app.name} is not at ${pick}. Choose another in its settings.`)
       app = { ...app, cli: { ...app.cli, command: pick } }
     }
-    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: data },
+    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: suite },
       { emit: (channel, d) => views.send?.(wcId(), channel, d), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) }) }
   }
 

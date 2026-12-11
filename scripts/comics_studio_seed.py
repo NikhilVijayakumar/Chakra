@@ -134,7 +134,7 @@ def seed(SECTION: str, SOURCE: str, STAGES: list, RESPONSIBILITY: dict, STAGE_OF
     ctx = studio_ctx(default_context())
     try:
         ctx.db.commit()
-        shutil.copy2(studio_root(ctx) / "dharma.sqlite", studio_root(ctx) / f"dharma.sqlite.before-{SOURCE}.bak")
+        shutil.copy2(studio_root(ctx) / "riddhi.sqlite", studio_root(ctx) / f"riddhi.sqlite.before-{SOURCE}.bak")
         packs = {p["name"]: p["id"] for p in studio._rows(ctx, "genre_packs")}
         roles = {r["name"]: r for r in studio._rows(ctx, "role_templates") if r["app"] == APP and r["status"] == "active"}
         have = {s["name"]: s for s in studio._rows(ctx, "stages") if s["app"] == APP and s["section"] == SECTION}

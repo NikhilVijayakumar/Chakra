@@ -1,4 +1,4 @@
-"""One-time import of the studio's earlier files into the studio database, when `dharma.sqlite` is first created.
+"""One-time import of the studio's earlier files into the studio database, when `riddhi.sqlite` is first created.
 
 Before the studio had its own database it kept text records as files under the studio folder (skills, genre rules, run, QA, audit and
 execution records, the HR register, the name list) and artifacts in a Git repository per project. The files are read, never changed

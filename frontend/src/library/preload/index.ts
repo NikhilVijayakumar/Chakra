@@ -90,7 +90,9 @@ export const hostedMainApi = {
     const h = (_e: unknown, m: { channel: string; data: unknown }): void => { if (m.channel === channel) callback(m.data) }
     ipcRenderer.on(IPC.appEvent, h)
     return () => { ipcRenderer.removeListener(IPC.appEvent, h) }
-  }
+  },
+  /** The same under the name some apps' preloads used. */
+  on: (channel: string, callback: (data: unknown) => void): (() => void) => hostedMainApi.receive(channel, callback)
 }
 
 /** Call from the app's preload script. Exposes `window.chakra` and the astra-compatible `window.electronAPI`. */

@@ -81,8 +81,8 @@ def main() -> int:
     ctx = studio_ctx(default_context())
     try:
         ctx.db.commit()
-        shutil_path = studio_root(ctx) / "dharma.sqlite"
-        (shutil_path.parent / "dharma.sqlite.before-game-world.bak").write_bytes(shutil_path.read_bytes())
+        shutil_path = studio_root(ctx) / "riddhi.sqlite"
+        (shutil_path.parent / "riddhi.sqlite.before-game-world.bak").write_bytes(shutil_path.read_bytes())
         packs = {g["name"]: g["id"] for g in studio._rows(ctx, "genre_packs")}
         roles = {r["name"]: r for r in studio._rows(ctx, "role_templates") if r["app"] == APP and r["status"] == "active"}
         have = {s["name"]: s for s in studio._rows(ctx, "stages") if s["app"] == APP and s["section"] == SECTION}

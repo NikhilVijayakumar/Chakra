@@ -150,7 +150,7 @@ def test_each_app_is_built_by_its_own_script_with_env_and_out_then_post_processe
     assert list(done) == ["rita"] and cwd == rita / "scripts"  # cwd defaults to the script's folder
     assert command[:2] == [sys.executable, str(script)] and command[2:4] == ["--env", "pro"] and command[4] == "--out"
     manifest = json.loads((out / "apps" / "dharma" / "rita" / "chakra-app.json").read_text(encoding="utf-8"))
-    assert manifest == {"name": "Rita", "version": "3.2.1", "entry": "index.html"}  # written by Chakra, not by the app
+    assert manifest == {"name": "Rita", "version": "3.2.1", "entry": "index.html", "group": "dharma"}  # written by Chakra, not by the app
     assert (out / "apps" / "dharma" / "rita" / "index.html").is_file()
     assert json.loads((out / "apps" / "dharma" / "variant.json").read_text(encoding="utf-8")) == {"name": "Dharma", "hostAppName": "Chakra"}
 
@@ -185,7 +185,7 @@ def test_a_variant_without_apps_json_or_apps_is_skipped(tmp_path, monkeypatch):
 
 
 def test_example_apps_files_show_the_structure():
-    assert build.variants() == ["dharma", "karma", "riddhi"]
+    assert build.variants() == ["dharma", "karma", "riddhi", "vyasa"]
     for v in build.variants():
         data = json.loads((build.ROOT / "variants" / v / "apps.example.json").read_text(encoding="utf-8"))
         assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) for a in data["apps"])
@@ -284,3 +284,9 @@ def test_pull_fast_forwards_the_app_repository(tmp_path, monkeypatch):
     git(clone, "switch", "-c", "feature")
     app_cache.pull(clone)
     assert subprocess.run(["git", "-C", str(clone), "branch", "--show-current"], capture_output=True, text=True).stdout.strip() == "develop"
+
+
+def test_a_build_cache_is_never_written_into_a_repository(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHAKRA_BUILD_CACHE", str(tmp_path))
+    (tmp_path / "vyasa" / ".git").mkdir(parents=True)
+    assert build.cache_dir("vyasa") == tmp_path / "vyasa-build" and build.cache_dir("karma") == tmp_path / "karma"
