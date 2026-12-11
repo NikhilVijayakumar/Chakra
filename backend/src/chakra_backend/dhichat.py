@@ -8,20 +8,33 @@ from __future__ import annotations
 
 import time
 
+import re
+
 from . import dhi, dhipeople, dhiwatch, studio
 from .errors import ChakraError
 
 KIND = "chat"
 HISTORY = 12  # earlier messages the employee sees
+SPACE = "space:operations"  # a group chat: the Operations team; its director answers for it
 RULES = ("You are chatting with a person who runs the company. Answer only from your role and the data below; where the data does not say, say so and say what you would "
          "need. Name the source of each fact. If you are asked to do something, say in a few lines how you would do it and what the person must approve; never say it is done "
-         "unless the data says so. Be brief and plain, as in a team chat.")
+         "unless the data says so. Write in Markdown. When you need the person to approve or reject something, end your message with one block in exactly this form, "
+         "and wait: a line `APPROVAL: <short title>` then the details in Markdown (what, why, the evidence with its sources, cost and time, what happens if rejected). "
+         "The person answers with a button; do not ask them to type yes.")
+APPROVAL = re.compile(r"^APPROVAL:[ 	]*(.+)$", re.M)
 
 
-def _people(s) -> list[dict]:
+def _owners(ctx, s) -> list[dict]:
+    """The product owners the directors talk to: they sit in the apps, not in Dhi."""
     roles = dhipeople._roles(s)
-    return [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"], "level": e["level"]}
-            for e in studio._rows(s, "virtual_employees") if e["app"] == dhipeople.APP and e["status"] == "active"]
+    return [e for e in studio._rows(s, "virtual_employees") if e["status"] == "active" and e["app"] != dhipeople.APP and e["level"] == "owner"
+            and roles.get(e["role_template_id"], {}).get("name", "").endswith("Product Owner")]
+
+
+def _people(ctx, s) -> list[dict]:
+    roles = dhipeople._roles(s)
+    own = [e for e in studio._rows(s, "virtual_employees") if e["app"] == dhipeople.APP and e["status"] == "active"] + _owners(ctx, s)
+    return [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"], "level": e["level"]} for e in own]
 
 
 def _order(r: dict) -> int:
@@ -33,15 +46,18 @@ def _thread(ctx, to_id: str) -> list[dict]:
 
 
 def people(ctx, req: dict) -> dict:
-    """Everyone in Dhi with the last message of the thread, the people you have written to first."""
+    """The Operations team space, then everyone in Dhi and the product owners with the last message of the thread, the people you have written to first."""
     dhi.actor_of(ctx, req, human=True)
     last: dict[str, dict] = {}
     for r in dhi.rows(ctx, KIND):
         last[r["to_id"]] = r
-    out = [{**p, "last": {"text": last[p["id"]]["text"][:120], "at": last[p["id"]]["at"]} if p["id"] in last else None} for p in _people(studio.studio_ctx(ctx))]
+    out = [{**p, "last": {"text": last[p["id"]]["text"][:120], "at": last[p["id"]]["at"]} if p["id"] in last else None} for p in _people(ctx, studio.studio_ctx(ctx))]
     talked = sorted((p for p in out if p["last"]), key=lambda p: p["last"]["at"], reverse=True)
     rest = sorted((p for p in out if not p["last"]), key=lambda p: (studio.LEVELS.index(p["level"]), p["name"]))  # leaders first
-    return {"people": talked + rest}
+    space = {"id": SPACE, "name": "Operations team", "role": "Group chat", "section": "Operations", "level": "space", "last": None}
+    if SPACE in last:
+        space["last"] = {"text": last[SPACE]["text"][:120], "at": last[SPACE]["at"]}
+    return {"people": [space] + talked + rest}
 
 
 def messages(ctx, req: dict) -> dict:
@@ -55,24 +71,67 @@ def _say(ctx, actor: str, to_id: str, who: str, text: str, **more) -> dict:
     return dhi.save(ctx, KIND, f"{rid}-{int(time.time())}", row, actor, "chat")
 
 
+def _who(ctx, s, to_id: str) -> tuple[dict, str]:
+    """The employee who answers, and a line about the group if it is one."""
+    if to_id != SPACE:
+        return studio.active_employee(s, to_id), ""
+    ops = [e for e in studio._rows(s, "virtual_employees") if e["app"] == dhipeople.APP and e["section"] == "Operations" and e["status"] == "active"]
+    lead = next((e for e in ops if e["level"] == "owner"), None) or (ops[0] if ops else None)
+    if not lead:
+        raise ChakraError("validation_failed", "the Operations team has no director")
+    roles = dhipeople._roles(s)
+    return lead, "This is the Operations team's group chat. Team: " + ", ".join(f"{e['name']} ({roles.get(e['role_template_id'], {}).get('name', '')})" for e in ops) + ". You answer for the team."
+
+
+def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dict]:
+    """The employee's reply to the thread's last message; an `APPROVAL:` block in it becomes a card the person answers with a button."""
+    to, group = _who(ctx, s, to_id)
+    history = "\n".join(f"{'Person' if m['who'] == 'person' else m.get('from') or to['name']}: {m['text']}" for m in _thread(ctx, to_id)[-HISTORY - 1:-1])
+    waiting = [f"- {i['what']}: {i['title']} ({i['project']})" for i in dhiwatch.items(ctx)[:8]]
+    user = "\n\n".join(x for x in (RULES, group, "Waiting on people in the apps:\n" + ("\n".join(waiting) or "- nothing"), "The chat so far:\n" + history if history else "", f"Person: {text}") if x)
+    mark = {"harness": runtime, "from": to["name"]}
+    try:
+        reply = dhi.model_answer(ctx, runtime, model, dhipeople._persona(s, to, dhipeople._roles(s).get(to["role_template_id"], {})), user)
+    except ChakraError as e:
+        return [_say(ctx, "cli", to_id, "error", f"I could not answer through {runtime}: {e}", **mark)]
+    found = APPROVAL.search(reply)
+    if not found:
+        return [_say(ctx, "cli", to_id, "employee", reply, **mark)]
+    before, title, details = reply[:found.start()].strip(), found.group(1).strip(), reply[found.end():].strip()
+    out = [_say(ctx, "cli", to_id, "employee", before, **mark)] if before else []
+    return out + [_say(ctx, "cli", to_id, "approval", details or title, title=title[:200], status="pending", **mark)]
+
+
 def send(ctx, req: dict) -> dict:
-    """`{toId, text, harness?, model?}`: a person writes to an employee of Dhi and gets the employee's reply, from the harness they chose."""
+    """`{toId, text, harness?, model?}`: a person writes to an employee (or the Operations group) and gets the reply from the harness they chose."""
     actor = dhi.actor_of(ctx, req, human=True)
     text = dhi._text(req, "text", required=True)
     s = studio.studio_ctx(ctx)
-    to = studio.active_employee(s, req.get("toId"))
-    if to["app"] != dhipeople.APP:
-        raise ChakraError("validation_failed", f"{to['name']} is not a Dhi employee")
+    to_id = str(req.get("toId") or "")
+    if to_id != SPACE and to_id not in {p["id"] for p in _people(ctx, s)}:
+        raise ChakraError("validation_failed", "that person is not in Dhi or a product owner")
     runtime = dhipeople._runtime(req, {})
-    mine = _say(ctx, actor, to["id"], "person", text, harness=runtime)
-    history = "\n".join(f"{'Person' if m['who'] == 'person' else to['name']}: {m['text']}" for m in _thread(ctx, to["id"])[-HISTORY - 1:-1])
-    waiting = [f"- {i['what']}: {i['title']} ({i['project']})" for i in dhiwatch.items(ctx)[:8]]
-    user = "\n\n".join(x for x in (RULES, "Waiting on people in the apps:\n" + ("\n".join(waiting) or "- nothing"), "The chat so far:\n" + history if history else "", f"Person: {text}") if x)
-    try:
-        reply = dhi.model_answer(ctx, runtime, str(req.get("model") or ""), dhipeople._persona(s, to, dhipeople._roles(s).get(to["role_template_id"], {})), user)
-    except ChakraError as e:
-        return {"message": mine, "reply": _say(ctx, "cli", to["id"], "error", f"I could not answer through {runtime}: {e}", harness=runtime)}
-    return {"message": mine, "reply": _say(ctx, "cli", to["id"], "employee", reply, harness=runtime)}
+    mine = _say(ctx, actor, to_id, "person", text, harness=runtime)
+    return {"message": mine, "replies": _answer(ctx, s, to_id, runtime, str(req.get("model") or ""), text)}
 
 
-COMMANDS = {("dhi", "chat-people"): people, ("dhi", "chat-messages"): messages, ("dhi", "chat-send"): send}
+def decide(ctx, req: dict) -> dict:
+    """`{messageId, decision: approve|reject, note?, harness?, model?}`: the person answers an approval card. The answer is kept on the card and written in the
+    thread, and the employee carries on from it. Only a person, and only once per card."""
+    actor = dhi.actor_of(ctx, req, human=True)
+    card = dhi.get(ctx, KIND, str(req.get("messageId") or ""))
+    if card.get("who") != "approval" or card.get("status") != "pending":
+        raise ChakraError("validation_failed", "that is not an approval waiting for an answer")
+    verdict = str(req.get("decision") or "")
+    if verdict not in ("approve", "reject"):
+        raise ChakraError("validation_failed", "decision must be approve or reject")
+    note = dhi._text(req, "note")
+    dhi.save(ctx, KIND, card["id"], {**card, "status": "approved" if verdict == "approve" else "rejected", "note": note, "decided_by": actor, "decided_at": time.strftime("%Y-%m-%d %H:%M")}, actor, f"chat:{verdict}")
+    said = f"{'Approved' if verdict == 'approve' else 'Rejected'}: {card['title']}" + (f"\n\n{note}" if note else "")
+    mine = _say(ctx, actor, card["to_id"], "person", said, harness=str(req.get("harness") or ""))
+    s = studio.studio_ctx(ctx)
+    runtime = dhipeople._runtime(req, {})
+    return {"message": mine, "replies": _answer(ctx, s, card["to_id"], runtime, str(req.get("model") or ""), said + "\n\nThat is the person's answer to your request. Say plainly what you will do now and what you still need; do not ask for the same approval again.")}
+
+
+COMMANDS = {("dhi", "chat-people"): people, ("dhi", "chat-messages"): messages, ("dhi", "chat-send"): send, ("dhi", "chat-decide"): decide}
