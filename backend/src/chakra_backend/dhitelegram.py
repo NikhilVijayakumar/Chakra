@@ -149,13 +149,30 @@ def _tap(ctx, token: str, tap: dict) -> None:
     api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
 
 
+def _talk(ctx, token: str, msg: dict) -> None:
+    """Plain text from the private chat of a linked person is their message in the Dhi chat: to the thread of the message they replied to, else the one they
+    wrote in last. The answer comes back to the phone and shows in the app. A stranger's text is ignored."""
+    c, chat_id = dhi.db(ctx), str(msg["chat"]["id"])
+    row = c.execute("SELECT person FROM links WHERE chat_id=?", (chat_id,)).fetchone()
+    if not row:
+        return
+    replied = (msg.get("reply_to_message") or {}).get("message_id")
+    mapped = c.execute("SELECT v FROM kv WHERE k=?", (f"tg:{chat_id}:{replied}",)).fetchone() if replied else None
+    try:
+        dhichat.from_phone(ctx, row["person"], msg["text"][:4000], mapped["v"] if mapped else "")
+    except ChakraError as e:
+        api(token, "sendMessage", {"chat_id": chat_id, "text": e.message})
+
+
 def _receive(ctx, token: str, update: dict) -> None:
     if update.get("callback_query"):
         return _tap(ctx, token, update["callback_query"])
     msg = update.get("message") or {}
     chat, text = msg.get("chat") or {}, msg.get("text") or ""
+    if chat.get("type") == "private" and text and not text.startswith("/"):
+        return _talk(ctx, token, msg)
     if chat.get("type") != "private" or not text.startswith("/start"):
-        return  # not a chat: nothing else is read, kept or answered
+        return  # nothing else is read, kept or answered
     c, chat_id, code = dhi.db(ctx), str(chat["id"]), text[6:].strip()
     row = c.execute("SELECT person FROM links WHERE code=? AND code_expires>?", (code, ctx.now())).fetchone() if code else None
     if row:
@@ -202,7 +219,12 @@ def _flush(ctx, token: str) -> int:
                 if str(m["key"] or "").startswith(dhichat.APPROVAL_KEY):  # the card id sits between the purpose and the person
                     card_id = m["key"][len(dhichat.APPROVAL_KEY):].rsplit(":", 1)[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"approve:{card_id}"}, {"text": "Reject", "callback_data": f"reject:{card_id}"}]]}
-                api(token, "sendMessage", body)
+                shown = api(token, "sendMessage", body)
+                key = str(m["key"] or "")
+                purpose = next((p for p in (dhichat.APPROVAL_KEY, dhichat.CHAT_KEY) if key.startswith(p)), "")
+                if purpose and isinstance(shown, dict) and shown.get("message_id"):  # a reply to this message goes to the thread it came from
+                    thread = dhichat.thread_of(ctx, key[len(purpose):].rsplit(":", 1)[0])
+                    c.execute("INSERT INTO kv VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (f"tg:{chats[person]}:{shown['message_id']}", thread))
             c.execute("UPDATE outbox SET status='sent' WHERE n=?", (m["n"],))
             sent += 1
         except ChakraError:
