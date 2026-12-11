@@ -16,7 +16,7 @@ _EXPORTED = [k for k in dhi.KINDS if k != "schedules"] + ["recommendations"]
 
 def _group(ctx) -> str:
     row = dhi.db(ctx).execute("SELECT v FROM kv WHERE k='group'").fetchone()
-    return row["v"] if row else dhi.GROUP
+    return row["v"] if row else dhi.named(ctx, dhi.GROUP)
 
 
 def _app_choices(s) -> list[str]:
@@ -38,7 +38,10 @@ def companies(ctx, req: dict) -> dict:
 def group_save(ctx, req: dict) -> dict:
     actor = dhi.actor_of(ctx, req, human=True)
     name = studio._t(req, "name", required=True, limit=120)
-    dhi.db(ctx).execute("INSERT INTO kv VALUES ('group', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (name,))
+    if name == dhi.named(ctx, dhi.GROUP):  # the default again: keep following the setting
+        dhi.db(ctx).execute("DELETE FROM kv WHERE k='group'")
+    else:
+        dhi.db(ctx).execute("INSERT INTO kv VALUES ('group', ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (name,))
     dhi.log(ctx, actor, "group-rename", name)
     dhi.db(ctx).commit()
     return {"group": name}
@@ -70,6 +73,9 @@ def company_save(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", "keep yourself (or a team of yours) in the list, or you lose this company")
     if taken := next((c for c in dhi.rows(ctx, "companies") if c["id"] != rid and set(c["apps"]) & set(data["apps"])), None):
         raise ChakraError("validation_failed", f"an app can belong to one company only; {taken['name']} already has one of these")
+    old = next((c["name"] for c in dhi.stored(ctx, "companies") if c["id"] == rid), "")
+    if name == dhi.named(ctx, old):  # not renamed: keep following the setting
+        data["name"] = old
     return {"company": dhi.save(ctx, "companies", rid or dhi.next_id(ctx, "companies", "CO"), data, actor, "company-save")}
 
 

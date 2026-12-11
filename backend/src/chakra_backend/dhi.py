@@ -25,11 +25,13 @@ DECISIONS = ("approved", "modified", "deferred", "rejected")
 APPROVED = "approved"  # a register record with this status was approved by a person
 
 DOMAINS = ["novels", "comics", "audio", "films", "games", "developer_tools", "company"]
-GROUP = "Bavans Group of Companies"  # the name a new database starts with; a person renames it
+# Default names hold "{company}", filled from CHAKRA_COMPANY_NAME (setting `company_name`). A name a person types is kept as typed.
+BRAND = "Bavans"
+GROUP = "{company} Group of Companies"
 _APPS = {"CO001": ["chitrakathasutra", "kathasutra", "naradasutra", "vani"]}  # whose virtual employees and projects each starts with
 _COMPANIES = (  # what a new database starts with: name, description, product lines
-    ("Bavans Entertainment", "Stories and entertainment: novels, films, comics, games and audio.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"))),
-    ("Bavans Software", "Developer tools.", (("Developer tools", "developer_tools"),)),
+    ("{company} Entertainment", "Stories and entertainment: novels, films, comics, games and audio.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"))),
+    ("{company} Software", "Developer tools.", (("Developer tools", "developer_tools"),)),
 )
 
 
@@ -115,6 +117,13 @@ def db(ctx) -> sqlite3.Connection:
             data = json.loads(r["data"])
             if "apps" not in data:
                 c.execute("UPDATE records SET data=? WHERE kind='companies' AND id=?", (json.dumps({**data, "apps": _APPS.get(r["id"], [])}), r["id"]))
+        if not c.execute("SELECT 1 FROM kv WHERE k='brand'").fetchone():  # once: companies seeded with the brand written out follow the setting now
+            old = {name.replace("{company}", BRAND): name for name, _, _ in _COMPANIES}
+            for r in c.execute("SELECT id, data FROM records WHERE kind='companies'").fetchall():
+                data = json.loads(r["data"])
+                if data["name"] in old:
+                    c.execute("UPDATE records SET data=? WHERE kind='companies' AND id=?", (json.dumps({**data, "name": old[data["name"]]}), r["id"]))
+            c.execute("INSERT INTO kv VALUES ('brand', '1')")
         if "scope" not in [r["name"] for r in c.execute("PRAGMA table_info(outbox)")]:
             c.execute("ALTER TABLE outbox ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
         c.commit()
@@ -127,8 +136,18 @@ def _put(c, kind: str, rid: str, data: dict, by: str) -> None:
               (kind, rid, json.dumps(data), time.time(), by))
 
 
-def rows(ctx, kind: str) -> list[dict]:
+def named(ctx, text: str) -> str:
+    return text.replace("{company}", str(ctx.settings.get("company_name") or "").strip() or BRAND)
+
+
+def stored(ctx, kind: str) -> list[dict]:
     return [{"id": r["id"], **json.loads(r["data"])} for r in db(ctx).execute("SELECT id, data FROM records WHERE kind=? AND is_deleted=0 ORDER BY id", (kind,))]
+
+
+def rows(ctx, kind: str) -> list[dict]:
+    """The records as read: company names carry the company name of this setup."""
+    got = stored(ctx, kind)
+    return [{**r, "name": named(ctx, r["name"])} for r in got] if kind == "companies" else got
 
 
 def get(ctx, kind: str, rid) -> dict:

@@ -16,7 +16,7 @@ import { useStrings } from './prefs'
 import { messageFor } from './strings'
 import type { Strings } from './strings'
 
-type Phase = 'splash' | 'boot' | 'cli-config' | 'sync' | 'login' | 'forgot' | 'ready'
+type Phase = 'start' | 'splash' | 'boot' | 'cli-config' | 'sync' | 'login' | 'forgot' | 'ready'
 
 /** An app-specific boot check, run after the built-in ones. Return an error message to fail it. */
 export interface ExtraStage {
@@ -59,7 +59,8 @@ export const ChakraGate = (props: ChakraGateProps) => <ChakraProviders><Gate {..
 const Gate = ({ children, strings: over, splashLetters, skipSplash, screens = {}, extraStages = [] }: ChakraGateProps) => {
   const strings: Strings = useStrings(over)
   const fresh = (): Stage[] => [...baseStages(strings), ...extraStages.map((e) => ({ id: e.id, label: e.label, state: 'pending' as StageState }))]
-  const [phase, setPhase] = useState<Phase>(skipSplash ? 'boot' : 'splash')
+  const [phase, setPhase] = useState<Phase>('start')
+  const [loginOff, setLoginOff] = useState(false)
   const [stages, setStages] = useState<Stage[]>(fresh)
   const [error, setError] = useState<string | null>(null)
   const [user, setUser] = useState<User | null>(null)
@@ -86,6 +87,14 @@ const Gate = ({ children, strings: over, splashLetters, skipSplash, screens = {}
       return setError(messageFor('config_missing')) // stay on boot; user can fix the CLI config and retry
     }
     mark('health', 'ok', `v${v.data.version}`)
+
+    // Sign-in off (CHAKRA_LOGIN=off): the CLI gives the local user and readies the app list, so there is nothing to sync.
+    let local: User | null = null
+    if (loginOff) {
+      const r = await call<{ user: User }>('auth.local')
+      if (!r.ok) { mark('app', 'error'); return setError(r.error.message) }
+      local = r.data.user
+    }
 
     mark('sync', 'running')
     const st = await call<SyncStatus>('sync.status')
@@ -114,8 +123,18 @@ const Gate = ({ children, strings: over, splashLetters, skipSplash, screens = {}
       mark(e.id, 'ok')
     }
     setApp(info.data)
+    if (local) { setUser(local); return setPhase('ready') }
     setPhase('login')
-  }, [mark, strings, extraStages]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mark, strings, extraStages, loginOff]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // What the setup asks for (CHAKRA_SPLASH, CHAKRA_LOGIN); a CLI that cannot say keeps both.
+  useEffect(() => {
+    void (async () => {
+      const r = (await getApi().cli.get()).cliPath ? await call<{ login: boolean; splash: boolean }>('auth.mode') : null
+      setLoginOff(r?.ok === true && r.data.login === false)
+      setPhase(skipSplash || (r?.ok && r.data.splash === false) ? 'boot' : 'splash')
+    })()
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (phase === 'boot') void boot() }, [phase]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -123,6 +142,7 @@ const Gate = ({ children, strings: over, splashLetters, skipSplash, screens = {}
   const retry = (): void => void boot()
   const configureCli = (): void => setPhase('cli-config')
 
+  if (phase === 'start') return null
   if (phase === 'splash') {
     const done = (): void => setPhase('boot')
     return <>{screens.splash ? screens.splash({ onDone: done }) : <Splash brand={strings.brandName} tagline={strings.tagline} letters={splashLetters} onDone={done} />}</>
@@ -144,7 +164,7 @@ const Gate = ({ children, strings: over, splashLetters, skipSplash, screens = {}
     const onBack = (): void => setPhase('login')
     return <>{screens.forgot ? screens.forgot({ onBack }) : <ForgotPassword strings={strings} onBack={onBack} />}</>
   }
-  if (phase === 'ready' && user && app) return <>{children({ user, app, logout: () => { setUser(null); setPhase('login') } })}</>
+  if (phase === 'ready' && user && app) return <>{children({ user, app, logout: () => { setUser(null); setPhase(loginOff ? 'boot' : 'login') } })}</>
 
   if (screens.boot) return <>{screens.boot({ stages, error, retry, configureCli })}</>
   return <BootScreen title={strings.bootTitle} stages={stages} error={error}

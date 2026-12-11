@@ -336,11 +336,12 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const launchable = async (userId: string): Promise<Envelope<{ granted: LaunchableApp[]; installed: InstalledApp[]; memberApps: LaunchableApp[] }>> => {
     const cli = await opts.cliPath()
     if (!cli) return fail('cli_unavailable', 'CLI location is not configured')
-    const r = await runCli(cli, 'app', 'list', { appName: opts.hostAppName, employeeId: userId })
-    if (!r.ok) return r
     const installed = discoverApps(opts.appsDir)
     // tell the registry what is installed (it keeps each app's chosen CLI); a registry that cannot answer leaves the shipped CLIs
     if (opts.registry) { const reg = await opts.registry.register(installed.map((a) => ({ slug: a.slug, name: a.name, version: a.version, bundledCli: a.cli?.command ?? '' }))); if (reg.ok) chosen = new Map(reg.data.filter((x) => x.cliPath).map((x) => [x.slug, x.cliPath])) }
+    // after registering: without sign-in the CLI lists what is installed
+    const r = await runCli(cli, 'app', 'list', { appName: opts.hostAppName, employeeId: userId })
+    if (!r.ok) return r
     const byName = new Map(installed.map((a) => [a.name.toLowerCase(), a]))
     const members = new Set(installed.flatMap((a) => a.suite ?? [])) // apps a suite shows inside itself are not in the launcher on their own
     const all = ((r.data as { apps?: { id: string; name: string }[] }).apps ?? []).filter((a) => byName.has(a.name.trim().toLowerCase()))

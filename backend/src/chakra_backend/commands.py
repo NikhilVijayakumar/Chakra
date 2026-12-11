@@ -1,7 +1,7 @@
 """Command table: (group, command) -> handler(ctx, request) -> data."""
 from __future__ import annotations
 
-from . import __version__, brainstorming, briefs, appfeatures, appregistry, attendance, audit, auth, benchmarks, bundle, delivery, dhi, dhicompanies, dhipeople, dhitelegram, execution, googleuser, hr, lmstudio, messages, planning, plotbench, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, studioprojects, sync, virtual, workflows, writes
+from . import __version__, brainstorming, briefs, appfeatures, appregistry, attendance, audit, auth, benchmarks, bundle, delivery, dhi, dhicompanies, dhipeople, dhitelegram, execution, googleuser, hr, lmstudio, localmode, messages, planning, plotbench, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, studioprojects, sync, virtual, workflows, writes
 from .errors import ChakraError
 from .settings import KEYS, SECRET_KEYS
 
@@ -25,6 +25,8 @@ def doctor(ctx, req):
     checks = [("sqlite", *sq), ("google_credentials", ok_sa, msg_sa),
               ("email", configured, "email provider configured" if configured else "agentmail_api_key / agentmail_inbox_id not set"),
               ("sheet_config", sid, "spreadsheet_id set" if sid else "spreadsheet_id is not set")]
+    if localmode.login_off():  # nothing of the company is needed without sign-in
+        checks = [c for c in checks if c[0] == "sqlite"]
     return {"checks": [{"id": i, "ok": o, "message": m} for i, o, m in checks]}
 
 
@@ -61,7 +63,7 @@ COMMANDS = {
     ("attendance", "status"): attendance.status, ("attendance", "sync"): attendance.sync, ("attendance", "init-year"): attendance.init_year,
     ("google", "status"): googleuser.status, ("google", "signin"): googleuser.signin, ("google", "signout"): googleuser.signout,
     **projects.COMMANDS,
-    **dhi.COMMANDS, **dhicompanies.COMMANDS, **dhipeople.COMMANDS, **dhitelegram.COMMANDS,  # Dhi keeps its own database and checks the person itself
+    **localmode.COMMANDS, **dhi.COMMANDS, **dhicompanies.COMMANDS, **dhipeople.COMMANDS, **dhitelegram.COMMANDS,  # Dhi keeps its own database and checks the person itself
     # AI employee projects only (Riddhi): refused for company projects
     ("project", "plan-list"): studioprojects.plan_list, ("project", "milestone-save"): studioprojects.milestone_save,
     ("project", "item-save"): studioprojects.item_save, ("project", "epic-save"): studioprojects.epic_save,

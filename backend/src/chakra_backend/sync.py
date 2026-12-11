@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from . import db as dbm
+from . import db as dbm, localmode
 from . import quarantine, validate
 from .errors import ChakraError
 
@@ -170,6 +170,8 @@ def _sid(ctx, content) -> str:
 
 def run(ctx, req: dict) -> dict:
     """Sync the Google contents (all, or the one named). Studio contents are synced by `run_local`."""
+    if localmode.login_off():  # there is no sheet
+        return {"results": [], "pushed": 0, "pendingLeft": 0, "quarantined": 0, "skipped": True}
     target = req.get("target", "all")
     if target == "all" and dbm.dirty_count(ctx.db, ctx.registry) == 0 and fresh(ctx, ctx.registry.google(), req.get("maxAgeSeconds")):
         # an automatic sync (an app opening) when the cache is already fresh and nothing waits to be pushed: do nothing, quickly

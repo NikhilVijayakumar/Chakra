@@ -46,3 +46,15 @@ Chakra owns every build. A variant's apps are listed in its `apps.json`; `shell`
 ## Own window UI (`shell`)
 
 Chakra keeps its CLI and its own window UI (launcher, tab strip, sign-in). A variant may bring a full UI of its own instead: add `"shell": {"script": "<full path to its build script>", "cwd": "<optional>"}` to `apps.json`. The script follows the app contract (`--env`, `--out`) and must write an `index.html`; it is installed to `apps/<variant>/shell/` and loaded in place of Chakra's window UI. It talks to Chakra through the same `window.chakra` bridge (apps, tabs, suite, prefs, cli), so Chakra's CLI and host stay the single backend. Remove `shell` and Chakra's UI is used again. Chakra's UI components are also published from the library, so a variant can reuse as much as it wants.
+
+## Using it outside the company
+
+Both are settings in the CLI's `.env` (the built `Chakra-CLI/config/.env`, or Chakra's `.env` before a build):
+
+    CHAKRA_SPLASH=off              # no splash screen
+    CHAKRA_LOGIN=off               # no password and no Google Sheet: one local user with every installed app
+    CHAKRA_HOME=C:/ChakraWork      # required with sign-in off: a data folder of its own (employees, workflows, projects, Dhi)
+    CHAKRA_COMPANY_NAME=Acme       # the company name Dhi shows
+
+Sign-in cannot be turned off on a data folder that holds a company's people. A `CHAKRA_HOME` set in the system
+environment wins over the `.env` file.
