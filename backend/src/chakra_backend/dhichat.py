@@ -40,7 +40,7 @@ def people(ctx, req: dict) -> dict:
         last[r["to_id"]] = r
     out = [{**p, "last": {"text": last[p["id"]]["text"][:120], "at": last[p["id"]]["at"]} if p["id"] in last else None} for p in _people(studio.studio_ctx(ctx))]
     talked = sorted((p for p in out if p["last"]), key=lambda p: p["last"]["at"], reverse=True)
-    return {"people": talked + sorted((p for p in out if not p["last"]), key=lambda p: p["name"])}
+    return {"people": talked + sorted((p for p in out if not p["last"]), key=lambda p: (studio.LEVELS.index(p["level"]), p["name"]))  # leaders first}
 
 
 def messages(ctx, req: dict) -> dict:
