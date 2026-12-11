@@ -9,12 +9,14 @@ from __future__ import annotations
 import time
 
 import re
+import sys
 
 from . import dhi, dhipeople, dhiwatch, studio
 from .errors import ChakraError
 
 KIND = "chat"
 HISTORY = 12  # earlier messages the employee sees
+APPROVAL_KEY = "approval:"
 SPACE = "space:operations"  # a group chat: the Operations team; its director answers for it
 RULES = ("You are chatting with a person who runs the company. Answer only from your role and the data below; where the data does not say, say so and say what you would "
          "need. Name the source of each fact. If you are asked to do something, say in a few lines how you would do it and what the person must approve; never say it is done "
@@ -45,9 +47,9 @@ def _thread(ctx, to_id: str) -> list[dict]:
     return sorted((r for r in dhi.rows(ctx, KIND) if r.get("to_id") == to_id), key=_order)
 
 
-def _plain(text: str) -> str:
-    """A line for the list: the Markdown marks and line breaks of a message left out."""
-    return " ".join(re.sub(r"[#*`>_|]+", " ", text).split())[:120]
+def _plain(text: str, limit: int = 120) -> str:
+    """The Markdown marks and line breaks of a message left out, cut to `limit`."""
+    return " ".join(re.sub(r"[#*`>_|]+", " ", text).split())[:limit]
 
 
 def people(ctx, req: dict) -> dict:
@@ -104,7 +106,19 @@ def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dic
         return [_say(ctx, "cli", to_id, "employee", reply, **mark)]
     before, title, details = reply[:found.start()].strip(), found.group(1).strip(), reply[found.end():].strip()
     out = [_say(ctx, "cli", to_id, "employee", before, **mark)] if before else []
-    return out + [_say(ctx, "cli", to_id, "approval", details or title, title=title[:200], status="pending", **mark)]
+    card = _say(ctx, "cli", to_id, "approval", details or title, title=title[:200], status="pending", **mark)
+    try:
+        announce(ctx, card)
+    except ChakraError as e:  # the card is in the chat; a failed ping must not lose it
+        print(f"dhi: approval not announced ({e.code})", file=sys.stderr)
+    return out + [card]
+
+
+def announce(ctx, card: dict) -> None:
+    """Tell everyone linked that an approval waits, as a summary (the full details stay in Dhi's chat): the Telegram message carries Approve and Reject buttons.
+    The `approval:` key is the message's purpose: a bot per purpose later means choosing the token by it, and the card id comes back with the button."""
+    brief = _plain(card["text"], 600)
+    dhi.notify_all(ctx, f"{APPROVAL_KEY}{card['id']}", f"{card.get('from', 'Your team')} asks you to approve: {card['title']}\n\n{brief}\n\nThe full details are in Dhi, under Chat.")
 
 
 def send(ctx, req: dict) -> dict:
@@ -124,19 +138,22 @@ def decide(ctx, req: dict) -> dict:
     """`{messageId, decision: approve|reject, note?, harness?, model?}`: the person answers an approval card. The answer is kept on the card and written in the
     thread, and the employee carries on from it. Only a person, and only once per card."""
     actor = dhi.actor_of(ctx, req, human=True)
-    card = dhi.get(ctx, KIND, str(req.get("messageId") or ""))
+    return answer_card(ctx, actor, str(req.get("messageId") or ""), str(req.get("decision") or ""), dhi._text(req, "note"), str(req.get("harness") or ""), str(req.get("model") or ""))
+
+
+def answer_card(ctx, actor: str, card_id: str, verdict: str, note: str, harness: str, model: str) -> dict:
+    """The one place an approval is answered, from the chat or from Telegram: once per card, then the employee carries on from the answer."""
+    card = dhi.get(ctx, KIND, card_id)
     if card.get("who") != "approval" or card.get("status") != "pending":
         raise ChakraError("validation_failed", "that is not an approval waiting for an answer")
-    verdict = str(req.get("decision") or "")
     if verdict not in ("approve", "reject"):
         raise ChakraError("validation_failed", "decision must be approve or reject")
-    note = dhi._text(req, "note")
     dhi.save(ctx, KIND, card["id"], {**card, "status": "approved" if verdict == "approve" else "rejected", "note": note, "decided_by": actor, "decided_at": time.strftime("%Y-%m-%d %H:%M")}, actor, f"chat:{verdict}")
     said = f"{'Approved' if verdict == 'approve' else 'Rejected'}: {card['title']}" + (f"\n\n{note}" if note else "")
-    mine = _say(ctx, actor, card["to_id"], "person", said, harness=str(req.get("harness") or ""))
+    mine = _say(ctx, actor, card["to_id"], "person", said, harness=harness or card.get("harness", ""))
+    runtime = dhipeople._runtime({"harness": harness or card.get("harness")}, {})  # the harness the request came through, unless the person chose another
     s = studio.studio_ctx(ctx)
-    runtime = dhipeople._runtime(req, {})
-    return {"message": mine, "replies": _answer(ctx, s, card["to_id"], runtime, str(req.get("model") or ""), said + "\n\nThat is the person's answer to your request. Say plainly what you will do now and what you still need; do not ask for the same approval again.")}
+    return {"card": card, "message": mine, "replies": _answer(ctx, s, card["to_id"], runtime, model, said + "\n\nThat is the person's answer to your request. Say plainly what you will do now and what you still need; do not ask for the same approval again.")}
 
 
 COMMANDS = {("dhi", "chat-people"): people, ("dhi", "chat-messages"): messages, ("dhi", "chat-send"): send, ("dhi", "chat-decide"): decide}

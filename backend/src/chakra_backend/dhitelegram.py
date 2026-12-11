@@ -1,6 +1,7 @@
 """Dhi notifies people on Telegram, and by mail those who ask, and runs the monitoring schedules. It is not a chat: what a person has to say is said in Dhi.
 
-The one thing read from Telegram is the one-time code that links a private chat. `dhi tick` does one round; `dhi bot` repeats it until stopped.
+Two things are read from Telegram: the one-time code that links a private chat, and the Approve or Reject button of an approval message (summary only; the
+details stay in Dhi's chat). `dhi tick` does one round; `dhi bot` repeats it until stopped.
 The bot token is a secret: no error message carries the request address.
 """
 from __future__ import annotations
@@ -13,7 +14,7 @@ import urllib.error
 import urllib.request
 from datetime import date
 
-from . import dhi, dhipeople, dhiwatch, studio
+from . import dhi, dhichat, dhipeople, dhiwatch, studio
 from .errors import ChakraError
 
 CODE_TTL = 3600
@@ -131,7 +132,26 @@ def message_list(ctx, req: dict) -> dict:
 
 
 # ---- linking: the only thing read from Telegram
+def _tap(ctx, token: str, tap: dict) -> None:
+    """A button on an approval message. Only the private chat linked to a person answers for them, once per card; anything else is ignored."""
+    msg, data = tap.get("message") or {}, str(tap.get("data") or "")
+    chat_id = str((msg.get("chat") or {}).get("id") or "")
+    row = dhi.db(ctx).execute("SELECT person FROM links WHERE chat_id=?", (chat_id,)).fetchone() if chat_id and (msg.get("chat") or {}).get("type") == "private" else None
+    verdict, _, card_id = data.partition(":")
+    if not row or verdict not in ("approve", "reject") or not card_id:
+        return
+    try:
+        done = dhichat.answer_card(ctx, row["person"], card_id, verdict, "", "", "")
+        said = ("Approved" if verdict == "approve" else "Rejected") + ": " + done["card"]["title"]
+    except ChakraError as e:
+        said = "Already answered." if "waiting for an answer" in e.message else f"Not done: {e.message}"
+    api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
+    api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
+
+
 def _receive(ctx, token: str, update: dict) -> None:
+    if update.get("callback_query"):
+        return _tap(ctx, token, update["callback_query"])
     msg = update.get("message") or {}
     chat, text = msg.get("chat") or {}, msg.get("text") or ""
     if chat.get("type") != "private" or not text.startswith("/start"):
@@ -150,7 +170,7 @@ def _receive(ctx, token: str, update: dict) -> None:
 def _poll(ctx, token: str, wait: int) -> int:
     c = dhi.db(ctx)
     row = c.execute("SELECT v FROM kv WHERE k='offset'").fetchone()
-    updates = api(token, "getUpdates", {"offset": int(row["v"]) if row else 0, "timeout": wait, "allowed_updates": ["message"]}, wait + 30)
+    updates = api(token, "getUpdates", {"offset": int(row["v"]) if row else 0, "timeout": wait, "allowed_updates": ["message", "callback_query"]}, wait + 30)
     for u in updates:
         try:
             _receive(ctx, token, u)
@@ -165,7 +185,7 @@ def _flush(ctx, token: str) -> int:
     c, sent = dhi.db(ctx), 0
     active = {r["id"]: str(r["email"]).strip() for r in studio._rows(ctx, "employees") if str(r["status"]).strip().lower() == "active"}
     chats = {r["person"]: r["chat_id"] for r in c.execute("SELECT person, chat_id FROM links WHERE chat_id IS NOT NULL")}
-    for m in c.execute("SELECT n, text, tries, person FROM outbox WHERE status='pending' ORDER BY n").fetchall():
+    for m in c.execute("SELECT n, key, text, tries, person FROM outbox WHERE status='pending' ORDER BY n").fetchall():
         by_mail, person = m["person"].startswith(dhi.MAIL), m["person"].removeprefix(dhi.MAIL)
         # someone who left is told nothing more; a Telegram message waits until its chat is linked
         if person not in active or not (active[person] if by_mail else token and person in chats):
@@ -178,7 +198,11 @@ def _flush(ctx, token: str) -> int:
             if by_mail:
                 ctx.mailer.send(active[person], "[Dhi] " + m["text"].split("\n")[0][:120], m["text"])
             else:
-                api(token, "sendMessage", {"chat_id": chats[person], "text": m["text"]})
+                body = {"chat_id": chats[person], "text": m["text"]}
+                if str(m["key"] or "").startswith(dhichat.APPROVAL_KEY):  # the card id sits between the purpose and the person
+                    card_id = m["key"][len(dhichat.APPROVAL_KEY):].rsplit(":", 1)[0]
+                    body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"approve:{card_id}"}, {"text": "Reject", "callback_data": f"reject:{card_id}"}]]}
+                api(token, "sendMessage", body)
             c.execute("UPDATE outbox SET status='sent' WHERE n=?", (m["n"],))
             sent += 1
         except ChakraError:

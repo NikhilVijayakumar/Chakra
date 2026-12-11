@@ -297,3 +297,39 @@ def test_chat_people_lists_leaders_first(d):
     seed.seed(studio.studio_ctx(d.ctx()))
     levels = [p["level"] for p in ok(d, "chat-people", APP)["people"] if p["level"] != "space"]  # the group chat is always first
     assert levels == sorted(levels, key=studio.LEVELS.index) and levels[0] == "director"
+
+
+def test_telegram_approval_buttons_answer_once_and_only_for_the_linked_person(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    boss = ok(d, "team", APP)["leaders"][0]
+    queue, calls = [], []
+
+    def api(token, method, body, timeout=30):
+        calls.append((method, body))
+        return list(queue) if method == "getUpdates" else {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    said = iter(["APPROVAL: Take Novel live\n## Plan\n- step one", "Understood, starting."])
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: next(said))
+    secret = ok(d, "telegram-link", APP)["code"]
+    queue[:] = [{"update_id": 1, "message": {"chat": {"id": 7, "type": "private"}, "text": f"/start {secret}"}}]
+    ok(d, "tick", {})
+    card = ok(d, "chat-send", APP | {"toId": boss["id"], "text": "Take Novel live", "harness": "claude"})["replies"][-1]
+    queue[:] = []
+    ok(d, "tick", {})
+    sent = next(b for m, b in calls if m == "sendMessage" and "Take Novel live" in b["text"])
+    buttons = sent["reply_markup"]["inline_keyboard"][0]
+    assert [b["text"] for b in buttons] == ["Approve", "Reject"] and buttons[0]["callback_data"] == f"approve:{card['id']}"
+    assert "step one" in sent["text"] and "#" not in sent["text"]  # a summary, without Markdown marks
+
+    tap = lambda n, chat, data: {"update_id": n, "callback_query": {"id": f"q{n}", "data": data, "message": {"message_id": 5, "text": "orig", "chat": {"id": chat, "type": "private"}}}}  # noqa: E731
+    queue[:] = [tap(2, 99, buttons[0]["callback_data"])]  # a stranger's chat
+    ok(d, "tick", {})
+    assert next(m for m in ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"] if m["id"] == card["id"])["status"] == "pending"
+    queue[:] = [tap(3, 7, buttons[0]["callback_data"]), tap(4, 7, buttons[1]["callback_data"])]
+    ok(d, "tick", {})
+    done = next(m for m in ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"] if m["id"] == card["id"])
+    assert done["status"] == "approved" and done["decided_by"] == "e1"  # the first tap answers; the second finds it answered
+    answers = [b["text"] for m, b in calls if m == "answerCallbackQuery"]
+    assert answers == ["Approved: Take Novel live", "Already answered."]
+    assert any(m == "editMessageText" and b["text"].endswith("Approved: Take Novel live") for m, b in calls)
