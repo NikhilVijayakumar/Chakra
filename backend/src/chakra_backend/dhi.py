@@ -26,6 +26,7 @@ APPROVED = "approved"  # a register record with this status was approved by a pe
 
 DOMAINS = ["novels", "comics", "audio", "films", "games", "developer_tools", "company"]
 GROUP = "Bavans Group of Companies"  # the name a new database starts with; a person renames it
+_APPS = {"CO001": ["chitrakathasutra", "kathasutra", "naradasutra", "vani"]}  # whose virtual employees and projects each starts with
 _COMPANIES = (  # what a new database starts with: name, description, product lines
     ("Bavans Entertainment", "Stories and entertainment: novels, films, comics, games and audio.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"))),
     ("Bavans Software", "Developer tools.", (("Developer tools", "developer_tools"),)),
@@ -105,11 +106,15 @@ def db(ctx) -> sqlite3.Connection:
         if not c.execute("SELECT 1 FROM kv WHERE k='companies'").fetchone():
             n = 0
             for i, (name, about, lines) in enumerate(_COMPANIES, 1):
-                _put(c, "companies", f"CO{i:03d}", {"name": name, "description": about, "domains": [d for _, d in lines], "employees": [], "teams": []}, "dhi")
+                _put(c, "companies", f"CO{i:03d}", {"name": name, "description": about, "domains": [d for _, d in lines], "apps": _APPS.get(f"CO{i:03d}", []), "employees": [], "teams": []}, "dhi")
                 for product, domain in lines:
                     n += 1
                     _put(c, "portfolio", f"POR-{n}", {"product": product, "domain": domain, "readiness": "", "remaining_hours": "", "notes": "", "status": "proposed", "company": f"CO{i:03d}"}, "dhi")
             c.execute("INSERT INTO kv VALUES ('companies', '1')")
+        for r in c.execute("SELECT id, data FROM records WHERE kind='companies'").fetchall():  # companies made before they had apps
+            data = json.loads(r["data"])
+            if "apps" not in data:
+                c.execute("UPDATE records SET data=? WHERE kind='companies' AND id=?", (json.dumps({**data, "apps": _APPS.get(r["id"], [])}), r["id"]))
         if "scope" not in [r["name"] for r in c.execute("PRAGMA table_info(outbox)")]:
             c.execute("ALTER TABLE outbox ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
         c.commit()
@@ -183,6 +188,11 @@ def allowed(ctx, actor: str) -> set[str]:
         return {c["id"] for c in companies}
     teams = teams_of(ctx, actor)
     return {c["id"] for c in companies if not (c["employees"] or c["teams"]) or actor in c["employees"] or teams & set(c["teams"])}
+
+
+def apps_of(ctx, companies) -> set[str]:
+    """The apps whose virtual employees and projects belong to these companies."""
+    return {a for c in rows(ctx, "companies") if c["id"] in companies for a in c["apps"]}
 
 
 def scope_of(row: dict) -> list[str]:
@@ -350,11 +360,14 @@ def delegate(ctx, req: dict) -> dict:
 
 
 # ---- what the virtual employees are given (dhipeople.py runs them)
-def work_progress(ctx) -> list[dict]:
-    """Observe the AI-employee projects: task counts by status."""
+def work_progress(ctx, apps: set[str] | None = None) -> list[dict]:
+    """Observe the AI-employee projects: task counts by status. `apps`: only projects of those apps' divisions."""
     sdb = studio.studio_db(ctx)
+    app_of = {d["id"]: d["app"] for d in studio._rows(studio.studio_ctx(ctx), "divisions")}
     out = []
-    for p in sdb.execute("SELECT id, name FROM c_studio_projects WHERE is_deleted=0").fetchall():
+    for p in sdb.execute("SELECT id, name, division_id FROM c_studio_projects WHERE is_deleted=0").fetchall():
+        if apps is not None and app_of.get(p["division_id"]) not in apps:
+            continue
         counts: dict[str, int] = {}
         for r in sdb.execute("SELECT data FROM project_rows WHERE project_id=? AND tab IN ('Backlog','Archive') AND is_deleted=0", (p["id"],)):
             status = json.loads(r["data"]).get("status") or "todo"
@@ -371,7 +384,7 @@ def _snapshot(ctx, areas: set[str], companies: set[str]) -> str:
     parts += [f"## {label}\n{json.dumps(data[-40:], ensure_ascii=False)}" for k, (a, label, _) in KINDS.items()
               if a in areas and k != "schedules" and (data := mine(k))]
     if "operations" in areas:
-        parts.append(f"## AI employee projects\n{json.dumps(work_progress(ctx))}")
+        parts.append(f"## AI employee projects\n{json.dumps(work_progress(ctx, apps_of(ctx, companies)))}")
     if recs := [{k: r[k] for k in ("id", "title", "status", "outcome")} for r in mine("recommendations")[-20:]]:
         parts.append(f"## Earlier recommendations\n{json.dumps(recs)}")
     return "\n\n".join(parts)[:60000]
@@ -438,7 +451,7 @@ def dashboard(ctx, req: dict) -> dict:
         "blockers": [r for r in mine("operations_log") if r["type"] == "blocker" and r["status"] == "open"],
         "maturity": mine("maturity"),
         "revenue": total("revenue"), "expense": total("expense"),
-        "projects": work_progress(ctx),
+        "projects": work_progress(ctx, apps_of(ctx, {company}) if company else None),
     }
 
 

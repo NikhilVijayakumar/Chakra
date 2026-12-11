@@ -170,3 +170,17 @@ def test_companies_are_separate_and_can_be_moved(d, monkeypatch):
     assert len(ok(d, "record-list", APP | {"company": new["id"], "kind": "portfolio"})["rows"]) == 5
     assert ok(d, "group-save", APP | {"name": "Nikhil Group"})["group"] == "Nikhil Group"
     assert code(d, "company-delete", APP | {"id": new["id"]}) == "validation_failed"
+
+
+def test_a_company_has_its_own_virtual_employees(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    sctx = studio.studio_ctx(d.ctx())
+    d.sheets.tabs["App"].append(["app3", "Vani", "", "", "active", "300"])
+    d.call("sync", "run")
+    role = studio._simple_add("role_templates")(sctx, {"name": "Voice Lead", "app": "vani", "section": "Audio", "department": "Voice", "level": "director", "responsibility": "Voices."})["role_template"]
+    studio.app_team_create(sctx, {"app": "vani", "roleTemplateIds": [role["id"]]})
+    ent, soft = ok(d, "companies", APP)["companies"]
+    assert ent["virtualEmployees"] == 1 and soft["virtualEmployees"] == 0
+    assert [c["app"] for c in ok(d, "colleagues", APP | {"company": ent["id"]})["colleagues"]] == ["vani"]
+    assert ok(d, "colleagues", APP | {"company": soft["id"]})["colleagues"] == []
+    assert code(d, "company-save", APP | {"id": soft["id"], "record": {"apps": ["vani"]}}) == "validation_failed"
