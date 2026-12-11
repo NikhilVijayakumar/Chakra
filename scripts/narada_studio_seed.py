@@ -59,7 +59,10 @@ SECTIONS = {
                     ("Rights and Policy Checker", "specialist", "Planning", "Check rights, AI disclosure, rating and platform rules."),
                     ("Asset Lead", "lead", "Production", "Own the asset kit of a release."),
                     ("Copy and Asset Adapter", "specialist", "Production", "Adapt copy and asset briefs to each channel."),
-                    ("Release Operator", "specialist", "Production", "A person who uploads, checks the result is live and records the address.")]),
+                    ("Release Operator", "specialist", "Production", "A person who uploads, checks the result is live and records the address."),
+                    ("Rules Verifier", "specialist", "Planning", "Re-open each channel rule's official page and say whether it supports the entry. You did not write the entries."),
+                    ("Release Critic", "specialist", "Planning", "Challenge a plan: conflicts, unverified rules, dates, price and what can go wrong; name what must change."),
+                    ("Live Checker", "specialist", "Production", "After a person publishes, check each destination shows what was approved: files, copy, price, visibility, rating.")]),
     "Audience": ("Keep campaigns honest, deliverable and measured.",
                  ("Campaign", "Support", "Insights", "Approval"),
                  [("Audience Product Owner", "owner", "Community", "Own one genre's campaigns, supporters and lessons."),
@@ -78,7 +81,9 @@ FLOWS = [
         ("Direction Product Owner", "Approval", "Approve the direction", "A person accepts the direction or sends it back.", "Approved or reasons.", HUMAN)]),
     ("W2", "Publishing", "audit", "Channel rules review", "The channels to review.", [
         ("Channel Rules Researcher", "Channels", "Collect each channel's current rules", "For each channel give formats and limits, audience, money model, AI rule, content rule, exclusivity and API or manual, each with the official page and date read. Never answer from memory: say unverified.", "One entry per channel."),
+        ("Rules Verifier", "Channels", "Verify each channel rule at its source", "Open the official page for every rule. For each say supported, partly supported, not supported or unreachable, and quote the deciding line. Mark what you cannot confirm unverified.", "Entries with a verdict per rule."),
         ("Rights and Policy Checker", "Channels", "Mark rule changes and risks", "Compare with the previous entries and list changes that affect planned releases.", "Changes and affected releases."),
+        ("Release Critic", "Channels", "Challenge the channel entries", "Which rules rest on one source or on memory, which may have changed, and which planned release they put at risk.", "Weak entries and the releases they affect."),
         ("Publishing Product Owner", "Approval", "Approve the channel entries", "A person checks the sources and accepts the entries.", "Approved or reasons.", HUMAN)]),
     ("W3", "Publishing", "import", "Work intake", "The finished work: title, product type, length for a film, language, source project, files, and for audio the film or game it comes from.", [
         ("Rights and Policy Checker", "Intake", "Record rating, rights and AI use", "State maturity rating, who owns text, art, music and voice, and what was AI-generated. Unknown stays unknown.", "A catalogue record."),
@@ -87,6 +92,7 @@ FLOWS = [
     ("W4", "Publishing", "generate", "Release plan", "The catalogue record, the approved direction and the owner's limits (budget, dates, exclusivity).", [
         ("Channel Planner", "Release plan", "Recommend channels", "Rank primary, reach and support channels with format, audience and reason; list the rejected ones and why.", "Ranked channels."),
         ("Channel Planner", "Release plan", "Order the windows, price and calendar", "Order releases so an early one does not close a later one; give price, exclusivity and dates.", "Release plan."),
+        ("Release Critic", "Release plan", "Challenge the release plan", "Check the plan against the verified channel entries and the approved research: order, exclusivity, price, dates, capacity to deliver, and what happens if one window slips.", "Risks and the changes they need."),
         ("Rights and Policy Checker", "Release plan", "Check the plan against rights and rules", "Name every destination that breaks a rights, rating, AI or exclusivity rule, or rests on an unverified rule.", "Pass or problem list."),
         ("Publishing Product Owner", "Approval", "Approve the release plan", "A person approves destinations, price and dates.", "Approved or reasons.", HUMAN)]),
     ("W5", "Publishing", "generate", "Asset kit per channel", "The approved release plan.", [
@@ -96,7 +102,8 @@ FLOWS = [
         ("Rights and Policy Checker", "Assets", "Validate limits, spoilers and disclosures", "Check each variant against the channel's limits and rules.", "Pass or problem list.")]),
     ("W6", "Publishing", "other", "Publish and verify", "The approved variants and destinations.", [
         ("Rights and Policy Checker", "Publish", "Run the pre-publish check", "Approval still matches files, destinations, visibility and schedule.", "Ready list and blockers."),
-        ("Release Operator", "Publish", "Publish and record the addresses", "A person publishes, then checks each destination is live. An unsure outcome is NEEDS_REVIEW, never a blind retry.", "Per destination: state, address, time.", HUMAN)]),
+        ("Release Operator", "Publish", "Publish and record the addresses", "A person publishes, then checks each destination is live. An unsure outcome is NEEDS_REVIEW, never a blind retry.", "Per destination: state, address, time.", HUMAN),
+        ("Live Checker", "Publish", "Verify the live release", "Open every recorded address. Compare files, title, copy, price, visibility, rating and AI disclosure with what was approved. Say matches or differs, and what differs; a person fixes it.", "Per destination: matches or differs, and what.")]),
     ("W7", "Audience", "generate", "Campaign", "The work, its release dates and the goal.", [
         ("Campaign Planner", "Campaign", "Set the goal, audience and phases", "Announcement, teaser, launch and after, each with a measurable aim and call to action.", "Campaign outline."),
         ("Campaign Planner", "Campaign", "Write the content calendar", "Dated posts per channel with the asset each needs.", "Calendar."),
