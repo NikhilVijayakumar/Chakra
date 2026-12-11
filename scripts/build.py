@@ -553,8 +553,8 @@ def build_installer(out: Path, cli_dir: Path, onefile: bool) -> int | None:
     return 0
 
 
-# What can be rebuilt on its own: each owns its window UI and apps. Riddhi is Karma's selector app and the internal tools inside it.
-UNITS = {"dharma": ("dharma", None), "karma": ("karma", None), "riddhi": ("karma", "riddhi")}
+# What can be rebuilt on its own: each variant is its own application with its own apps (and window UI when it brings one).
+UNITS = {"dharma": ("dharma", None), "karma": ("karma", None), "riddhi": ("riddhi", None)}
 
 
 def ask(question: str, options: list[str], default: int) -> int:

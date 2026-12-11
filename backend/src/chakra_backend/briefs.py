@@ -111,6 +111,20 @@ def _fill(text: str, values: dict) -> tuple[str, set]:
     return re.sub(r"\{([a-z_][a-z0-9_]*)\}", one, text), left
 
 
+SCORED = ("qa_signoff", "audit", "audit_report")
+CHECKS = ("qa_review", "qa_signoff")
+
+
+def _plans_of(p, task: dict) -> list[dict]:
+    """The finished team plans behind the work a QA task checks: from the check, through the work it waits for, to the plan that work waited for."""
+    tasks = {t["id"]: t for t in [*p.rows("Archive"), *p.rows("Backlog")]}
+    deps = lambda t: [tasks[d] for d in t.get("depends_on", "").split(";") if d in tasks]  # noqa: E731
+    near = deps(task)
+    work = [t for t in near if not t.get("kind")] + [x for t in near if (t.get("kind") or "").startswith("qa") for x in deps(t) if not x.get("kind")]
+    found = {x["id"]: x for t in work for x in deps(t) if x.get("kind") == "plan_final" and x.get("output_ref")}
+    return list(found.values())
+
+
 def build(ctx, p, task: dict, req: dict) -> dict:
     """The brief for `task` (a backlog row of project `p`)."""
     emp_id = task["assignee_id"]
@@ -137,8 +151,21 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     if left:
         warnings.append("unfilled placeholders: " + ", ".join(sorted(left)) + " (pass them as variables)")
 
-    # earlier work this task builds on: the saved output of each dependency
+    kind_of = task.get("kind") or ""
+    if kind_of in SCORED:
+        parts["objective"] += "\n\nThe score is a whole number from 0 to 100, not out of 10."
+
+    # a check is made against the plan the checked work was done from; the plan goes first
     earlier = []
+    plans = _plans_of(p, task) if kind_of in CHECKS else []
+    if plans:
+        parts["objective"] += ("\n\nCheck the work against its plan (given first below): name every point of the plan that the work missed or contradicts, "
+                               "as a problem of the task that did it.")
+    for plan in plans:
+        text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": plan["output_ref"]})["content"]
+        earlier.append([f"The plan to check against: {plan['title']}", text])
+
+    # earlier work this task builds on: the saved output of each dependency
     for dep_id in (d for d in task.get("depends_on", "").split(";") if d):
         dep = studioprojects._own_task(p, dep_id)
         if not dep.get("output_ref"):

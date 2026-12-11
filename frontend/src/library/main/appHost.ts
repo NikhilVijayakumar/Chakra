@@ -143,7 +143,7 @@ export interface AppHostOptions {
   views?: TabViews
   /** The Chakra window (Electron `BrowserWindow`); needed by the default views. */
   window?: () => unknown
-  /** The default data folder, `<dataRoot>/common`, used until the owner sets one in the registry: one folder shared by every app of the variant. Required for apps with their own CLI. */
+  /** The default data folder, `<dataRoot>/common`, used until the owner sets one in the registry. Each app gets its own folder inside it (named after the app); the folder itself is the shared one. Required for apps with their own CLI. */
   dataRoot?: string
   /** Chakra's registry (its database, not the cache): which CLI each app runs and the one data folder. Without it the shipped CLI and the default folder are used. */
   registry?: RegistryClient
@@ -354,7 +354,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     return { ok: true, data: { granted, installed, memberApps } }
   }
 
-  /** The app's own backend, when it has one: run as `u`, in the one shared data folder. */
+  /** The app's own backend, when it has one: run as `u`, in its own folder inside the data folder. */
   const startConn = async (app: InstalledApp, grant: LaunchableApp, u: User, wcId: () => number): Promise<Envelope<AppConn | undefined>> => {
     if (!app.cli && !app.main) return { ok: true, data: undefined }
     if (!opts.dataRoot) return fail('internal', 'This app needs a data folder and the host has none.')
@@ -362,13 +362,14 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     const where = opts.registry ? await opts.registry.dataGet() : null
     const data = where?.ok && where.data.path ? where.data.path : join(opts.dataRoot, 'common')
     if (opts.registry && where?.ok && !where.data.path) await opts.registry.dataSet(data)
-    mkdirSync(data, { recursive: true })
+    const own = join(data, app.slug)
+    mkdirSync(own, { recursive: true })
     const pick = chosen.get(app.slug)
     if (pick && app.cli) {
       if (!existsSync(pick)) return fail('cli_missing', `The CLI chosen for ${app.name} is not at ${pick}. Choose another in its settings.`)
       app = { ...app, cli: { ...app.cli, command: pick } }
     }
-    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: data, CHAKRA_COMMON_DATA: data },
+    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: data },
       { emit: (channel, d) => views.send?.(wcId(), channel, d), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) }) }
   }
 

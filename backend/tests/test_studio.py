@@ -676,7 +676,7 @@ def test_run_success_saves_artifact_logs_and_awaits_review(st, lm):
     out = _r["data"]
     assert (out["outcome"], out["status"], out["attempts"], out["model"]) == ("success", "done", 1, "qwen-q4")
     req = lm.requests[0]
-    assert req["model"] == "qwen" and req["messages"][0]["role"] == "system" and req["response_format"]["json_schema"]["schema"]["required"] == ["title", "beats"]
+    assert req["model"] == "qwen" and req["messages"][0]["role"] == "system" and req["response_format"]["json_schema"]["schema"]["required"] == ["title", "beats", "promptNotes"]
     row = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == task["id"])
     assert (row["status"], row["review_status"], row["runtime"], row["attempts"]) == ("done", "pending", "lmstudio", "1")
     log = call(st, "worklog-list", {"projectId": pid})["data"]["entries"][0]
@@ -708,7 +708,7 @@ def test_run_when_lm_studio_is_down_logs_and_returns_the_task(st, monkeypatch):
     monkeypatch.setenv("CHAKRA_LMSTUDIO_URL", "http://127.0.0.1:9/v1")
     monkeypatch.setenv("CHAKRA_LMSTUDIO_MODEL", "qwen")
     out = call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
-    assert not out["ok"] and "cannot reach LM Studio" in out["error"]["message"]
+    assert not out["ok"] and "cannot reach the local model server" in out["error"]["message"]
     row = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == task["id"])
     assert row["status"] == "todo"
     assert call(st, "worklog-list", {"projectId": pid})["data"]["entries"][0]["outcome"] == "failed"
@@ -719,7 +719,7 @@ def test_run_refuses_a_task_not_meant_for_lm_studio_or_without_a_model(st, lm, m
     assert "may only run on claude" in call(st, "task-run", {"projectId": pid, "taskId": task["id"]})["error"]["message"]
     monkeypatch.delenv("CHAKRA_LMSTUDIO_MODEL")
     t2 = call(st, "task-add", {"projectId": pid, "record": {"title": "Free", "assignee_id": spec["id"]}})["data"]["task"]
-    assert "model is required" in call(st, "task-run", {"projectId": pid, "taskId": t2["id"]})["error"]["message"]
+    assert "no model" in call(st, "task-run", {"projectId": pid, "taskId": t2["id"]})["error"]["message"]
     lm.replies = ["a free-text answer"]
     assert call(st, "task-run", {"projectId": pid, "taskId": t2["id"], "model": "gemma"})["data"]["outputRef"].endswith(".md")  # no schema: plain text
     assert lm.requests[-1]["model"] == "gemma" and "response_format" not in lm.requests[-1]
@@ -973,7 +973,7 @@ def test_qa_measures_signoff_and_feedback_are_kept_with_who_and_which_harness(st
     assert next(m for m in item["metrics"] if m["id"] == "cut_off")["pass"] is True and item["excerpt"].startswith('{"title"')
     lm.replies = [json.dumps({"verdict": "rework", "score": 55, "summary": "Flat beats.", "problems": [{"taskId": task["id"], "what": "Beats are flat.", "fix": "Raise the stakes."}]})]
     done = call(st, "task-run", {"projectId": pid, "taskId": sign["id"]})["data"]
-    assert done["status"] == "blocked" and "rework" in done["findings"][0]
+    assert done["status"] == "todo" and "rework" in done["findings"][0] and done["reopened"]  # the work and its checks run again
     so = call(st, "signoff-list", {"projectId": pid})["data"]["signoffs"]
     assert len(so) == 1 and (so[0]["verdict"], so[0]["score"], so[0]["stage"], so[0]["by"]["employeeId"], so[0]["harness"]["runtime"]) == ("rework", 55, "ST9", spec["id"], "lmstudio") and so[0]["at"]
     fb = call(st, "feedback-list", {"employeeId": spec["id"]})["data"]
@@ -1817,3 +1817,27 @@ def test_a_list_of_every_other_cli_harness_also_allows_antigravity():
     task = {"runtimes": "lmstudio;claude;codex;opencode;human"}
     assert delivery.choose(task, {"harness": "agy", "model": ""}, {}) == ("agy", "")
     assert studio.runtimes_of("claude") == ["claude"] and studio.runtimes_of("") == []
+
+
+def test_a_person_sees_projects_started_from_the_command_line(st):
+    d = make(st)["data"]
+    pid = call(st, "project-create", {"name": "From the CLI", "divisionId": d["divisionId"]}, who={})["data"]["projectId"]
+    assert pid in [p["id"] for p in call(st, "project-list")["data"]["projects"]]  # the signed-in person of the app
+    mine = {"appId": "app1", "actorId": specialist(d)["id"]}
+    assert pid in [p["id"] for p in call(st, "project-list", who=mine)["data"]["projects"]]  # a member still sees it
+
+
+def test_qa_is_given_the_plan_behind_the_work_it_checks():
+    from chakra_backend import briefs
+
+    rows = [{"id": "T1", "kind": "plan_final", "output_ref": "T1/plan.md", "depends_on": ""},
+            {"id": "T2", "kind": "", "output_ref": "T2/work.md", "depends_on": "T1"},
+            {"id": "T3", "kind": "qa_review", "depends_on": "T2"},
+            {"id": "T4", "kind": "qa_signoff", "depends_on": "T3"}]
+
+    class P:
+        def rows(self, tab):
+            return rows if tab == "Backlog" else []
+
+    for check in (rows[2], rows[3]):
+        assert [t["id"] for t in briefs._plans_of(P(), check)] == ["T1"]

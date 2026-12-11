@@ -15,6 +15,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from . import modellist
 from .errors import ChakraError
 
 HARNESSES = ("opencode", "agy", "claude", "codex")
@@ -132,6 +133,7 @@ PARSERS = {"claude": parse_claude, "codex": parse_codex, "agy": parse_agy, "open
 def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, web: bool = False) -> dict:
     """One run: the normalised record plus `elapsedMs`, measured by Chakra. The work folder is empty so no project file or setting is picked up."""
     work.mkdir(parents=True, exist_ok=True)
+    model = model or modellist.terminal_model(harness)  # isolating the run must not change which model the owner chose
     cmd, stdin = command(harness, model, work, prompt, web)
     t0 = time.monotonic()
     try:

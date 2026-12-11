@@ -6,7 +6,7 @@
       "wrapper": "E:/Workspace/InternalTools/karma/scripts/chakra-build.py"
     }
   ],
-  "_note": "Karma ships the product apps plus Riddhi (the internal tools for AI employees); see the wrappers in E:/Workspace/InternalTools.",
+  "_note": "Karma ships the product apps; see the wrappers in E:/Workspace/InternalTools.",
   "shell": {
     "script": "E:/Workspace/InternalTools/karma/scripts/chakra-shell-build.py"
   }

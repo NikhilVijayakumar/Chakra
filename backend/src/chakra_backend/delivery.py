@@ -11,7 +11,7 @@ studio's own work log; a task with no history is "unknown", never zero.
 """
 from __future__ import annotations
 
-from . import hr, lmstudio, messages, planning, projects, qa, studio, studioprojects, vfs
+from . import hr, kickoff, lmstudio, messages, planning, projects, qa, studio, studioprojects, vfs
 from .errors import ChakraError
 
 MAX_CORRECTIONS = 3
@@ -284,10 +284,15 @@ def sprint_run(ctx, req: dict) -> dict:
     while len(ran) < limit and not stopped:
         tasks = _tasks(p)
         ready = [t for t in sorted(p.rows("Backlog"), key=planning._number)
-                 if t.get("sprint_id") == sprint["id"] and t["status"] == "todo" and t["id"] not in tried
+                 if t.get("sprint_id") == sprint["id"] and t["status"] in ("todo", "doing") and t["id"] not in tried  # "doing" here was left by a run that was cut off
+                 # ponytail: assumes one runner per project; add a run lock if two machines or processes ever run the same project
                  and all(tasks.get(d, {}).get("status") == "done" for d in t.get("depends_on", "").split(";") if d)]
         if not ready:
-            break
+            moved = kickoff.next_sprint(ctx, _base(req, p), p, sprint)
+            if not moved:
+                break
+            sprint, cfg = moved, _settings(ctx, p, moved["id"])
+            continue
         task = ready[0]
         tried.add(task["id"])
         if needs_person(task):
@@ -308,6 +313,7 @@ def sprint_run(ctx, req: dict) -> dict:
             continue
         ran.append({"taskId": task["id"], "harness": harness, "status": out["status"]})
         tried -= {task["id"]} if out["status"] == "todo" and out["outcome"] == "blocked" else set()  # asked above: runs again once answered
+        tried -= set(out.get("reopened") or [])  # QA sent work back: it and its checks run again
     return {"sprintId": sprint["id"], "ran": ran, "waiting": list(waiting.values()), "failed": list(failed.values()), "failedIds": list(failed),
             "stoppedBy": stopped, "used": _used(p, sprint["id"])}
 

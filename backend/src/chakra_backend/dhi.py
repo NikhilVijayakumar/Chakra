@@ -1,0 +1,482 @@
+"""Dhi: executive advisory and company operations. AI researches and recommends; humans decide.
+
+Its own database, ``<data folder>/dhi/dhi.sqlite``. Registers are one table of JSON records described by ``KINDS``
+(the UI draws its screens from ``dhi schema``).
+The virtual employees are not here: they are studio employees of the app ``dhi``, shared with every app (see dhipeople.py). The rule that only a person decides is enforced here, not in a prompt:
+anything that approves needs a signed-in employee who has access to the Dhi app, or their linked Telegram account.
+The CLI called without an app (an agent, a script, the scheduler) can record and propose, never approve.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import tempfile
+import time
+from datetime import date
+from pathlib import Path
+
+from . import appfeatures, harness, lmstudio, modellist, studio, studioprojects
+from .errors import ChakraError
+
+APP_NAME = "Dhi"
+MAX_TEXT = 8000
+DECISIONS = ("approved", "modified", "deferred", "rejected")
+APPROVED = "approved"  # a register record with this status was approved by a person
+
+DOMAINS = ["novels", "comics", "audio", "films", "games", "developer_tools", "company"]
+GROUP = "Bavans Group of Companies"  # the name a new database starts with; a person renames it
+_COMPANIES = (  # what a new database starts with: name, description, product lines
+    ("Bavans Entertainment", "Stories and entertainment: novels, films, comics, games and audio.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"))),
+    ("Bavans Software", "Developer tools.", (("Developer tools", "developer_tools"),)),
+)
+
+
+def _f(name: str, kind: str = "text", options: list[str] | None = None) -> dict:
+    return {"name": name, "type": "select" if options else kind, **({"options": options} if options else {})}
+
+
+def _s(*options: str) -> dict:
+    return _f("status", options=list(options))
+
+
+# kind -> (area, label, fields). The first field is required. Areas decide what an advisor may read and which workbook a mirror goes to.
+KINDS: dict[str, tuple[str, str, list[dict]]] = {
+    "profile": ("company", "Company profile", [_f("attribute"), _f("value", "long")]),
+    "objectives": ("company", "Business objectives", [_f("title"), _f("period", options=["annual", "quarterly", "monthly"]), _f("target"), _f("due_date", "date"), _f("progress", "number"), _s("proposed", APPROVED, "achieved", "missed")]),
+    "portfolio": ("strategy", "Product portfolio", [_f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("remaining_hours", "number"), _f("notes", "long"), _s("proposed", "active", "supporting", "research", "deferred", "published")]),
+    "monthly_plans": ("strategy", "Monthly plans", [_f("month"), _f("product", "number"), _f("rnd", "number"), _f("marketing", "number"), _f("operations", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
+    "capacity": ("operations", "Human capacity", [_f("person"), _f("week"), _f("hours", "number"), _f("commitments", "long"), _f("skills")]),
+    "releases": ("operations", "Release calendar", [_f("product"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
+    "rnd": ("strategy", "R&D portfolio", [_f("experiment"), _f("hours_limit", "number"), _f("outcome", "long"), _f("business_value", "long"), _s("proposed", APPROVED, "running", "done", "dropped")]),
+    "operations_log": ("operations", "Operations log", [_f("entry", "long"), _f("type", options=["progress", "blocker", "intervention"]), _f("person"), _f("date", "date"), _s("open", "closed")]),
+    "budgets": ("finance", "Budgets", [_f("item"), _f("month"), _f("amount", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
+    "finance": ("finance", "Revenue and expenses", [_f("description"), _f("type", options=["revenue", "expense"]), _f("category"), _f("amount", "number"), _f("date", "date"), _f("product")]),
+    "metrics": ("intelligence", "Business metrics", [_f("metric"), _f("value", "number"), _f("date", "date"), _f("product"), _f("notes", "long")]),
+    "obligations": ("legal", "Compliance obligations", [_f("title"), _f("authority"), _f("applicability", options=["unverified", "applies", "not_applicable"]), _f("due_date", "date"), _f("person"), _f("evidence", "long"), _s("open", "done")]),
+    "licences": ("licensing", "Licensing register", [_f("name"), _f("category", options=["software", "language_model", "image_model", "video_model", "audio_model", "extension", "dependency", "asset", "distribution", "training_data"]), _f("licence"), _f("assessment", options=["insufficient_evidence", "recommended", "conditional", "avoid"]), _f("conditions", "long"), _f("evidence", "long"), _s("proposed", APPROVED, "refused")]),
+    "funding": ("funding", "Funding opportunities", [_f("opportunity"), _f("organization"), _f("type", options=["grant", "loan", "seed", "incubator", "competition", "partnership"]), _f("eligibility", options=["unverified", "eligible", "not_eligible"]), _f("closes", "date"), _f("url"), _f("notes", "long"), _s("found", "investigating", APPROVED, "applied", "closed")]),
+    "maturity": ("company", "Company maturity", [_f("area"), _f("level", options=["1", "2", "3", "4", "5"]), _f("evidence", "long")]),
+    "schedules": ("company", "Monitoring schedules", [_f("name"), _f("frequency", options=["daily", "weekly", "monthly", "quarterly", "annually"]), _f("action", options=["remind", "advise"]), _f("workflow"), _f("web", options=["no", "yes"]), _f("message", "long"), _s("off", "on")]),
+}
+
+_SCHEDULES = (  # name, frequency, action, workflow (defined in Samanvaya), message. All start off: a person turns each one on.
+    ("Availability and blockers", "weekly", "remind", "", "Please send your available hours this week with /hours <number>, and any blocker with /blocker <text>."),
+    ("Product progress analysis", "daily", "advise", "Delivery and release forecast", "Analyse product progress and name what is at risk."),
+    ("Release forecast", "weekly", "advise", "Delivery and release forecast", "Forecast the release dates from capacity and remaining effort."),
+    ("Financial expenditure review", "weekly", "advise", "Financial review", "Review expenditure against budget."),
+    ("Funding discovery", "weekly", "advise", "Funding discovery", "Find funding opportunities open now for this company."),
+    ("Regulatory change monitoring", "weekly", "advise", "Compliance review", "Report regulatory changes that may apply."),
+    ("Marketing performance", "weekly", "advise", "Commercial review", "Review marketing performance."),
+    ("Licence change monitoring", "monthly", "advise", "Licensing assessment", "Check whether the licences in the register changed."),
+    ("Resource allocation", "monthly", "advise", "Monthly company plan", "Recommend this month's allocation across product, R&D, marketing and operations."),
+    ("Strategy review", "quarterly", "advise", "Monthly company plan", "Review the business strategy."),
+    ("Vision review", "annually", "remind", "", "Time for the annual review of the company vision."),
+)
+
+_OPEN: dict[Path, sqlite3.Connection] = {}
+
+
+def root(ctx) -> Path:
+    return studio.studio_root(ctx).parent / "dhi"
+
+
+def db(ctx) -> sqlite3.Connection:
+    path = root(ctx) / "dhi.sqlite"
+    if path not in _OPEN:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        c = sqlite3.connect(path, timeout=30)  # the bot and the app write at the same time
+        c.row_factory = sqlite3.Row
+        c.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, updated_at REAL, updated_by TEXT,
+                is_deleted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, id));
+            CREATE TABLE IF NOT EXISTS audit (n INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, actor TEXT, action TEXT, ref TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS links (person TEXT PRIMARY KEY, chat_id TEXT UNIQUE, code TEXT, code_expires REAL);
+            CREATE TABLE IF NOT EXISTS outbox (n INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE, person TEXT, text TEXT, at REAL, status TEXT NOT NULL DEFAULT 'pending', tries INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS inbox (update_id INTEGER PRIMARY KEY, person TEXT, text TEXT, at REAL);
+            CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+            """
+        )
+        if not c.execute("SELECT 1 FROM kv WHERE k='seeded'").fetchone():
+            for i, (name, freq, action, workflow, message) in enumerate(_SCHEDULES, 1):
+                _put(c, "schedules", f"SCH{i:03d}", {"name": name, "frequency": freq, "action": action, "workflow": workflow, "web": "no", "message": message, "status": "off"}, "dhi")
+            c.execute("INSERT INTO kv VALUES ('seeded', '1')")
+        if not c.execute("SELECT 1 FROM kv WHERE k='companies'").fetchone():
+            n = 0
+            for i, (name, about, lines) in enumerate(_COMPANIES, 1):
+                _put(c, "companies", f"CO{i:03d}", {"name": name, "description": about, "domains": [d for _, d in lines], "employees": [], "teams": []}, "dhi")
+                for product, domain in lines:
+                    n += 1
+                    _put(c, "portfolio", f"POR-{n}", {"product": product, "domain": domain, "readiness": "", "remaining_hours": "", "notes": "", "status": "proposed", "company": f"CO{i:03d}"}, "dhi")
+            c.execute("INSERT INTO kv VALUES ('companies', '1')")
+        if "scope" not in [r["name"] for r in c.execute("PRAGMA table_info(outbox)")]:
+            c.execute("ALTER TABLE outbox ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+        c.commit()
+        _OPEN[path] = c
+    return _OPEN[path]
+
+
+def _put(c, kind: str, rid: str, data: dict, by: str) -> None:
+    c.execute("INSERT INTO records (kind, id, data, updated_at, updated_by) VALUES (?,?,?,?,?) ON CONFLICT(kind, id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at, updated_by=excluded.updated_by, is_deleted=0",
+              (kind, rid, json.dumps(data), time.time(), by))
+
+
+def rows(ctx, kind: str) -> list[dict]:
+    return [{"id": r["id"], **json.loads(r["data"])} for r in db(ctx).execute("SELECT id, data FROM records WHERE kind=? AND is_deleted=0 ORDER BY id", (kind,))]
+
+
+def get(ctx, kind: str, rid) -> dict:
+    row = next((r for r in rows(ctx, kind) if r["id"] == rid), None)
+    if not row:
+        raise ChakraError("not_found", f"no {kind} record '{rid}'")
+    return row
+
+
+def log(ctx, actor: str, action: str, ref: str, detail: str = "") -> None:
+    db(ctx).execute("INSERT INTO audit (at, actor, action, ref, detail) VALUES (?,?,?,?,?)", (time.time(), actor, action, ref, detail[:2000]))
+
+
+def save(ctx, kind: str, rid: str, data: dict, actor: str, action: str) -> dict:
+    data = {k: v for k, v in data.items() if k != "id"}
+    _put(db(ctx), kind, rid, data, actor)
+    log(ctx, actor, action, f"{kind}/{rid}", json.dumps(data))
+    db(ctx).commit()
+    return {"id": rid, **data}
+
+
+def next_id(ctx, kind: str, prefix: str) -> str:
+    n = db(ctx).execute("SELECT COUNT(*) FROM records WHERE kind=?", (kind,)).fetchone()[0]  # deleted rows still count: an id is never reused
+    return f"{prefix}{n + 1:03d}"
+
+
+# ---- who is asking
+def employees(ctx) -> dict[str, str]:
+    """Active people: id -> name."""
+    return {r["id"]: r["name"] for r in studio._rows(ctx, "employees") if str(r["status"]).strip().lower() == "active"}
+
+
+def actor_of(ctx, req: dict, *, human: bool = False) -> str:
+    """From an app: an active employee with access to it. Without an app (agent, script, scheduler): 'cli', never for a human-only act."""
+    if not req.get("appId"):
+        if human:
+            raise ChakraError("forbidden", "only a person signed in to Dhi, or their linked Telegram account, may do this")
+        return "cli"
+    who = req.get("actorId")
+    if req.get("dataSource") == "virtual" or who not in employees(ctx):
+        raise ChakraError("forbidden", "an active company employee is required")
+    appfeatures.require_user_access(ctx, req, who)
+    return who
+
+
+# ---- companies of the group: which of them a person may see
+def teams_of(ctx, person: str) -> set[str]:
+    live = lambda r: str(r["status"]).strip().lower() == "active"  # noqa: E731
+    teams = {r["id"] for r in studio._rows(ctx, "teams") if live(r)}
+    return {r["team_id"] for r in studio._rows(ctx, "employee_teams") if live(r) and r["employee_id"] == person} & teams
+
+
+def allowed(ctx, actor: str) -> set[str]:
+    """A company with nobody listed is open to everyone who has Dhi. The terminal and the scheduler see all."""
+    companies = rows(ctx, "companies")
+    if actor in ("cli", "scheduler"):
+        return {c["id"] for c in companies}
+    teams = teams_of(ctx, actor)
+    return {c["id"] for c in companies if not (c["employees"] or c["teams"]) or actor in c["employees"] or teams & set(c["teams"])}
+
+
+def scope_of(row: dict) -> list[str]:
+    """The companies whose data a row holds. None: it belongs to the whole group."""
+    return row.get("scope") or ([row["company"]] if row.get("company") else [])
+
+
+def company_of(ctx, req: dict, actor: str) -> str:
+    company = str(req.get("company") or "")
+    if company and company not in allowed(ctx, actor):
+        raise ChakraError("forbidden", "you do not have access to this company")
+    return company
+
+
+def visible(ctx, actor: str, kind: str, company: str = "", group: bool = False) -> list[dict]:
+    """Rows the actor may see; with `company`, only that company's (and the group's own when `group`)."""
+    ok = allowed(ctx, actor)
+    return [r for r in rows(ctx, kind) if set(scope_of(r)) <= ok and (not company or company in scope_of(r) or (group and not scope_of(r)))]
+
+
+def get_for(ctx, actor: str, kind: str, rid) -> dict:
+    row = get(ctx, kind, rid)
+    if not set(scope_of(row)) <= allowed(ctx, actor):
+        raise ChakraError("not_found", f"no {kind} record '{rid}'")
+    return row
+
+
+# ---- registers
+def _clean(kind: str, record: dict) -> dict:
+    fields = KINDS[kind][2]
+    unknown = set(record) - {f["name"] for f in fields} - {"id"}
+    if unknown:
+        raise ChakraError("validation_failed", f"unknown field(s): {', '.join(sorted(unknown))}")
+    out = {}
+    for f in fields:
+        name = f["name"]
+        v = str(record.get(name) if record.get(name) is not None else "").strip()
+        if len(v) > MAX_TEXT:
+            raise ChakraError("validation_failed", f"{name} is too long")
+        if v and f["type"] == "select" and v not in f["options"]:
+            raise ChakraError("validation_failed", f"{name} must be one of: {', '.join(f['options'])}")
+        try:
+            if v and f["type"] == "number":
+                float(v)
+            if v and f["type"] == "date":
+                date.fromisoformat(v)
+        except ValueError:
+            raise ChakraError("validation_failed", f"{name} is not a valid {f['type']}") from None
+        if not v and f["type"] == "select":
+            v = f["options"][0]
+        out[name] = v
+    if not out[fields[0]["name"]]:
+        raise ChakraError("validation_failed", f"{fields[0]['name']} is required")
+    if kind == "monthly_plans" and sum(float(out[k] or 0) for k in ("product", "rnd", "marketing", "operations")) > 100:
+        raise ChakraError("validation_failed", "the allocation is more than 100%")
+    return out
+
+
+def _kind(req: dict) -> str:
+    kind = req.get("kind")
+    if kind not in KINDS:
+        raise ChakraError("invalid_request", "unknown kind")
+    return kind
+
+
+def schema(ctx, req: dict) -> dict:
+    actor_of(ctx, req)
+    return {"kinds": [{"kind": k, "area": a, "label": label, "fields": f} for k, (a, label, f) in KINDS.items()], "people": [{"id": i, "name": n} for i, n in employees(ctx).items()]}
+
+
+def record_list(ctx, req: dict) -> dict:
+    actor, kind = actor_of(ctx, req), _kind(req)
+    return {"rows": visible(ctx, actor, kind, "" if kind == "schedules" else company_of(ctx, req, actor))}
+
+
+def record_save(ctx, req: dict) -> dict:
+    """`{kind, id?, record}`. A record that is or becomes approved needs a person; so does changing a schedule."""
+    kind, rid, record = _kind(req), req.get("id"), req.get("record")
+    if not isinstance(record, dict):
+        raise ChakraError("invalid_request", "record must be an object")
+    old = get_for(ctx, actor_of(ctx, req), kind, rid) if rid else {}
+    data = _clean(kind, {**{f["name"]: old[f["name"]] for f in KINDS[kind][2] if f["name"] in old}, **record})  # last_run and the like are not fields
+    human = APPROVED in (old.get("status"), data.get("status")) or kind == "schedules"
+    actor = actor_of(ctx, req, human=human)
+    company = old.get("company", "") if rid else company_of(ctx, req, actor)
+    if company and kind != "schedules":  # a record stays with the company it was made in
+        data["company"] = company
+    rid = rid or next_id(ctx, kind, kind[:3].upper())
+    if kind == "schedules" and old.get("last_run"):
+        data["last_run"] = old["last_run"]
+    return {"row": save(ctx, kind, rid, data, actor, "save")}
+
+
+def record_delete(ctx, req: dict) -> dict:
+    kind = _kind(req)
+    old = get_for(ctx, actor_of(ctx, req), kind, req.get("id"))
+    actor = actor_of(ctx, req, human=old.get("status") == APPROVED or kind == "schedules")
+    db(ctx).execute("UPDATE records SET is_deleted=1 WHERE kind=? AND id=?", (kind, old["id"]))
+    log(ctx, actor, "delete", f"{kind}/{old['id']}")
+    db(ctx).commit()
+    return {"deleted": True}
+
+
+# ---- recommendations: research, analysis, independent review, recommendation, human decision, outcome
+_PARTS = ("title", "summary", "evidence", "assumptions", "alternatives", "risks")
+
+
+def _text(req: dict, key: str, required: bool = False) -> str:
+    return studio._t(req, key, required=required, limit=MAX_TEXT)
+
+
+def propose(ctx, req: dict, *, advisor: str = "", scope: list[str] | None = None) -> dict:
+    actor = actor_of(ctx, req)
+    if scope is None:
+        scope = [c] if (c := company_of(ctx, req, actor)) else []
+    data = {k: _text(req, k, required=k in ("title", "summary")) for k in _PARTS}
+    data |= {"decision_maker": _text(req, "decisionMaker"), "advisor": advisor, "status": "proposed", "review": "", "decided_by": "", "decision_note": "", "outcome": "", "at": time.strftime("%Y-%m-%d"), "scope": scope}
+    row = save(ctx, "recommendations", next_id(ctx, "recommendations", "REC"), data, advisor or actor, "propose")
+    notify_all(ctx, f"rec:{row['id']}", f"{advisor or employees(ctx).get(actor, actor)} recommends {row['id']}: {row['title']}\n\n{row['summary'][:1500]}\n\nHuman decision needed: /approve {row['id']}, /reject {row['id']} or /defer {row['id']}", scope)
+    return {"recommendation": row}
+
+
+def recommendation_list(ctx, req: dict) -> dict:
+    actor = actor_of(ctx, req)
+    return {"recommendations": visible(ctx, actor, "recommendations", company_of(ctx, req, actor))[::-1]}
+
+
+def decide(ctx, req: dict) -> dict:
+    """`{id, decision, note?}`: a person only."""
+    return {"recommendation": decide_as(ctx, actor_of(ctx, req, human=True), req.get("id"), req.get("decision"), _text(req, "note"))}
+
+
+def decide_as(ctx, actor: str, rid, decision, note: str) -> dict:
+    if decision not in DECISIONS:
+        raise ChakraError("validation_failed", f"decision must be one of: {', '.join(DECISIONS)}")
+    rec = get_for(ctx, actor, "recommendations", rid)
+    if rec["status"] not in ("proposed", "deferred"):
+        raise ChakraError("validation_failed", f"{rid} is already {rec['status']}")
+    if rec["decision_maker"] and rec["decision_maker"] != actor:
+        raise ChakraError("forbidden", f"{rid} is for {employees(ctx).get(rec['decision_maker'], rec['decision_maker'])} to decide")
+    if decision == "modified" and not note:
+        raise ChakraError("validation_failed", "say what was modified")
+    return save(ctx, "recommendations", rid, {**rec, "status": decision, "decided_by": actor, "decision_note": note}, actor, f"decide:{decision}")
+
+
+def outcome(ctx, req: dict) -> dict:
+    actor = actor_of(ctx, req, human=True)
+    rec = get_for(ctx, actor, "recommendations", req.get("id"))
+    if rec["status"] not in ("approved", "modified"):
+        raise ChakraError("validation_failed", "only an approved recommendation has an outcome")
+    return {"recommendation": save(ctx, "recommendations", rec["id"], {**rec, "outcome": _text(req, "outcome", required=True)}, actor, "outcome")}
+
+
+def delegate(ctx, req: dict) -> dict:
+    """`{id, projectId}`: put approved work in an AI-employee project's backlog (Dharma runs it from there)."""
+    actor = actor_of(ctx, req, human=True)
+    rec = get_for(ctx, actor, "recommendations", req.get("id"))
+    if rec["status"] not in ("approved", "modified"):
+        raise ChakraError("validation_failed", "only approved work is delegated")
+    objective = f"{rec['summary']}\n\nDecision: {rec['decision_note'] or rec['status']}"[:4000]
+    made = studio.scoped(studioprojects.task_add)(ctx, {"projectId": _text(req, "projectId", required=True), "record": {"title": rec["title"][:200], "objective": objective}})
+    log(ctx, actor, "delegate", f"recommendations/{rec['id']}", str(req["projectId"]))
+    db(ctx).commit()
+    return {"delegated": made}
+
+
+# ---- what the virtual employees are given (dhipeople.py runs them)
+def work_progress(ctx) -> list[dict]:
+    """Observe the AI-employee projects: task counts by status."""
+    sdb = studio.studio_db(ctx)
+    out = []
+    for p in sdb.execute("SELECT id, name FROM c_studio_projects WHERE is_deleted=0").fetchall():
+        counts: dict[str, int] = {}
+        for r in sdb.execute("SELECT data FROM project_rows WHERE project_id=? AND tab IN ('Backlog','Archive') AND is_deleted=0", (p["id"],)):
+            status = json.loads(r["data"]).get("status") or "todo"
+            counts[status] = counts.get(status, 0) + 1
+        out.append({"id": p["id"], "name": p["name"], "tasks": counts})
+    return out
+
+
+def _snapshot(ctx, areas: set[str], companies: set[str]) -> str:
+    """Only the areas this advisor may read, of these companies and the group; each record names its company."""
+    names = {c["id"]: c["name"] for c in rows(ctx, "companies")}
+    mine = lambda kind: [{**r, "company": names.get(r.get("company"), "group")} for r in rows(ctx, kind) if set(scope_of(r)) <= companies]  # noqa: E731
+    parts = [f"## Companies\n{json.dumps([{k: c[k] for k in ('name', 'description', 'domains')} for c in rows(ctx, 'companies') if c['id'] in companies])}"]
+    parts += [f"## {label}\n{json.dumps(data[-40:], ensure_ascii=False)}" for k, (a, label, _) in KINDS.items()
+              if a in areas and k != "schedules" and (data := mine(k))]
+    if "operations" in areas:
+        parts.append(f"## AI employee projects\n{json.dumps(work_progress(ctx))}")
+    if recs := [{k: r[k] for k in ("id", "title", "status", "outcome")} for r in mine("recommendations")[-20:]]:
+        parts.append(f"## Earlier recommendations\n{json.dumps(recs)}")
+    return "\n\n".join(parts)[:60000]
+
+
+def model_answer(ctx, runtime: str, model: str, system: str, user: str, web: bool = False) -> str:
+    """One model call. The local server is the default: company data then stays on this machine."""
+    timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
+    if runtime != "lmstudio":
+        answer = harness.execute(runtime, f"{system}\n\n{user}", model, Path(tempfile.gettempdir()) / "chakra-harness" / "dhi", timeout, web)["answer"]
+    else:
+        if web:
+            raise ChakraError("validation_failed", "web research runs on claude or codex")
+        base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
+        model = modellist.local_model(base, model or str(ctx.settings.get("lmstudio_model") or ""))
+        if not model:
+            raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering")
+        reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0.3}, timeout)
+        answer = ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if not answer.strip():
+        raise ChakraError("runtime_error", "the model gave no answer")
+    return answer
+
+
+def _parse(answer: str) -> dict:
+    m = re.search(r"\{.*\}", answer, re.S)
+    try:
+        data = json.loads(m.group(0)) if m else {}
+    except ValueError:
+        data = {}
+    flat = lambda v: "\n".join(f"- {x}" for x in v) if isinstance(v, list) else str(v or "")  # noqa: E731
+    return {k: flat(data.get(k))[:MAX_TEXT] for k in _PARTS}
+
+
+# ---- notifications: queued here, sent by dhitelegram
+def notify(ctx, person: str, text: str, key: str | None = None, scope=()) -> None:
+    """Queue one message for one person. `key` makes it go out once however often it is asked for."""
+    db(ctx).execute("INSERT OR IGNORE INTO outbox (key, person, text, at, scope) VALUES (?,?,?,?,?)", (key, person, text[:4000], time.time(), ",".join(sorted(scope))))
+    db(ctx).commit()
+
+
+def notify_all(ctx, key: str, text: str, scope=()) -> int:
+    """Every linked person who may see the companies the text is about."""
+    people = [r["person"] for r in db(ctx).execute("SELECT person FROM links WHERE chat_id IS NOT NULL") if set(scope) <= allowed(ctx, r["person"])]
+    for person in people:
+        notify(ctx, person, text, f"{key}:{person}", scope)
+    return len(people)
+
+
+# ---- views
+def dashboard(ctx, req: dict) -> dict:
+    actor = actor_of(ctx, req)
+    company = company_of(ctx, req, actor)
+    mine = lambda kind: visible(ctx, actor, kind, company, group=True)  # noqa: E731
+    today = date.today()
+    soon = lambda kind, field, done: sorted((r for r in mine(kind) if r.get(field) and r["status"] not in done  # noqa: E731
+                                             and (date.fromisoformat(r[field]) - today).days <= 30), key=lambda r: r[field])
+    total = lambda t: sum(float(r["amount"] or 0) for r in mine("finance") if r["type"] == t)  # noqa: E731
+    return {
+        "pending": [r for r in mine("recommendations") if r["status"] == "proposed"][::-1],
+        "objectives": [r for r in mine("objectives") if r["status"] not in ("achieved", "missed")],
+        "releases": soon("releases", "target_date", ("published",)),
+        "obligations": soon("obligations", "due_date", ("done",)),
+        "blockers": [r for r in mine("operations_log") if r["type"] == "blocker" and r["status"] == "open"],
+        "maturity": mine("maturity"),
+        "revenue": total("revenue"), "expense": total("expense"),
+        "projects": work_progress(ctx),
+    }
+
+
+def audit_list(ctx, req: dict) -> dict:
+    actor_of(ctx, req)
+    return {"entries": [dict(r) for r in db(ctx).execute("SELECT at, actor, action, ref FROM audit ORDER BY n DESC LIMIT 200")]}
+
+
+def sheets_push(ctx, req: dict) -> dict:
+    """Mirror the registers to Google Sheets, one way. `dhi_workbooks` maps an area (or 'default') to a spreadsheet id shared with the service account."""
+    actor = actor_of(ctx, req)
+    books = ctx.settings.get("dhi_workbooks")
+    books = json.loads(books) if isinstance(books, str) and books else books
+    if not isinstance(books, dict) or not books:
+        raise ChakraError("validation_failed", "no workbook is set for Dhi")
+    names = {c["id"]: c["name"] for c in rows(ctx, "companies")}
+    if allowed(ctx, actor) != set(names):  # the mirror is replaced whole: a partial view would erase the rest
+        raise ChakraError("forbidden", "pushing needs access to every company")
+    tables = [(a, label, k, [f["name"] for f in fields]) for k, (a, label, fields) in KINDS.items() if k != "schedules"]
+    tables.append(("governance", "Recommendations", "recommendations", [*_PARTS, "advisor", "status", "decided_by", "decision_note", "review", "outcome", "at"]))
+    pushed = []
+    for area, label, kind, cols in tables:
+        sid = books.get(area) or books.get("default")
+        if not sid:
+            continue
+        header = ["id", "company", *cols]
+        ctx.sheets.ensure_tab(sid, label, header)
+        ctx.sheets.delete_rows(sid, label, list(range(1, len(ctx.sheets.read(sid, label)))))
+        ctx.sheets.append_rows(sid, label, [[str(v) for v in (r["id"], ", ".join(names.get(c, c) for c in scope_of(r)), *(r.get(c, "") for c in cols))] for r in rows(ctx, kind)])
+        pushed.append(label)
+    log(ctx, actor, "sheets-push", ",".join(pushed))
+    db(ctx).commit()
+    return {"pushed": pushed}
+
+
+COMMANDS = {
+    ("dhi", "schema"): schema, ("dhi", "dashboard"): dashboard, ("dhi", "audit-list"): audit_list, ("dhi", "sheets-push"): sheets_push,
+    ("dhi", "record-list"): record_list, ("dhi", "record-save"): record_save, ("dhi", "record-delete"): record_delete,
+    ("dhi", "propose"): propose, ("dhi", "recommendation-list"): recommendation_list, ("dhi", "decide"): decide,
+    ("dhi", "outcome"): outcome, ("dhi", "delegate"): delegate,
+}

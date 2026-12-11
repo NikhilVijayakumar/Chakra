@@ -19,3 +19,23 @@ Rules:
 `.env` is per machine (Windows and Linux differ); never hardcode OS paths, set `CHAKRA_HOME` per machine as in `.env.example`.
 
 Frontend runtime files (`config/`, `data/`, `.chakra/`) are relative to `frontend/`.
+
+## Data folder
+
+Applies to every agent harness and every app.
+
+- Live data lives in one folder outside the repos and the builds, one subfolder per app. `CHAKRA_HOME` is its `chakra/` subfolder, and `chakra.sqlite` (`data_root`) names the folder itself. On the owner's Windows machine it is `E:\BAVANS\Dev\Data`.
+- Never keep an app's data in a build output or a repo (gitignored folders included).
+- Inside Chakra an app gets `CHAKRA_APP_DATA` (its own folder) and `CHAKRA_COMMON_DATA` (the data folder). Write only under these.
+- Never delete, overwrite or re-seed the data folder as part of a build or a test. Test on a copy and repoint `data_root` in the copy.
+- Some repo `data/` folders (ChitraKathaSutra, KathaSutra run outputs) are directory links into the data folder. Never run `git clean -x`, or delete a repo folder recursively, without removing the link first (`rmdir <link>`).
+
+## Employee portraits
+
+Applies to every agent harness.
+
+- Ask the owner before starting ComfyUI or generating images.
+- Make portraits only with `chakra studio portrait-generate` or `scripts/portraits_run.py <app>`. These save the picture in the studio data folder (`images/portraits/<employeeId>.png`) and link it in the studio database. A picture saved by ComfyUI itself (its UI, API or MCP tools) stays in ComfyUI's output folder and the app never shows it.
+- Use the same `CHAKRA_HOME` as the running app, otherwise the pictures go to a data folder the app does not read.
+- The studio data folder is outside the repo and the build. Never delete it, and never clear `portrait_path` or replace employee ids when seeding.
+- After a run, report how many active employees have a linked picture whose file exists. Do not call the run done on the generator's output alone.

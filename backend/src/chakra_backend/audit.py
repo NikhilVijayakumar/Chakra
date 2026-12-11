@@ -159,6 +159,8 @@ def start(ctx, req: dict) -> dict:
     ran = set().union(*does.values()) if does else set()  # an auditor aimed only at work this project does not have sits this one out
     tpls = [t for t in tpls if t["kind"] != "audit" or not studio._split(t["reviews"]) or ran & set(studio._split(t["reviews"]))]
     base = _base(req, p)
+    from . import kickoff
+    kickoff.close_finished(p)  # the audit gets a sprint of its own
     sprint = _sprint(ctx, p, base, f"Audit round {n}")
     mapped = step_map(ctx, p)
     made, specialists = [], []
@@ -219,8 +221,9 @@ def _open_issue(ctx, p, n: int, x: dict) -> list[str]:
     tasks = _tasks(p)
     target = tasks.get(str(x.get("taskId", "")))
     sev = str(x.get("severity", "")).lower()
-    if not target or not target.get("assignee_id") or sev not in ("high", "medium"):
-        return []
+    written = lambda t: t["status"] == "done" and t.get("output_ref")  # noqa: E731
+    if not target or not target.get("assignee_id") or sev not in ("high", "medium") or not written(target):
+        return []  # a step not written yet is not a defect to fix: it will be written
     div = studio._get(ctx, "divisions", p.row["division_id"], "division")
     team = studio.team_of(ctx, div)
     base = {"projectId": p.id}
@@ -240,7 +243,7 @@ def _open_issue(ctx, p, n: int, x: dict) -> list[str]:
     _feedback(ctx, p, n, target, sev, what, fix, tasks, team)
     for oid in (str(i) for i in x.get("alsoUpdate", []) if str(i) in tasks and str(i) != target["id"]):
         other = tasks[oid]
-        if other.get("assignee_id"):
+        if other.get("assignee_id") and written(other):
             made.append(fix_task(other, f"update to match the fix of {target['id']}: {what}", [main]))
     verify_tpl = next((t for t in studio._rows(ctx, "task_templates") if t["kind"] == "qa_review" and target.get("task_template_id") in studio._split(t["reviews"]) and "in depth" in t["title"]), None) \
         or next((t for t in studio._rows(ctx, "task_templates") if t["kind"] == "qa_review" and target.get("task_template_id") in studio._split(t["reviews"])), None)

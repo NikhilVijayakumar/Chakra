@@ -222,6 +222,8 @@ def list_(ctx, req: dict) -> dict:
         pm = [m for m in _pm(ctx, r["id"]) if _active(m)]
         mine = next((m for m in pm if m["employee_id"] == actor), None)
         manager = actor == r["creator_id"] or bool(mine and _truthy(mine["is_product_owner"]))
+        if not manager and _sp(ctx).feature is None:  # studio: a person is the owner of every project, however it was started (same rule as `P`)
+            manager = not any(x["id"] == actor for x in dbm.effective_rows(ctx.db, ctx.registry.get(_sp(ctx).people)))
         if not (manager or mine):
             continue
         tab = {x["employee_id"]: x["role_id"] for x in _rows(ctx, r["id"], "Members")}

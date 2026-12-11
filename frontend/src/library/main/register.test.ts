@@ -86,7 +86,7 @@ describe('registerChakra', () => {
     expect(r.data.body.record.password).toBe('hunter2')
   })
   it('uses the long timeout only for sync, scan, attendance, project and sign-in operations', () => {
-    expect([...LONG_OPS].sort()).toEqual(['attendance.initYear', 'attendance.sync', 'google.signin', 'project.create', 'project.prepare', 'project.sync', 'quarantine.scan', 'studio.sync', 'sync.run'])
+    expect([...LONG_OPS].sort()).toEqual(['attendance.initYear', 'attendance.sync', 'dhi.advise', 'dhi.review', 'dhi.sheetsPush', 'dhi.talk', 'dhi.tick', 'google.signin', 'project.create', 'project.prepare', 'project.sync', 'quarantine.scan', 'studio.harnessModels', 'studio.plotAudit', 'studio.projectStart', 'studio.sync', 'sync.run'])
   })
   it('falls back to the bundled CLI when the saved location is gone, and offers a file picker', async () => {
     const { h, cli } = setup({ chooseFile: async () => '/picked/chakra' })

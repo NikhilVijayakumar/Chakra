@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import planning, projects, story, studio, studioprojects, vfs, writes
+from . import kickoff, planning, projects, story, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 
@@ -190,12 +190,12 @@ def overrides(s: dict) -> dict:
     return {col: s[key] for key, col in (("title", "title"), ("stage", "stage"), ("objective", "objective"), ("output", "output_schema")) if s.get(key)}
 
 
-def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None, earlier: list[str] = (), *, brainstorm_workflow_id: str = "") -> tuple[dict, list[str]]:
+def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None, earlier: list[str] = (), *, brainstorm_workflow_id: str = "", plans_later: bool = False) -> tuple[dict, list[str]]:
     """The tasks of a workflow's steps, in order; each team (department) of each stage plans and agrees before its first
     task. Returns (step key -> task id, every task made, plans included)."""
     def part(s: dict) -> tuple[str, str] | None:
         t = templates[s["taskTemplateId"]]
-        if brainstorm_workflow_id or "deterministic" in t["runtimes"].split(";"):
+        if plans_later or brainstorm_workflow_id or "deterministic" in t["runtimes"].split(";"):
             return None
         return s.get("stage") or next(iter(studio._split(t["stage"])), ""), who[s["key"]]["department"]
 
@@ -221,8 +221,11 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
 
 
 def workflow_run(ctx, req: dict) -> dict:
-    """`{projectId, workflowId, itemId}`: build one story with the product's workflow, in the project that holds it."""
+    """`{projectId, workflowId, itemId}`: build one story with the product's workflow, in the project that holds it.
+    With `inputs` (the text) instead of `itemId`: an import into a project that has no result yet."""
     p = studioprojects._p(ctx, req, manager=True)
+    if not req.get("itemId") and req.get("inputs"):
+        return _import_into(ctx, req, p)
     item = p.need("Items", req.get("itemId"), "story")
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
     brainstorm = wf.get("kind") == BRAINSTORM
@@ -246,6 +249,35 @@ def workflow_run(ctx, req: dict) -> dict:
         studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": made})
     if not brainstorm:
         p.put("Items", item | {"status": "approved"})
+    return {"tasks": ids, "allTasks": made}
+
+
+def _import_into(ctx, req: dict, p) -> dict:
+    """The import workflow's tasks join the project; the tasks that were waiting to write a plot of their own leave the sprint (they are kept)."""
+    wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
+    div = studio._get(ctx, "divisions", p.row["division_id"], "division")
+    if wf["app"] != div["app"] or wf["status"] != "active" or wf.get("kind") != "import":
+        raise ChakraError("validation_failed", f"workflow '{wf['name']}' is not an active import workflow of {div['app']}")
+    tasks = [*p.rows("Archive"), *p.rows("Backlog")]
+    if any(t["status"] != "todo" for t in tasks):
+        raise ChakraError("validation_failed", "this project already has work in it; import into a new project")
+    brief = req["inputs"] if isinstance(req["inputs"], str) else json.dumps(req["inputs"], ensure_ascii=False)
+    if len(brief) > MAX_INPUT:
+        raise ChakraError("validation_failed", f"the input is {len(brief):,} characters; a task can carry at most {MAX_INPUT:,}. Split the story and import a part at a time")
+    steps = json.loads(wf["steps"])
+    templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
+    team = studio.team_of(ctx, div)
+    who = assign_steps(steps, templates, team)
+    base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
+    genre = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"]
+    ids, made = _make_tasks(ctx, base, steps, templates, who, team, planning.workflow_settings(ctx, wf["id"]), brief, lambda s: (
+        templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if not s["dependsOn"] else ""))
+    sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
+    if sprint:
+        waiting = [t["id"] for t in tasks if t.get("sprint_id") == sprint["id"]]
+        if waiting:
+            studioprojects._via(projects.task_unplan)(ctx, base | {"taskIds": waiting})
+        studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": made})
     return {"tasks": ids, "allTasks": made}
 
 
@@ -273,20 +305,31 @@ def project_start(ctx, req: dict) -> dict:
     team = studio.team_of(ctx, div)  # the division's own people, then the app's directors and the section head
     who = assign_steps(steps, templates, team)
     inputs = req.get("inputs")
+    if isinstance(inputs, dict) and not any(str(v or "").strip() for v in inputs.values()):
+        inputs = ""  # an app sends its empty fields; the team must not read them as material that is missing
     brief = inputs if isinstance(inputs, str) else json.dumps(inputs, ensure_ascii=False) if inputs else ""
     if len(brief) > MAX_INPUT:
         raise ChakraError("validation_failed", f"the input is {len(brief):,} characters; a task can carry at most {MAX_INPUT:,}. Split the story and start a project per part")
     genre = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"]
+    if not brief.strip() and not tale and wf["section"].lower() == "plot" and wf.get("kind") in ("", "generate"):
+        brief = (f"No idea or story was given, on purpose: nothing is missing and nobody will supply one. Invent an original {genre} story. "
+                 "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
+                 "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote.")
     made = studioprojects.project_create(ctx, {**req, "name": studio._t(req, "name", required=True, limit=80), "divisionId": div["id"]})
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": made["projectId"]}
+    # a plot is planned first (brainstorm, milestones, epics, stories); its teams plan sprint by sprint after that
+    staged = (wf["section"].lower() == "plot" and wf.get("kind") in ("", "generate") and not tale
+              and len({s.get("stage") or templates[s["taskTemplateId"]].get("stage", "") for s in steps}) > 1)
     try:
         start = date.today()
-        sprint = studioprojects._via(projects.sprint_create)(ctx, base | {"name": "Sprint 1", "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": wf["name"]})["sprint"]
+        sprint = studioprojects._via(projects.sprint_create)(ctx, base | {"name": "Planning" if staged else "Sprint 1", "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": wf["name"]})["sprint"]
         ids, new_tasks = _make_tasks(ctx, base, steps, templates, who, team, plan_first, brief, lambda s: (
             templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "",
-            story.overview(tale) if tale and not s["dependsOn"] else ""), brainstorm_workflow_id=wf["id"] if brainstorm else "")
+            story.overview(tale) if tale and not s["dependsOn"] else ""), brainstorm_workflow_id=wf["id"] if brainstorm else "", plans_later=staged)
         studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": new_tasks})
         studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
+        if staged:
+            kickoff.begin(ctx, base, genre, brief)
         if tale and not brainstorm:
             vfs.write_json(ctx, f"projects/{made['projectId']}/story.json", {"storyId": tale["id"], "workflowId": wf["id"], "setup": list(ids.values()), "parts": []})
     except BaseException:  # a half-made project would keep the name and hold orphan tasks

@@ -164,7 +164,49 @@ def record_signoff(ctx, p, task: dict, answer: str, run: dict) -> dict:
     rows = [r for r in vfs.read_json(ctx, _signoffs_file(ctx, p), []) if r["id"] != row["id"]] + [row]
     vfs.write_json(ctx, _signoffs_file(ctx, p), rows)
     _problems_to_feedback(ctx, p, problems, emp, run, "QA lead", rework=verdict != "pass", only_new=True)
-    return row
+    rounds = sum(r["taskId"] == task["id"] for r in rows)
+    return row | ({"reopened": _reopen_checks(p, task, problems)} if verdict != "pass" and rounds < MAX_QA_ROUNDS else {})
+
+
+MAX_QA_ROUNDS = 3  # then the stage waits for a person
+
+
+def _reopen_checks(p, signoff: dict, problems: list) -> list[str]:
+    """After a rework verdict, the QA tasks that led to it run again once the weak work is redone. Returns the work and checks to run again;
+    empty when the verdict named no work of this project, because nothing would change."""
+    tasks = {t["id"]: t for t in [*p.rows("Backlog"), *p.rows("Archive")]}
+    work = [i for i in dict.fromkeys(str(x.get("taskId", "")) for x in problems) if i in tasks and not (tasks[i].get("kind") or "").startswith("qa") and tasks[i].get("assignee_id")]
+    if not work:
+        return []
+    checks, queue = [], signoff.get("depends_on", "").split(";")
+    while queue:
+        t = tasks.get(queue.pop())
+        if t and (t.get("kind") or "").startswith("qa") and t["id"] not in checks:
+            checks.append(t["id"])
+            queue += t.get("depends_on", "").split(";")
+    for tid in checks:
+        studioprojects.task_update(p.ctx, {"projectId": p.id, "taskId": tid, "record": {"status": "todo"}})
+    return [*_fix_plan(p, signoff, [tasks[i] for i in work], problems), *work, *checks, signoff["id"]]
+
+
+def _fix_plan(p, signoff: dict, work: list[dict], problems: list) -> list[str]:
+    """In a project run sprint by sprint, the team lead plans the fixes before the work is redone."""
+    if not any(s["name"] == "Planning" for s in p.rows("Sprints")):
+        return []
+    people = {e["id"]: e for e in studio._rows(p.ctx, "virtual_employees")}
+    doer = people.get(work[0]["assignee_id"], {})
+    lead = next((e for e in people.values() if e["status"] == "active" and e["level"] == "lead" and e["division_id"] == doer.get("division_id") and e["department"] == doer.get("department")), doer)
+    found = "\n".join(f"- {x.get('taskId')}: {x.get('what', '')} Fix asked: {x.get('fix', '')}" for x in problems if isinstance(x, dict))
+    new = studioprojects.task_add(p.ctx, {"projectId": p.id, "actorId": p.row["creator_id"], "record": {
+        "title": f"Fix plan: {signoff['title']}"[:200], "kind": "plan_final", "stage": signoff.get("stage", ""), "assignee_id": lead["id"],
+        "objective": "QA sent work back. Plan the fixes with your team in mind: for each problem, which task changes what, what must stay as it is, and how you will know it is fixed.",
+        "inputs": f"What QA found:\n{found}"[:20000], "depends_on": [], "retry_max": "2"}})["task"]["id"]
+    p.put("Backlog", p.find("Backlog", new) | {"sprint_id": signoff.get("sprint_id", "")})
+    for t in work:
+        row = p.find("Backlog", t["id"])
+        if row:
+            p.put("Backlog", row | {"depends_on": ";".join(filter(None, [row.get("depends_on", ""), new]))})
+    return [new]
 
 
 # ---- feedback: kept in the studio, outside every project

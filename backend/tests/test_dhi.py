@@ -1,0 +1,172 @@
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+from chakra_backend import dhi, dhitelegram, studio
+
+_spec = importlib.util.spec_from_file_location("dhi_studio_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_studio_seed.py")
+seed = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(seed)
+
+APP = {"appId": "app1", "actorId": "e1"}  # a signed-in person with access to the app
+
+
+@pytest.fixture
+def d(synced):
+    synced.settings.set("telegram_bot_token", "T")
+    synced.sheets.tabs["App"][1][1] = "Dhi"
+    synced.sheets.tabs["App"][1][5] = "200"  # newer than the cached row
+    synced.call("sync", "run")
+    return synced
+
+
+def ok(env, cmd, req):
+    out = env.call("dhi", cmd, req)
+    assert out["ok"], out
+    return out["data"]
+
+
+def code(env, cmd, req):
+    return env.call("dhi", cmd, req)["error"]["code"]
+
+
+def test_only_a_person_decides(d):
+    rec = ok(d, "propose", {"title": "Publish the novel first", "summary": "Shortest path"})["recommendation"]
+    assert code(d, "decide", {"id": rec["id"], "decision": "approved"}) == "forbidden"  # the CLI, an agent
+    assert code(d, "decide", APP | {"actorId": "e2", "id": rec["id"], "decision": "approved"}) == "forbidden"  # inactive
+    assert ok(d, "decide", APP | {"id": rec["id"], "decision": "approved"})["recommendation"]["decided_by"] == "e1"
+    plan = {"kind": "monthly_plans", "record": {"month": "2026-12", "product": "70", "status": "approved"}}
+    assert code(d, "record-save", plan) == "forbidden"
+    row = ok(d, "record-save", APP | plan)["row"]
+    assert code(d, "record-save", {"kind": "monthly_plans", "id": row["id"], "record": {"product": "10"}}) == "forbidden"
+    assert code(d, "record-delete", {"kind": "monthly_plans", "id": row["id"]}) == "forbidden"
+    assert code(d, "record-save", APP | {"kind": "monthly_plans", "record": {"month": "x", "product": "90", "rnd": "20"}}) == "validation_failed"
+
+
+def test_own_database(d):
+    ok(d, "record-save", APP | {"kind": "profile", "record": {"attribute": "State", "value": "Kerala"}})
+    assert (dhi.root(d.ctx()) / "dhi.sqlite").is_file()
+    assert ok(d, "dashboard", APP)["pending"] == []
+
+
+def shared_text(ctx) -> str:
+    """Everything in the database all apps share."""
+    sdb = studio.studio_db(ctx)
+    return "".join(str(tuple(r)) for (t,) in sdb.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() for r in sdb.execute(f"SELECT * FROM {t}"))
+
+
+def test_studio_employees_run_the_workflow_and_dhi_data_stays_home(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    seed.seed(studio.studio_ctx(d.ctx()))  # safe to run again
+    team = ok(d, "team", APP)
+    assert len({e["role"] for e in team["employees"]}) == len(team["employees"])
+    ok(d, "record-save", APP | {"kind": "finance", "record": {"description": "SECRET-GPU", "amount": "5"}})
+    seen = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((system, user)) or json.dumps({"title": "T", "summary": "S", "risks": ["a", "b"]}))
+    wf = {w["name"]: w for w in team["workflows"]}
+    rec = ok(d, "advise", APP | {"workflow": wf["Licensing assessment"]["name"], "question": "q"})["recommendation"]
+    assert rec["status"] == "proposed" and rec["risks"] == "- a\n- b" and rec["review"]
+    assert len(seen) == wf["Licensing assessment"]["steps"] and not any("SECRET-GPU" in u for _, u in seen)
+    seen.clear()
+    ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
+    assert all("SECRET-GPU" in u for _, u in seen)
+    assert "SECRET-GPU" not in shared_text(d.ctx())
+
+
+def test_talk_to_another_apps_employee_and_improve_them(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    sctx = studio.studio_ctx(d.ctx())
+    d.sheets.tabs["App"].append(["app3", "Vani", "", "", "active", "300"])
+    d.call("sync", "run")
+    role = studio._simple_add("role_templates")(sctx, {"name": "Voice Lead", "app": "vani", "section": "Audio", "department": "Voice", "level": "director", "responsibility": "Voices."})["role_template"]
+    other = studio.app_team_create(sctx, {"app": "vani", "roleTemplateIds": [role["id"]]})["employees"][0]
+    mine = ok(d, "team", APP)["employees"][0]
+    assert other["id"] in [c["id"] for c in ok(d, "colleagues", APP)["colleagues"]]
+    seen = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append(system + user) or "reply")
+    ok(d, "record-save", APP | {"kind": "finance", "record": {"description": "SECRET-GPU", "amount": "5"}})
+    said = ok(d, "talk", APP | {"fromId": mine["id"], "toId": other["id"], "text": "What slowed you?"})["conversation"]
+    assert said["reply"] == "reply" and "SECRET-GPU" not in seen[0]  # the colleague gets the question, not Dhi's data
+    assert code(d, "feedback-give", {"fromId": mine["id"], "toId": other["id"], "text": "x"}) == "forbidden"
+    ok(d, "feedback-give", APP | {"fromId": mine["id"], "toId": other["id"], "text": "Say the sample size"})
+    ok(d, "talk", APP | {"fromId": mine["id"], "toId": other["id"], "text": "again"})
+    assert "Say the sample size" in seen[-1]  # feedback changes how the employee answers
+
+
+def test_telegram(d, monkeypatch):
+    queue, sent = [], []
+
+    def api(token, method, body, timeout=30):
+        if method == "getUpdates":
+            return list(queue)
+        sent.append((body["chat_id"], body["text"]))
+        return {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    msg = lambda n, text, chat=7: {"update_id": n, "message": {"chat": {"id": chat, "type": "private"}, "text": text}}  # noqa: E731
+
+    queue[:] = [msg(1, "/hours 5", chat=9), msg(2, "/start wrong", chat=9)]
+    ok(d, "tick", {})
+    assert sent == []  # strangers get no answer
+
+    secret = ok(d, "telegram-link", APP | {"personId": "e1"})["code"]
+    ok(d, "propose", {"title": "A", "summary": "B"})
+    queue[:] = [msg(3, f"/start {secret}"), msg(4, "/hours 5 novel"), msg(5, "/approve rec001"), msg(5, "/approve rec001")]
+    ok(d, "tick", {})
+    assert ok(d, "record-list", APP | {"kind": "capacity"})["rows"][0]["hours"] == "5"
+    assert dhi.rows(d.ctx(), "recommendations")[0]["decided_by"] == "e1"
+    assert sum("REC001 approved" in t for _, t in sent) == 1  # the redelivered update did nothing
+
+    ok(d, "record-save", APP | {"kind": "schedules", "id": "SCH001", "record": {"status": "on"}})
+    queue[:] = []
+    d.clock[0] = 10_000_000
+    assert ok(d, "tick", {})["ran"] == ["SCH001"]
+    assert ok(d, "tick", {})["ran"] == []
+    ok(d, "record-save", APP | {"kind": "schedules", "id": "SCH001", "record": {"frequency": "daily"}})  # editable after it ran
+
+
+def test_sheets_mirror(d):
+    ok(d, "settings-save", APP | {"workbooks": {"finance": "fin"}})
+    ok(d, "record-save", APP | {"kind": "budgets", "record": {"item": "GPU"}})
+    assert ok(d, "sheets-push", APP)["pushed"] == ["Budgets", "Revenue and expenses"]
+    ok(d, "sheets-push", APP)
+    assert len(d.sheets.tabs["Budgets"]) == 2  # replaced, not appended twice
+    assert "T" != ok(d, "telegram-status", APP).get("token")
+
+
+def test_companies_are_separate_and_can_be_moved(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    got = ok(d, "companies", APP)
+    assert got["group"] == "Bavans Group of Companies" and [c["name"] for c in got["companies"]] == ["Bavans Entertainment", "Bavans Software"]
+    ent, soft = (c["id"] for c in got["companies"])
+    ok(d, "record-save", APP | {"company": soft, "kind": "finance", "record": {"description": "SECRET-SOFT", "amount": "7"}})
+    assert ok(d, "record-list", APP | {"company": ent, "kind": "finance"})["rows"] == []
+    assert ok(d, "dashboard", APP | {"company": soft})["revenue"] == 7
+    seen = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append(user) or '{"title": "T", "summary": "S"}')
+    ok(d, "advise", APP | {"company": ent, "workflow": "Financial review", "question": "q"})
+    assert not any("SECRET-SOFT" in u for u in seen)
+    rec = ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})["recommendation"]  # the whole group
+    assert any("SECRET-SOFT" in u for u in seen) and rec["scope"] == [ent, soft]
+
+    # an access list that leaves the signed-in person out is refused; then restrict to someone else
+    assert code(d, "company-save", APP | {"id": soft, "record": {"employees": ["nobody"]}}) == "validation_failed"
+    dhi.save(d.ctx(), "companies", soft, {**dhi.get(d.ctx(), "companies", soft), "employees": ["someone"]}, "test", "test")
+    assert [c["id"] for c in ok(d, "companies", APP)["companies"]] == [ent]
+    assert code(d, "record-list", APP | {"company": soft, "kind": "finance"}) == "forbidden"
+    assert ok(d, "record-list", APP | {"kind": "finance"})["rows"] == []
+    assert rec["id"] not in [r["id"] for r in ok(d, "recommendation-list", APP)["recommendations"]]  # it read the hidden company
+    assert code(d, "decide", APP | {"id": rec["id"], "decision": "approved"}) == "not_found"
+    assert code(d, "sheets-push", APP) in ("forbidden", "validation_failed")
+
+    assert code(d, "export", {}) == "forbidden"
+    data = ok(d, "export", APP)["data"]
+    assert "SECRET-SOFT" not in json.dumps(data) and [c["name"] for c in data["companies"]] == ["Bavans Entertainment"]
+    data["companies"][0]["name"] = "Nikhil Company"
+    assert ok(d, "import", APP | {"data": data})["companies"] == ["Nikhil Company"]
+    new = ok(d, "companies", APP)["companies"][-1]
+    assert len(ok(d, "record-list", APP | {"company": new["id"], "kind": "portfolio"})["rows"]) == 5
+    assert ok(d, "group-save", APP | {"name": "Nikhil Group"})["group"] == "Nikhil Group"
+    assert code(d, "company-delete", APP | {"id": new["id"]}) == "validation_failed"

@@ -136,7 +136,7 @@ def workflow_planning(ctx, req: dict) -> dict:
     return new | {"defaultTemplate": template_text(ctx), "stages": stages}
 
 
-def team_plan(ctx, base: dict, people: list[dict], department: str, stage: str, steps: list[tuple[dict, dict]], depends: list[str], brief: str, settings: dict) -> tuple[list[str], list[str]]:
+def team_plan(ctx, base: dict, people: list[dict], department: str, stage: str, steps: list[tuple[dict, dict]], depends: list[str], brief: str, settings: dict, label: str = "") -> tuple[list[str], list[str]]:
     """One team's plan for its part of a stage. `steps` are its tasks with who does each. Normally the standard plan is
     written by code (`planframe`), the lead answers what depends on this input and one teammate checks it. With headings
     set on the workflow the team writes the whole plan: draft, challenge, final, agreement.
@@ -147,8 +147,8 @@ def team_plan(ctx, base: dict, people: list[dict], department: str, stage: str, 
     stage_row = next((s for s in studio._rows(ctx, "stages") if s["id"] == stage), {})
     head = "\n".join(x for x in (brief, f"Stage: {stage_row['name']}. Goal: {stage_row['description']}. Output: {stage_row['output']}" if stage_row else "") if x)
     room = studioprojects.MAX_FIELD - len(head) - 200
-    name = f"{department} · {stage_row.get('name') or 'plan'}"
-    key = f"team:{stage}:{department}:{base['projectId']}"
+    name = " · ".join(filter(None, (label, department, stage_row.get('name') or 'plan')))
+    key = ":".join(filter(None, ("team", stage, department, label, base['projectId']))) if label else f"team:{stage}:{department}:{base['projectId']}"
     full = settings.get("template", "")
     if full:
         work = [f"{t['title']}: {t['objective']}. Input: {t.get('input_spec') or 'none'}. Output: {t.get('output_schema') or 'text'}" for t, _ in steps]
@@ -638,6 +638,9 @@ def _again(ctx, p, base: dict, steps: list[dict], why: str) -> list[str]:
     if final["plan_for"].startswith("team:"):  # a team's work follows its plan; a hand-over creates nothing before approval
         gate = [ids[t["id"]] for t in steps if t["kind"] in ("plan_final", "plan_approval")]
         _repoint(ctx, p, steps, gate, set(ids.values()))
+    elif final["plan_for"].startswith("kickoff:"):
+        from . import kickoff
+        kickoff.again(p, steps, list(ids.values()))
     sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
     if sprint:
         studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
@@ -645,7 +648,16 @@ def _again(ctx, p, base: dict, steps: list[dict], why: str) -> list[str]:
 
 
 def settle(ctx, project_req: dict, task: dict) -> None:
-    """After an agreement is answered: once all have answered and one refused, redo the round, or go up a level."""
+    """After an agreement is answered: once all have answered and one refused, redo the round, or go up a level.
+    After the level above answers, the refused checks it was asked about are released: its decision is final."""
+    from . import kickoff  # here: kickoff builds on this module
+    plain = {k: project_req[k] for k in ("appId",) if k in project_req} | {"projectId": project_req["projectId"]}
+    if task.get("kind") == "consult_up":
+        p = studioprojects._p(ctx, project_req)
+        held = {t.get("plan_for", "") for t in _tasks(p) if t.get("kind") == "plan_approval" and task["id"] in t.get("depends_on", "").split(";")}
+        _release(p, task["id"])
+        for plan_for in held:
+            kickoff.advance(ctx, plain | {"actorId": p.row["creator_id"]}, plan_for)
     if task.get("kind") != "plan_approval":
         return
     p = studioprojects._p(ctx, project_req)
@@ -655,6 +667,7 @@ def settle(ctx, project_req: dict, task: dict) -> None:
         return
     why = "; ".join(said for agreed, said in _verdicts(ctx, base, steps) if not agreed)
     if not why:
+        kickoff.advance(ctx, base, task["plan_for"])
         return
     rounds = sum(1 for t in _tasks(p) if t.get("plan_for") == task["plan_for"] and _opens(t))
     if rounds < MAX_ROUNDS:
@@ -663,7 +676,22 @@ def settle(ctx, project_req: dict, task: dict) -> None:
     for t in steps:  # held: nothing that waits for the agreement may start
         if t["kind"] == "plan_approval":
             p.put("Backlog", t | {"status": "blocked"})
-    consult_up_task(ctx, p, base, _final(steps), f"The plan was not agreed after {rounds} rounds. The objections: {why}", hold=False)
+    asked = consult_up_task(ctx, p, base, _final(steps), f"The plan was not agreed after {rounds} rounds. The objections: {why}", hold=False)
+    if asked:
+        for t in [t for t in _tasks(p) if t["id"] in {s["id"] for s in steps} and t["kind"] == "plan_approval"]:
+            p.put("Backlog", t | {"depends_on": ";".join(filter(None, [t.get("depends_on", ""), asked]))})
+
+
+def _release(p, decision: str) -> None:
+    held = {t["id"] for t in _tasks(p) if t.get("kind") == "plan_approval" and t["status"] == "blocked" and decision in t.get("depends_on", "").split(";")}
+    if not held:
+        return
+    for t in _tasks(p):
+        waits = t.get("depends_on", "").split(";")
+        if t["id"] in held:
+            p.put("Backlog", t | {"status": "done"})
+        elif held & set(waits) and t["status"] == "todo":
+            p.put("Backlog", t | {"depends_on": ";".join([*waits, decision])})  # the work reads what was decided
 
 
 def need_agreed(p, task: dict) -> None:
@@ -763,7 +791,7 @@ def plan_status(ctx, req: dict) -> dict:
                        "finalTaskId": final["id"] if final else "",
                        "tasks": [{"id": t["id"], "title": t["title"], "kind": t["kind"], "status": t["status"], "who": names.get(t["assignee_id"], "")} for t in steps]})
     team = [{"id": e["id"], "name": e["name"], "role": e["project_role"]} for e in _team(ctx, p)]  # to choose a plan's lead from
-    return {**_settings(ctx, p), "team": team, "milestones": p.rows("Milestones"), "epics": p.rows("Epics"), "items": p.rows("Items"), "rounds": rounds}
+    return {**_settings(ctx, p), "team": team, "sprints": p.rows("Sprints"), "milestones": p.rows("Milestones"), "epics": p.rows("Epics"), "items": p.rows("Items"), "rounds": rounds}
 
 
 COMMANDS = {("studio", "plan-template"): plan_template, ("studio", "plan-settings"): plan_settings, ("studio", "plan-start"): plan_start,

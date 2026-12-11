@@ -433,7 +433,8 @@ def artifact_list(ctx, req: dict) -> dict:
     """Task outputs of the project; with approvedOnly, only those whose task was approved (done is not approved)."""
     _actor(ctx, req)
     p = _p(ctx, req, write=False)
-    items = [{"taskId": t["id"], "title": t["title"], "outputRef": t["output_ref"], "status": t["status"], "reviewStatus": t.get("review_status") or "none"}
+    count = dict(ctx.db.execute("SELECT path, COUNT(*) FROM artifact_versions WHERE project_id=? GROUP BY path", (p.id,)).fetchall())
+    items = [{"taskId": t["id"], "title": t["title"], "outputRef": t["output_ref"], "status": t["status"], "reviewStatus": t.get("review_status") or "none", "versions": count.get(t["output_ref"], 0)}
              for t in [*p.rows("Backlog"), *p.rows("Archive")] if t.get("output_ref")]
     return {"artifacts": [i for i in items if not req.get("approvedOnly") or i["reviewStatus"] == "approved"]}
 

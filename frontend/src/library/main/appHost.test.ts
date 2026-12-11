@@ -218,7 +218,7 @@ describe('apps with their own CLI', () => {
   it('starts the app CLI for the tab with the actor and the one shared data folder set by the host, and creates it', async () => {
     const { h, started, dataRoot } = setup()
     await h[IPC.appsOpen]({}, 'APP20', user)
-    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'common'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
+    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'common', 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
     expect(existsSync(join(dataRoot, 'common'))).toBe(true)
     await h[IPC.appsOpen]({}, 'APP21', user)
     expect(started).toHaveLength(1) // an app with no cli starts nothing
@@ -244,7 +244,7 @@ describe('apps with their own CLI', () => {
     await h[IPC.appsOpen]({}, 'APP20', user)
     expect(seen).toEqual([['plain', 'vani']])
     expect(started[0].env.CHAKRA_COMMON_DATA).toBe(join(dir, 'shared'))
-    expect(started[0].env.CHAKRA_APP_DATA).toBe(join(dir, 'shared'))
+    expect(started[0].env.CHAKRA_APP_DATA).toBe(join(dir, 'shared', 'vani'))
     expect(existsSync(join(dir, 'shared'))).toBe(true)
   })
   it('does not open an app whose chosen CLI is gone, and says which path', async () => {
@@ -321,7 +321,7 @@ describe('apps with their own main module', () => {
     await h[IPC.appsOpen]({}, 'APP31', u) // view 91
     expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'app:version' })).ok).toBe(true) // colon names are fine
     const r = await h[IPC.appInvoke]({ sender: { id: 90 } }, { channel: 'list-projects', args: ['p1'] })
-    expect(r).toMatchObject({ ok: true, data: { c: 'list-projects', a: ['p1'], actor: 'EMP9', data: join(dir, 'data', 'common') } })
+    expect(r).toMatchObject({ ok: true, data: { c: 'list-projects', a: ['p1'], actor: 'EMP9', data: join(dir, 'data', 'common', 'voice') } })
     expect((await h[IPC.appInvoke]({ sender: { id: 91 } }, { channel: 'x' })).error.code).toBe('no_app_main')
     expect((await h[IPC.appInvoke]({ sender: { id: 7 } }, { channel: 'x' })).error.code).toBe('no_app_main')
     for (const bad of [{ channel: '../x' }, { channel: 'a..b' }, { channel: 'a b' }, { channel: 5 }, { channel: 'a', args: 'z' }, null]) expect((await h[IPC.appInvoke]({ sender: { id: 90 } }, bad)).error.code).toBe('invalid_request')
