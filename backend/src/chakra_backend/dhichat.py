@@ -16,6 +16,7 @@ from .errors import ChakraError
 
 KIND = "chat"
 HISTORY = 12  # earlier messages the employee sees
+DEFAULT_HARNESS = "claude"  # what answers when none is chosen; the person picks another per message in the app
 APPROVAL_KEY = "approval:"  # the purpose of a message goes in its key, one bot per purpose later
 CHAT_KEY = "chat:"
 SPACE = "space:operations"  # a group chat: the Operations team; its director answers for it
@@ -101,7 +102,7 @@ def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dic
     try:
         reply = dhi.model_answer(ctx, runtime, model, dhipeople._persona(s, to, dhipeople._roles(s).get(to["role_template_id"], {})), user)
     except ChakraError as e:
-        return [_say(ctx, "cli", to_id, "error", f"I could not answer through {runtime}: {e}", **mark)]
+        return [_tell(ctx, _say(ctx, "cli", to_id, "error", f"I could not answer through {runtime}: {e}", **mark))]  # the phone hears of a failure too
     found = APPROVAL.search(reply)
     if not found:
         return [_tell(ctx, _say(ctx, "cli", to_id, "employee", reply, **mark))]
@@ -139,7 +140,7 @@ def from_phone(ctx, person: str, text: str, thread: str = "") -> list[dict]:
     to_id = thread or (last["to_id"] if last else "")
     if not to_id:
         raise ChakraError("validation_failed", "write to someone in Dhi first, or reply to one of their messages")
-    runtime = next((r["harness"] for r in reversed(_thread(ctx, to_id)) if r.get("harness")), "lmstudio")
+    runtime = next((r["harness"] for r in reversed(_thread(ctx, to_id)) if r.get("harness")), DEFAULT_HARNESS)
     _say(ctx, person, to_id, "person", text, harness=runtime)
     return _answer(ctx, studio.studio_ctx(ctx), to_id, runtime, "", text)
 
@@ -159,7 +160,7 @@ def send(ctx, req: dict) -> dict:
     to_id = str(req.get("toId") or "")
     if to_id != SPACE and to_id not in {p["id"] for p in _people(ctx, s)}:
         raise ChakraError("validation_failed", "that person is not in Dhi or a product owner")
-    runtime = dhipeople._runtime(req, {})
+    runtime = dhipeople._runtime({**req, "harness": req.get("harness") or DEFAULT_HARNESS}, {})
     mine = _say(ctx, actor, to_id, "person", text, harness=runtime)
     return {"message": mine, "replies": _answer(ctx, s, to_id, runtime, str(req.get("model") or ""), text)}
 
@@ -181,7 +182,7 @@ def answer_card(ctx, actor: str, card_id: str, verdict: str, note: str, harness:
     dhi.save(ctx, KIND, card["id"], {**card, "status": "approved" if verdict == "approve" else "rejected", "note": note, "decided_by": actor, "decided_at": time.strftime("%Y-%m-%d %H:%M")}, actor, f"chat:{verdict}")
     said = f"{'Approved' if verdict == 'approve' else 'Rejected'}: {card['title']}" + (f"\n\n{note}" if note else "")
     mine = _say(ctx, actor, card["to_id"], "person", said, harness=harness or card.get("harness", ""))
-    runtime = dhipeople._runtime({"harness": harness or card.get("harness")}, {})  # the harness the request came through, unless the person chose another
+    runtime = dhipeople._runtime({"harness": harness or card.get("harness") or DEFAULT_HARNESS}, {})  # the harness the request came through, unless the person chose another
     s = studio.studio_ctx(ctx)
     return {"card": card, "message": mine, "replies": _answer(ctx, s, card["to_id"], runtime, model, said + "\n\nThat is the person's answer to your request. Say plainly what you will do now and what you still need; do not ask for the same approval again.")}
 
