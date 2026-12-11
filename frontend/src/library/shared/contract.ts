@@ -238,6 +238,8 @@ export const OPS = {
   'studio.appTeamCreate': ['studio', 'app-team-create'],
   'studio.planningTeam': ['studio', 'planning-team'],
   'studio.tasktemplateList': ['studio', 'tasktemplate-list'],
+  'studio.tasktemplateAdd': ['studio', 'tasktemplate-add'],
+  'studio.tasktemplateUpdate': ['studio', 'tasktemplate-update'],
   'studio.artifactRead': ['studio', 'artifact-read'],
   'studio.artifactSave': ['studio', 'artifact-save'],
   'studio.artifactHistory': ['studio', 'artifact-history'],
