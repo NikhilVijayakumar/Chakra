@@ -131,10 +131,12 @@ def review(ctx, req: dict) -> dict:
 
 # ---- across apps
 def colleagues(ctx, req: dict) -> dict:
-    dhi.actor_of(ctx, req)
+    """Every virtual employee; with a company picked, the ones of its apps."""
+    company = dhi.company_of(ctx, req, dhi.actor_of(ctx, req))
+    apps = dhi.apps_of(ctx, {company}) if company else None
     s = studio.studio_ctx(ctx)
     roles = _roles(s)
-    return {"colleagues": sorted(({"id": e["id"], "name": e["name"], "app": e["app"], "role": roles.get(e["role_template_id"], {}).get("name", "")} for e in _active(s)),
+    return {"colleagues": sorted(({"id": e["id"], "name": e["name"], "app": e["app"], "role": roles.get(e["role_template_id"], {}).get("name", "")} for e in _active(s) if apps is None or e["app"] in apps),
                                  key=lambda r: (r["app"], r["role"], r["name"]))}
 
 

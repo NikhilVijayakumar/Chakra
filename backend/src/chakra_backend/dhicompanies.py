@@ -4,6 +4,8 @@ The access rule itself is in dhi.py (`allowed`). Everything that changes here is
 """
 from __future__ import annotations
 
+from collections import Counter
+
 from . import dhi, studio
 from .errors import ChakraError
 
@@ -17,10 +19,18 @@ def _group(ctx) -> str:
     return row["v"] if row else dhi.GROUP
 
 
+def _app_choices(s) -> list[str]:
+    """Apps a company can take: those with a studio (Dhi's own advisors serve the whole group)."""
+    return sorted({*studio.known_apps(s), *(e["app"] for e in studio._rows(s, "virtual_employees"))} - {"dhi"})
+
+
 def companies(ctx, req: dict) -> dict:
     actor = dhi.actor_of(ctx, req)
     ok = dhi.allowed(ctx, actor)
-    return {"group": _group(ctx), "companies": [c for c in dhi.rows(ctx, "companies") if c["id"] in ok], "domains": dhi.DOMAINS,
+    s = studio.studio_ctx(ctx)
+    working = Counter(e["app"] for e in studio._rows(s, "virtual_employees") if e["status"] == "active")
+    return {"group": _group(ctx), "companies": [{**c, "virtualEmployees": sum(working[a] for a in c["apps"])} for c in dhi.rows(ctx, "companies") if c["id"] in ok], "domains": dhi.DOMAINS,
+            "apps": _app_choices(s),
             "people": [{"id": i, "name": n} for i, n in dhi.employees(ctx).items()],
             "teams": [{"id": t["id"], "name": t["name"]} for t in studio._rows(ctx, "teams") if str(t["status"]).strip().lower() == "active"]}
 
@@ -54,9 +64,12 @@ def company_save(ctx, req: dict) -> dict:
     if any(c["name"].lower() == name.lower() and c["id"] != rid for c in dhi.rows(ctx, "companies")):
         raise ChakraError("validation_failed", f"there is already a company '{name}'")
     data = {"name": name, "description": studio._t(record, "description", limit=dhi.MAX_TEXT), "domains": _list(record, "domains", dhi.DOMAINS),
+            "apps": _list(record, "apps", _app_choices(studio.studio_ctx(ctx))),
             "employees": _list(record, "employees", dhi.employees(ctx)), "teams": _list(record, "teams", {t["id"] for t in studio._rows(ctx, "teams")})}
     if (data["employees"] or data["teams"]) and actor not in data["employees"] and not dhi.teams_of(ctx, actor) & set(data["teams"]):
         raise ChakraError("validation_failed", "keep yourself (or a team of yours) in the list, or you lose this company")
+    if taken := next((c for c in dhi.rows(ctx, "companies") if c["id"] != rid and set(c["apps"]) & set(data["apps"])), None):
+        raise ChakraError("validation_failed", f"an app can belong to one company only; {taken['name']} already has one of these")
     return {"company": dhi.save(ctx, "companies", rid or dhi.next_id(ctx, "companies", "CO"), data, actor, "company-save")}
 
 
@@ -119,7 +132,7 @@ def import_(ctx, req: dict) -> dict:
         while name.lower() in taken:
             name += " (imported)"
         taken.add(name.lower())
-        about = {"name": name, "description": studio._t(c, "description", limit=dhi.MAX_TEXT), "domains": _list(c, "domains", dhi.DOMAINS), "employees": [], "teams": []}
+        about = {"name": name, "description": studio._t(c, "description", limit=dhi.MAX_TEXT), "domains": _list(c, "domains", dhi.DOMAINS), "apps": [], "employees": [], "teams": []}
         plan.append((about, _checked(c.get("records") or {})))
     shared = _checked(data.get("groupRecords") or {})
 
