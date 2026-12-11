@@ -1,0 +1,40 @@
+{
+  "name": "Vyasa",
+  "hostApp": "Chakra",
+  "apps": [
+    {
+      "name": "Vyasa",
+      "script": "E:/Workspace/InternalTools/Vyasa/scripts/chakra-build.py"
+    },
+    {
+      "name": "Riddhi",
+      "script": "E:/Workspace/InternalTools/Chakra/variants/riddhi/app/scripts/chakra-build.py",
+      "group": "riddhi"
+    },
+    {
+      "name": "Mula",
+      "script": "E:/Workspace/InternalTools/mula/scripts/chakra-build.py",
+      "group": "riddhi"
+    },
+    {
+      "name": "Arpana",
+      "script": "E:/Workspace/InternalTools/arpana/scripts/chakra-build.py",
+      "group": "riddhi"
+    },
+    {
+      "name": "Yojana",
+      "script": "E:/Workspace/InternalTools/yojana/scripts/chakra-build.py",
+      "group": "riddhi"
+    },
+    {
+      "name": "Samanvaya",
+      "script": "E:/Workspace/InternalTools/samanvaya/scripts/chakra-build.py",
+      "group": "riddhi"
+    },
+    {
+      "name": "Dhi",
+      "script": "E:/Workspace/InternalTools/dhi/scripts/chakra-build.py",
+      "group": "riddhi"
+    }
+  ]
+}

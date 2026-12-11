@@ -20,7 +20,7 @@ def vani(monkeypatch, tmp_path):
     try:
         yield ctx, seed(ctx)
     finally:
-        studio._OPEN.pop(studio.studio_root(base) / "dharma.sqlite", None)
+        studio._OPEN.pop(studio.studio_root(base) / "riddhi.sqlite", None)
         ctx.db.close()
         base.db.close()
 

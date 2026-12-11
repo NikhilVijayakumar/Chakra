@@ -1,6 +1,6 @@
 """Virtual studio: role templates, task templates, genre packs, divisions and virtual employees.
 
-All of it is stored in local contents (`store: local` in contents.json) in the studio's own SQLite database (`dharma.sqlite`, see db.connect_studio),
+All of it is stored in local contents (`store: local` in contents.json) in the studio's own SQLite database (`riddhi.sqlite`, see db.connect_studio),
 and never touches Google. Virtual employees are a content of their own: they cannot sign in and are not company employees.
 """
 from __future__ import annotations
@@ -43,8 +43,11 @@ _OPEN: dict = {}
 
 
 def studio_db(ctx):
-    """The studio's own database (`dharma.sqlite` in the studio folder), opened once per file."""
-    path = studio_root(ctx) / "dharma.sqlite"
+    """The studio's own database (`riddhi.sqlite` in the studio folder), opened once per file."""
+    path = studio_root(ctx) / "riddhi.sqlite"
+    old = path.parent.parent / "studio" / "dharma.sqlite"
+    if not path.exists() and old.is_file():  # never start an empty workforce beside the real one
+        raise ChakraError("config_missing", f"The AI employees are still at {old}: move that folder's contents to {path.parent} and rename the database to {path.name}.")
     if path not in _OPEN:
         fresh = not path.exists()
         _OPEN[path] = dbm.connect_studio(path, ctx.registry, company(ctx))
@@ -64,9 +67,9 @@ def studio_ctx(ctx):
 
 
 def studio_root(ctx) -> Path:
-    """The `studio` folder of the Karma shared data folder (the app registry's data root), else under Chakra's own home."""
+    """The `riddhi` folder (AI employees and their work) of the data folder (the app registry's data root), else of Chakra's own home."""
     r = company(ctx).execute("SELECT path FROM data_root WHERE id=1").fetchone()
-    return (Path(r["path"]) if r and r["path"] else ctx.settings.home) / "studio"
+    return (Path(r["path"]) if r and r["path"] else ctx.settings.home) / "riddhi"
 
 
 def _rows(ctx, cid: str, **where) -> list[dict]:
@@ -759,7 +762,7 @@ def sync(ctx, req: dict) -> dict:
 def status(ctx, req: dict) -> dict:
     _owner(ctx, req)
     root = studio_root(ctx)
-    return {"folder": str(root), "database": str(root / "dharma.sqlite"), "imagesFolder": str(images_root(ctx)),
+    return {"folder": str(root), "database": str(root / "riddhi.sqlite"), "imagesFolder": str(images_root(ctx)),
             "dirty": dbm.dirty_count(ctx.db, ctx.registry, local=True) + ctx.db.execute("SELECT COUNT(*) FROM project_rows WHERE is_dirty=1").fetchone()[0]}
 
 

@@ -38,7 +38,7 @@ def main() -> int:
     ctx = studio_ctx(default_context())
     try:
         ctx.db.commit()
-        shutil.copy2(studio_root(ctx) / "dharma.sqlite", studio_root(ctx) / "dharma.sqlite.before-section-audit.bak")
+        shutil.copy2(studio_root(ctx) / "riddhi.sqlite", studio_root(ctx) / "riddhi.sqlite.before-section-audit.bak")
         skill = next((s["id"] for s in studio._rows(ctx, "skills") if s["name"] == "Audit a finished result"), None)
         if not skill:
             print("run scripts/plot_audit_seed.py first (the audit skill is missing)")

@@ -1,4 +1,4 @@
-"""Versioned ``chakra-bundle/1`` import and export for Chakra Studio (``dharma.sqlite``).
+"""Versioned ``chakra-bundle/1`` import and export for Chakra Studio (``riddhi.sqlite``).
 
 A bundle has two views of the same studio. The top-level lists are the exchange shape Vyasa reads and writes. ``chakra``
 holds every column of every definition plus the studio documents (skill texts, knowledge), so Chakra to Chakra loses
@@ -102,7 +102,7 @@ def _restore(ctx, data, overwrite: bool) -> dict:
 
 
 def bundle_push(ctx, req: dict) -> dict:
-    """Import a ``chakra-bundle/1`` payload into ``dharma.sqlite``. Existing records are kept unless ``overwrite`` is true."""
+    """Import a ``chakra-bundle/1`` payload into ``riddhi.sqlite``. Existing records are kept unless ``overwrite`` is true."""
     if not isinstance(req, dict) or req.get("schema_version") != BUNDLE_SCHEMA:
         raise ChakraError("validation_failed", f"schema_version must be {BUNDLE_SCHEMA}")
     if ctx.scope:  # an import writes shared skills and any app's rows: not for an app confined to its own studio

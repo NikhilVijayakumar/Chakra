@@ -68,9 +68,9 @@ def run(ctx, sections: tuple[str, ...]) -> None:
 def main() -> int:
     ctx = studio_ctx(default_context())
     try:
-        db = studio_root(ctx) / "dharma.sqlite"
+        db = studio_root(ctx) / "riddhi.sqlite"
         ctx.db.commit()
-        (db.parent / "dharma.sqlite.before-unlean.bak").write_bytes(db.read_bytes())
+        (db.parent / "riddhi.sqlite.before-unlean.bak").write_bytes(db.read_bytes())
         run(ctx, tuple(sys.argv[1:]) or ("Plot",))
         ctx.db.commit()
     finally:

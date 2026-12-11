@@ -76,7 +76,7 @@ def main() -> int:
     ctx = studio_ctx(default_context())  # the studio has its own database
     try:
         ctx.db.commit()
-        shutil.copy2(studio_root(ctx) / "dharma.sqlite", studio_root(ctx) / "dharma.sqlite.before-plot-audit.bak")
+        shutil.copy2(studio_root(ctx) / "riddhi.sqlite", studio_root(ctx) / "riddhi.sqlite.before-plot-audit.bak")
         packs_n = {p["id"]: p for p in studio._rows(ctx, "genre_packs")}
         roles = {r["name"]: r for r in studio._rows(ctx, "role_templates") if r["app"] == APP and r["status"] == "active"}
         titles = {(r["id"], x["title"]): x["id"] for r in roles.values() for x in studio._rows(ctx, "task_templates") if x["role_template_id"] == r["id"] and x["status"] != "retired"}

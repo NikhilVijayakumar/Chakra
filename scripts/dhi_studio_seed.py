@@ -113,7 +113,7 @@ def main() -> int:
     ctx = studio.studio_ctx(default_context())
     root = studio.studio_root(ctx)
     ctx.db.commit()
-    shutil.copy2(root / "dharma.sqlite", root / "dharma.sqlite.before-dhi.bak")
+    shutil.copy2(root / "riddhi.sqlite", root / "riddhi.sqlite.before-dhi.bak")
     seed(ctx)
     print("Dhi people:", sum(e["app"] == APP and e["status"] == "active" for e in studio._rows(ctx, "virtual_employees")))
     return 0

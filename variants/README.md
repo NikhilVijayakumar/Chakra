@@ -47,6 +47,21 @@ Chakra owns every build. A variant's apps are listed in its `apps.json`; `shell`
 
 Chakra keeps its CLI and its own window UI (launcher, tab strip, sign-in). A variant may bring a full UI of its own instead: add `"shell": {"script": "<full path to its build script>", "cwd": "<optional>"}` to `apps.json`. The script follows the app contract (`--env`, `--out`) and must write an `index.html`; it is installed to `apps/<variant>/shell/` and loaded in place of Chakra's window UI. It talks to Chakra through the same `window.chakra` bridge (apps, tabs, suite, prefs, cli), so Chakra's CLI and host stay the single backend. Remove `shell` and Chakra's UI is used again. Chakra's UI components are also published from the library, so a variant can reuse as much as it wants.
 
+## Data folder
+
+    dharma/    people, sign-in, access, projects (chakra.sqlite; CHAKRA_HOME points here) and Dharma's apps
+    riddhi/    AI employees and workflows (riddhi.sqlite) and Riddhi's apps (dhi/ has its own database)
+    karma/     one folder per product app
+    vyasa/     Vyasa's index and settings
+
+An app's own folder is `<data>/<suite>/<app>/`. The suite is the variant it is built in; `"group"` in apps.json names
+another, for an app one variant borrows from another.
+
+## Vyasa
+
+The development engine: the Vyasa app (its repository, `scripts/chakra-build.py`) with Riddhi's apps, so it uses the same AI
+employees. Its index and settings are in `<data folder>/vyasa/`. The App tab needs a `Vyasa` row granted to its users.
+
 ## Using it outside the company
 
 Both are settings in the CLI's `.env` (the built `Chakra-CLI/config/.env`, or Chakra's `.env` before a build):

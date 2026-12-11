@@ -209,8 +209,8 @@ def main() -> int:
     ctx = studio.studio_ctx(base)
     try:
         ctx.db.commit()
-        db = studio.studio_root(ctx) / "dharma.sqlite"
-        shutil.copy2(db, db.with_name(f"dharma.sqlite.before-{SOURCE}.bak"))
+        db = studio.studio_root(ctx) / "riddhi.sqlite"
+        shutil.copy2(db, db.with_name(f"riddhi.sqlite.before-{SOURCE}.bak"))
         r = seed(ctx)
         print(f"{db}\nworkflows: {len(r['workflows'])}, divisions: {len(r['divisions'])}, people: {r['people']}")
     finally:

@@ -145,8 +145,8 @@ def run(ctx) -> None:
 def main() -> int:
     ctx = studio_ctx(default_context())
     try:
-        db = studio_root(ctx) / "dharma.sqlite"
-        (db.parent / "dharma.sqlite.before-lean.bak").write_bytes(db.read_bytes())
+        db = studio_root(ctx) / "riddhi.sqlite"
+        (db.parent / "riddhi.sqlite.before-lean.bak").write_bytes(db.read_bytes())
         run(ctx)
         ctx.db.commit()
     finally:

@@ -54,7 +54,7 @@ def main() -> int:
     ctx = studio_ctx(default_context())
     try:
         ctx.db.commit()
-        shutil.copy2(studio_root(ctx) / "dharma.sqlite", studio_root(ctx) / "dharma.sqlite.before-genre-flows.bak")
+        shutil.copy2(studio_root(ctx) / "riddhi.sqlite", studio_root(ctx) / "riddhi.sqlite.before-genre-flows.bak")
         have = {w["name"]: w for w in studio._rows(ctx, "workflows") if w["app"] == APP}
         tpls = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
         audit_steps = json.loads(have["Post-audit of a generated plot"]["steps"])

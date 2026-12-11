@@ -215,6 +215,13 @@ describe('apps with their own CLI', () => {
   }
   const user = { id: 'EMP9', email: 'a@b.c', name: 'A', role: null }
 
+  it('keeps an app in its suite folder, wherever it is opened from', async () => {
+    const { h, started, dataRoot, appsDir } = setup()
+    writeFileSync(join(appsDir, 'vani', 'chakra-app.json'), JSON.stringify({ name: 'Vani', cli: { path: 'index.html' }, group: 'karma' }))
+    await h[IPC.appsOpen]({}, 'APP20', user)
+    expect(started[0].env.CHAKRA_COMMON_DATA).toBe(join(dataRoot, 'common', 'karma'))
+    expect(started[0].env.CHAKRA_APP_DATA).toBe(join(dataRoot, 'common', 'karma', 'vani'))
+  })
   it('starts the app CLI for the tab with the actor and the one shared data folder set by the host, and creates it', async () => {
     const { h, started, dataRoot } = setup()
     await h[IPC.appsOpen]({}, 'APP20', user)

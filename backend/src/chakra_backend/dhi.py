@@ -81,7 +81,7 @@ _OPEN: dict[Path, sqlite3.Connection] = {}
 
 
 def root(ctx) -> Path:
-    return studio.studio_root(ctx).parent / "dhi"
+    return studio.studio_root(ctx) / "dhi"
 
 
 def db(ctx) -> sqlite3.Connection:

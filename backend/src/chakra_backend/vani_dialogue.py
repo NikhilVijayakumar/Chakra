@@ -44,7 +44,7 @@ def _connection(ctx) -> tuple[Path, dict]:
         row = db.execute("SELECT path FROM data_root WHERE id=1").fetchone()
         if not row or not row["path"]:
             raise ChakraError("runtime_error", "Open Vani in Karma to initialize its shared data folder.")
-        env["VANI_DATA_DIR"] = str(Path(row["path"]) / "vani")
+        env["VANI_DATA_DIR"] = str(Path(row["path"]) / "karma" / "vani")
     return cli, env
 
 

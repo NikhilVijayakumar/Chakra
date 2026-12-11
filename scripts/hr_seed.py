@@ -54,7 +54,7 @@ def main() -> int:
     ctx = studio_ctx(default_context())  # the studio has its own database
     try:
         ctx.db.commit()
-        shutil.copy2(studio_root(ctx) / "dharma.sqlite", studio_root(ctx) / "dharma.sqlite.before-hr.bak")
+        shutil.copy2(studio_root(ctx) / "riddhi.sqlite", studio_root(ctx) / "riddhi.sqlite.before-hr.bak")
         pack = next((p for p in studio._rows(ctx, "genre_packs") if p["name"] == PACK), None) or studio._simple_add("genre_packs")(ctx, {"name": PACK, "description": "How the studio works: people, models, time and cost."})["genre_pack"]
         have_sk = {s["name"]: s["id"] for s in studio._rows(ctx, "skills")}
         sk = have_sk.get("Read an HR evidence report") or studio.skill_add(ctx, {"name": "Read an HR evidence report", "description": "Judge process, not story: separate employee, skill, task, model, harness, workflow and context; state sample sizes; unknown is not zero.", "text": RULES})["skill"]["id"]

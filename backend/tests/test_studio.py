@@ -3,6 +3,7 @@ import dataclasses
 import hashlib
 import json
 import os
+from chakra_backend import studio
 
 import pytest
 
@@ -24,7 +25,7 @@ def st(env, tmp_path):
     env._db.execute("UPDATE c_apps SET name = 'NaradaSutra', status = 'active' WHERE id = 'app2'")  # and a second studio app
     env._db.commit()
     env.sheets = RoutingSheets(env.sheets, LocalSheets(lambda: studio_root(env.ctx())))  # as in production: the folder follows the data root
-    env.studio = tmp_path / "studio"
+    env.studio = tmp_path / "riddhi"
     return env
 
 
@@ -159,7 +160,7 @@ def test_studio_lives_in_its_own_database_and_needs_no_sync_or_workbook(st):
     out = call(st, "sync")["data"]
     assert out["synced"] is False and out["pushed"] == 0 and out["pendingLeft"] > 0  # rows wait, flagged, for a remote that does not exist yet
     assert sdb(st).execute("SELECT COUNT(*) FROM c_virtual_employees").fetchone()[0] == 6
-    assert (st.studio / "dharma.sqlite").is_file() and not list(st.studio.rglob("*.xlsx"))
+    assert (st.studio / "riddhi.sqlite").is_file() and not list(st.studio.rglob("*.xlsx"))
     cols = {r[1] for r in sdb(st).execute("PRAGMA table_info(c_virtual_employees)")}
     assert {"sync", "is_dirty", "is_deleted"} <= cols  # what a later sync works from
     assert "c_virtual_employees_division_id" in {r[1] for r in sdb(st).execute("PRAGMA index_list(c_virtual_employees)")}
@@ -336,7 +337,7 @@ def test_project_rows_stay_in_the_studio_database_and_survive_a_reopen(st):
     out = call(st, "project-sync", {"projectId": pid})["data"]
     assert out["skipped"] and not out["errors"]
     import sqlite3
-    again = sqlite3.connect(st.studio / "dharma.sqlite")
+    again = sqlite3.connect(st.studio / "riddhi.sqlite")
     assert again.execute("SELECT COUNT(*) FROM project_rows WHERE project_id=? AND tab='Backlog'", (pid,)).fetchone()[0] == 1
 
 
@@ -526,8 +527,8 @@ def test_studio_follows_the_app_registry_data_folder(st, tmp_path):
     st._db.execute("INSERT INTO data_root (id, path) VALUES (1, ?)", (str(moved),))
     st._db.commit()
     make(st)
-    assert (moved / "studio" / "dharma.sqlite").is_file() and not (tmp_path / "studio" / "dharma.sqlite").exists()
-    assert call(st, "status")["data"]["folder"] == str(moved / "studio")
+    assert (moved / "riddhi" / "riddhi.sqlite").is_file() and not (tmp_path / "riddhi" / "riddhi.sqlite").exists()
+    assert call(st, "status")["data"]["folder"] == str(moved / "riddhi")
 
 
 def test_studio_commands_make_no_network_call(st, monkeypatch):
@@ -1841,3 +1842,13 @@ def test_qa_is_given_the_plan_behind_the_work_it_checks():
 
     for check in (rows[2], rows[3]):
         assert [t["id"] for t in briefs._plans_of(P(), check)] == ["T1"]
+
+
+def test_an_old_data_folder_is_never_given_a_second_empty_workforce(env):
+    ctx = env.ctx()
+    old = studio.studio_root(ctx).parent / "studio"
+    old.mkdir(parents=True)
+    (old / "dharma.sqlite").write_bytes(b"the real one")
+    with pytest.raises(ChakraError, match="still at"):
+        studio.studio_db(ctx)
+    assert not (studio.studio_root(ctx) / "riddhi.sqlite").exists()

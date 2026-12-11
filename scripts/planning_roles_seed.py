@@ -30,7 +30,7 @@ def main() -> int:
     ctx = studio_ctx(default_context())  # the studio has its own database
     ctx.db.commit()
     root = studio_root(ctx)
-    backup = root / "dharma.sqlite.before-planning-roles.bak"
+    backup = root / "riddhi.sqlite.before-planning-roles.bak"
     if not backup.exists():
         with sqlite3.connect(backup) as dst:
             ctx.db.backup(dst)
