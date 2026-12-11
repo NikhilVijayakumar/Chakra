@@ -258,16 +258,42 @@ def test_chat_keeps_a_thread_and_uses_the_chosen_harness(d, monkeypatch):
     monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((rt, user)) or f"answer {len(seen)}")
     assert code(d, "chat-send", {"toId": boss["id"], "text": "hi"}) == "forbidden"  # a person signed in only
     first = ok(d, "chat-send", APP | {"toId": boss["id"], "text": "What is waiting?", "harness": "claude"})
-    assert first["reply"]["text"] == "answer 1" and seen[0][0] == "claude"
+    assert first["replies"][0]["text"] == "answer 1" and seen[0][0] == "claude"
     ok(d, "chat-send", APP | {"toId": boss["id"], "text": "and then?", "harness": "codex"})
     assert seen[1][0] == "codex" and "What is waiting?" in seen[1][1] and "answer 1" in seen[1][1]  # the thread is remembered
     thread = ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"]
     assert [m["who"] for m in thread] == ["person", "employee", "person", "employee"]
     mine = next(p for p in ok(d, "chat-people", APP)["people"] if p["id"] == boss["id"])
     assert mine["last"]["text"] == "answer 2"
+    assert code(d, "chat-send", APP | {"toId": "VE-nobody", "text": "x"}) == "validation_failed"
+
+
+def test_chat_approval_card_is_answered_once_by_a_person(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    boss = ok(d, "team", APP)["leaders"][0]
+    said = iter(["Here is the plan.\nAPPROVAL: Take Novel live\n## Plan\n- step one\n- step two", "Understood, I start with step one."])
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: next(said))
+    out = ok(d, "chat-send", APP | {"toId": boss["id"], "text": "Take Novel live"})["replies"]
+    assert [m["who"] for m in out] == ["employee", "approval"] and out[1]["status"] == "pending" and out[1]["title"] == "Take Novel live" and "step two" in out[1]["text"]
+    assert code(d, "chat-decide", {"messageId": out[1]["id"], "decision": "approve"}) == "forbidden"
+    assert code(d, "chat-decide", APP | {"messageId": out[1]["id"], "decision": "maybe"}) == "validation_failed"
+    done = ok(d, "chat-decide", APP | {"messageId": out[1]["id"], "decision": "approve", "note": "go"})
+    assert done["message"]["text"].startswith("Approved: Take Novel live") and done["replies"][0]["text"].startswith("Understood")
+    card = next(m for m in ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"] if m["id"] == out[1]["id"])
+    assert card["status"] == "approved" and card["note"] == "go"
+    assert code(d, "chat-decide", APP | {"messageId": out[1]["id"], "decision": "reject"}) == "validation_failed"  # once
+
+
+def test_chat_group_is_answered_by_the_operations_director(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    seen = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((system, user)) or "ok")
+    assert ok(d, "chat-people", APP)["people"][0]["id"] == "space:operations"
+    r = ok(d, "chat-send", APP | {"toId": "space:operations", "text": "Plan the release"})["replies"][0]
+    assert "Operations Director" in seen[0][0] and "group chat" in seen[0][1] and r["to_id"] == "space:operations"
 
 
 def test_chat_people_lists_leaders_first(d):
     seed.seed(studio.studio_ctx(d.ctx()))
-    levels = [p["level"] for p in ok(d, "chat-people", APP)["people"]]
+    levels = [p["level"] for p in ok(d, "chat-people", APP)["people"] if p["level"] != "space"]  # the group chat is always first
     assert levels == sorted(levels, key=studio.LEVELS.index) and levels[0] == "director"

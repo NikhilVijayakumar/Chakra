@@ -331,6 +331,7 @@ export const OPS = {
   'dhi.chatPeople': ['dhi', 'chat-people'],
   'dhi.chatMessages': ['dhi', 'chat-messages'],
   'dhi.chatSend': ['dhi', 'chat-send'],
+  'dhi.chatDecide': ['dhi', 'chat-decide'],
   'dhi.talk': ['dhi', 'talk'],
   'dhi.talkList': ['dhi', 'talk-list'],
   'dhi.feedbackGive': ['dhi', 'feedback-give'],
