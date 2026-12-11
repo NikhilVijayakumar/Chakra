@@ -86,6 +86,31 @@ def _owner(s, roles: dict, section: str, apps: tuple) -> dict | None:
     return {"id": mine[0]["id"], "name": mine[0]["name"], "app": mine[0]["app"], "candidates": len(mine)} if mine else None
 
 
+FOCUS = "Psychological thriller"  # the one genre being taken to a product first
+
+
+def _progress(ctx, s, active: list[dict]) -> dict:
+    """Per product section: the tasks of the focus genre's projects, and the work still on people (tasks not assigned to a virtual employee)."""
+    section_of = {e["division_id"]: e["section"] for e in active if e["level"] == "owner" and e["division_id"]}
+    divisions = {d["id"]: d for d in studio._rows(s, "divisions") if d["name"].endswith(FOCUS)}
+    sdb = studio.studio_db(ctx)
+    out: dict[tuple, dict] = {}
+    for p in sdb.execute("SELECT id, division_id FROM c_studio_projects WHERE is_deleted=0"):
+        div = divisions.get(p["division_id"])
+        if not div:
+            continue
+        acc = out.setdefault((div["app"], section_of.get(div["id"], "")), {"total": 0, "done": 0, "human_open": 0, "human_hours": 0.0})
+        for r in sdb.execute("SELECT data FROM project_rows WHERE project_id=? AND tab IN ('Backlog','Archive') AND is_deleted=0", (p["id"],)):
+            t = json.loads(r["data"])
+            done = (t.get("status") or "todo") == "done"
+            acc["total"] += 1
+            acc["done"] += done
+            if not done and t.get("assignee_id") and not str(t["assignee_id"]).startswith("VE"):
+                acc["human_open"] += 1
+                acc["human_hours"] += float(t.get("estimate_h") or 0)
+    return out
+
+
 def team(ctx, req: dict) -> dict:
     dhi.actor_of(ctx, req)
     s = studio.studio_ctx(ctx)
@@ -93,12 +118,15 @@ def team(ctx, req: dict) -> dict:
     active = _active(s)
     flows = [w for w in studio._rows(s, "workflows") if w["status"] == "active"]
     plan = {str(r.get("product", "")).lower(): r for r in dhi.rows(ctx, "portfolio")}
+    work = _progress(ctx, s, active)
     products = []
     for name, (needs, apps) in PRODUCTS.items():
         row = plan.get(name.lower(), {})
+        mine = [work[k] for k in work if k[0] in apps and k[1] == name]
+        sums = {k: sum(m[k] for m in mine) for k in ("total", "done", "human_open", "human_hours")}
         products.append({"product": name, "needs": needs, "apps": list(apps), "owner": _owner(s, roles, name, apps),
                          "workflows": sum(1 for w in flows if w["app"] in apps and w["section"] == name and w.get("kind") != "import"),
-                         "readiness": row.get("readiness", ""), "remaining_hours": row.get("remaining_hours", ""), "status": row.get("status", "")})
+                         "tasks": sums, "readiness": row.get("readiness", ""), "remaining_hours": row.get("remaining_hours", ""), "status": row.get("status", "")})
     return {"employees": [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"]} for e in active if e["app"] == APP],
             "workflows": [{"id": w["id"], "name": w["name"], "section": w["section"], "steps": len(json.loads(w["steps"] or "[]"))} for w in flows if w["app"] == APP],
             # Only the people a human or the Virtual CEO talks to: Dhi's directors and heads; below them nobody is listed.

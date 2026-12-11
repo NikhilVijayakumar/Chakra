@@ -230,3 +230,9 @@ def test_team_lists_only_leaders_and_one_owner_per_product(d):
     assert {"Virtual CEO", "Operations Director"} <= {x["role"] for x in team["leaders"]}
     assert all(x["later"] for x in team["leaders"] if x["section"] in ("Finance", "Legal", "Funding"))
     assert [p["product"] for p in team["products"]][:2] == ["Plot", "Novel"] and team["products"][-1]["needs"] == ["Novel", "Comics", "Film"]
+
+
+def test_products_carry_task_progress(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    for p in ok(d, "team", APP)["products"]:
+        assert set(p["tasks"]) == {"total", "done", "human_open", "human_hours"}
