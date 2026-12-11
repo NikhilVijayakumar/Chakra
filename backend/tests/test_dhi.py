@@ -236,3 +236,16 @@ def test_products_carry_task_progress(d):
     seed.seed(studio.studio_ctx(d.ctx()))
     for p in ok(d, "team", APP)["products"]:
         assert set(p["tasks"]) == {"total", "done", "human_open", "human_hours"}
+
+
+def test_watch_sends_one_digest_a_day_of_what_needs_a_person(d, monkeypatch):
+    from chakra_backend import dhiwatch
+    sdb = studio.studio_db(d.ctx())
+    sdb.execute("INSERT INTO c_studio_projects (id, name, division_id, creator_id, status, is_deleted) VALUES ('P1', 'Plot test', 'D', 'e1', 'active', 0)")
+    for tid, status in (("T1", "blocked"), ("T2", "done"), ("T3", "todo")):
+        sdb.execute("INSERT INTO project_rows (project_id, tab, row_id, data, is_deleted) VALUES ('P1', 'Backlog', ?, ?, 0)", (tid, json.dumps({"id": tid, "title": "Sign off " + tid, "status": status, "task_template_id": ""})))
+    assert [i["task"] for i in ok(d, "watch", APP)["items"]] == ["T1"]  # T2 is done but is not a sign-off step
+    keys = []
+    monkeypatch.setattr(dhi, "notify_all", lambda ctx, key, text, scope=(): keys.append(key) or 0)
+    assert dhiwatch.digest(d.ctx()) == 1 and dhiwatch.digest(d.ctx()) == 1
+    assert len(set(keys)) == 1 and keys[0].startswith("watch:")  # the outbox keeps one row per key: a day's digest goes out once
