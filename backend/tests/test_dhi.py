@@ -265,3 +265,9 @@ def test_chat_keeps_a_thread_and_uses_the_chosen_harness(d, monkeypatch):
     assert [m["who"] for m in thread] == ["person", "employee", "person", "employee"]
     mine = next(p for p in ok(d, "chat-people", APP)["people"] if p["id"] == boss["id"])
     assert mine["last"]["text"] == "answer 2"
+
+
+def test_chat_people_lists_leaders_first(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    levels = [p["level"] for p in ok(d, "chat-people", APP)["people"]]
+    assert levels == sorted(levels, key=studio.LEVELS.index) and levels[0] == "director"
