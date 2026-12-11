@@ -19,6 +19,8 @@ APPS = ("kathasutra", "chitrakathasutra", "vani", "naradasutra")
 ALL_APPS = ("dharma", "riddhi", "samanvaya")  # the apps that manage every studio app's people and workflows (riddhi: AI employees, samanvaya: workflows; dharma: the internal-tools variant); a product app sees only its own
 # director: one per app, above every division (App, Creative, Marketing Director); head: one per section, above that section's divisions;
 # owner: one per division (a genre in a section); lead and specialist: the division's departments
+# the organisation's own apps (and the host): used by people, so they have no AI studio. A new Dharma app is added here
+DHARMA_APPS = ("chakra", "rita", "mula", "arpana", "yojana", "kaala", "samanvaya")
 LEVELS = ("director", "head", "owner", "lead", "specialist")
 SHARED = ("director", "head")  # not in any division: they take part in every division's flow of their app (heads: of their section)
 RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
@@ -83,11 +85,11 @@ APP_OWNED = ("role_templates", "stages", "feedback", "divisions", "virtual_emplo
 
 def known_apps(ctx) -> tuple[str, ...]:
     """Every app a studio can be defined for: the four product apps and every app registered in the app master data (its name without spaces, lower case).
-    The apps that manage all studios (`ALL_APPS`) are not among them: they have no studio of their own."""
+    The apps that manage all studios (`ALL_APPS`) and the organisation's own (`DHARMA_APPS`) are not among them: they have no studio."""
     c = ctx.registry.apps
     rows = dbm.effective_rows(company(ctx), ctx.registry.get(c["app_content"]))
     slugs = [str(r[c["app_name"]]).replace(" ", "").lower() for r in rows if r[c["app_status"]] == c["active_value"]]
-    return tuple(a for a in dict.fromkeys([*APPS, *slugs]) if a and a not in ALL_APPS)
+    return tuple(a for a in dict.fromkeys([*APPS, *slugs]) if a and a not in ALL_APPS and a not in DHARMA_APPS)
 
 
 def app_names(ctx) -> dict[str, str]:
@@ -128,6 +130,8 @@ def scoped(fn):
         if not req.get("appId") or req.get("dataSource") == "virtual":  # a tool inside Riddhi works on every studio
             return fn(ctx, req)
         scope = app_slug(ctx, req["appId"])
+        if scope == "samanvaya":  # outside Riddhi it is Dharma's tool, for people: no AI employee is shown there
+            raise ChakraError("forbidden", "AI employees and their workflows are in Riddhi")
         if scope in ALL_APPS:  # sees every app's studio; `app` in the request picks one
             return fn(ctx, req)
         if req.get("app") not in (None, "", scope):

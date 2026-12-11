@@ -1211,12 +1211,17 @@ def test_studio_map_and_dharma_sees_every_app(st):
     assert [s["name"] for s in plot["stages"]] == ["Pitch"] and plot["workflows"][0]["steps"] == 2 and plot["workflows"][0]["stages"] == [{"id": stage, "name": "Pitch", "steps": 2}]
     assert plot["divisions"][0]["people"] == len([e for e in d["employees"] if e["division_id"]]) and plot["workflows"][0]["kinds"] == {"work": 2}
     dharma = {"appId": "app2", "actorId": "e1"}
-    for name in ("Dharma", "Riddhi", "Samanvaya"):  # the apps that manage every app's studio
+    for name in ("Dharma", "Riddhi"):  # the apps that manage every app's studio
         st._db.execute("UPDATE c_apps SET name = ? WHERE id = 'app2'", (name,))
         st._db.commit()
         assert [a["app"] for a in call(st, "studio-map", who=dharma)["data"]["apps"]] == ["kathasutra", "chitrakathasutra", "vani", "naradasutra"]
     assert len(call(st, "employee-list", who=dharma)["data"]["items"]) == len(call(st, "employee-list")["data"]["items"]) > 0  # Dharma sees the people of every app
     assert [a["app"] for a in call(st, "studio-map", {"app": "vani"}, who=dharma)["data"]["apps"]] == ["vani"]
+    st._db.execute("UPDATE c_apps SET name = 'Samanvaya' WHERE id = 'app2'")
+    st._db.commit()
+    for command in ("studio-map", "employee-list"):  # in Dharma it is for people: nothing about AI employees
+        assert call(st, command, who=dharma)["error"]["code"] == "forbidden"
+    assert call(st, "employee-list", {"dataSource": "virtual"}, who=dharma)["data"]["items"]  # inside Riddhi
 
 
 def test_codex_session_file_is_read_with_cached_input_split_out(tmp_path):
@@ -1230,13 +1235,14 @@ def test_codex_session_file_is_read_with_cached_input_split_out(tmp_path):
 
 
 def test_every_registered_app_can_have_a_studio_and_is_listed(st):
-    st._db.execute("UPDATE c_apps SET name = 'Arpana' WHERE id = 'app2'")  # an internal app in the app master data
+    st._db.execute("UPDATE c_apps SET name = 'Vyasa' WHERE id = 'app2'")  # another app in the app master data
     st._db.commit()
-    assert call(st, "stage-add", {"app": "arpana", "section": "Ops", "position": 1, "name": "Intake"}, who={})["ok"]
+    assert not call(st, "stage-add", {"app": "arpana", "section": "Ops", "position": 1, "name": "x"}, who={})["ok"]  # the organisation's own apps have no AI studio
+    assert call(st, "stage-add", {"app": "vyasa", "section": "Ops", "position": 1, "name": "Intake"}, who={})["ok"]
     assert not call(st, "stage-add", {"app": "unknownapp", "section": "Ops", "position": 1, "name": "x"}, who={})["ok"]  # not registered
     apps = [a["app"] for a in call(st, "studio-map", who={})["data"]["apps"]]
-    assert "arpana" in apps and {"kathasutra", "vani"} <= set(apps)
-    ops = next(a for a in call(st, "studio-map", {"app": "arpana"}, who={})["data"]["apps"])["sections"]
+    assert "vyasa" in apps and "arpana" not in apps and {"kathasutra", "vani"} <= set(apps)
+    ops = next(a for a in call(st, "studio-map", {"app": "vyasa"}, who={})["data"]["apps"])["sections"]
     assert [x["section"] for x in ops] == ["Ops"] and ops[0]["stages"][0]["name"] == "Intake"
 
 

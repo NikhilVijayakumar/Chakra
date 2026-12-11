@@ -307,6 +307,10 @@ export const OPS = {
   'dhi.send': ['dhi', 'send'],
   'dhi.messageList': ['dhi', 'message-list'],
   'dhi.tick': ['dhi', 'tick'],
+  'flow.targets': ['flow', 'targets'],
+  'flow.list': ['flow', 'list'],
+  'flow.save': ['flow', 'save'],
+  'flow.delete': ['flow', 'delete'],
   'dhi.team': ['dhi', 'team'],
   'dhi.colleagues': ['dhi', 'colleagues'],
   'dhi.talk': ['dhi', 'talk'],
@@ -320,7 +324,7 @@ export const OPS = {
 } as const
 export type Op = keyof typeof OPS
 /** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
-export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.']
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
   (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o === 'auth.local' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))

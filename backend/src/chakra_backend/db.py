@@ -8,7 +8,7 @@ from .registry import Registry
 
 SCHEMA_VERSION = 2  # 2: sync/dirty/deleted columns, quarantine; pending_updates removed
 # Not cache: kept when the cache is rebuilt and never emptied by `sync clear` (otp, and the app registry: see appregistry.py)
-KEEP = ('otp', 'app_registry', 'external_app', 'data_root')
+KEEP = ('otp', 'app_registry', 'external_app', 'data_root', 'human_workflow')
 
 
 def connect(path: Path, registry: Registry) -> sqlite3.Connection:
@@ -30,6 +30,8 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
         CREATE TABLE IF NOT EXISTS app_registry (slug TEXT PRIMARY KEY, name TEXT NOT NULL, version TEXT, bundled_cli TEXT, cli_path TEXT, present INTEGER NOT NULL DEFAULT 1);
         CREATE TABLE IF NOT EXISTS external_app (id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, command TEXT NOT NULL, args TEXT, cwd TEXT, url TEXT, position INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS data_root (id INTEGER PRIMARY KEY CHECK (id = 1), path TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS human_workflow (id TEXT PRIMARY KEY, name TEXT NOT NULL, target_kind TEXT NOT NULL, target_id TEXT NOT NULL,
+            description TEXT, steps TEXT NOT NULL, updated_by TEXT, updated_at REAL);
         CREATE TABLE IF NOT EXISTS quarantine (id TEXT PRIMARY KEY, content TEXT NOT NULL, record_id TEXT, reason TEXT NOT NULL,
             details TEXT, sheets_data TEXT NOT NULL, local_data TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL);
         """
