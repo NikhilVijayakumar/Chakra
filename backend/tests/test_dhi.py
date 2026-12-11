@@ -333,3 +333,46 @@ def test_telegram_approval_buttons_answer_once_and_only_for_the_linked_person(d,
     answers = [b["text"] for m, b in calls if m == "answerCallbackQuery"]
     assert answers == ["Approved: Take Novel live", "Already answered."]
     assert any(m == "editMessageText" and b["text"].endswith("Approved: Take Novel live") for m, b in calls)
+
+
+def test_telegram_mirrors_the_chat_both_ways(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    boss = ok(d, "team", APP)["leaders"][0]
+    queue, calls = [], []
+    ids = iter(range(100, 200))
+
+    def api(token, method, body, timeout=30):
+        calls.append((method, body))
+        if method == "getUpdates":
+            return list(queue)
+        return {"message_id": next(ids)} if method == "sendMessage" else {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    asked = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: asked.append((rt, user)) or f"reply {len(asked)}")
+    secret = ok(d, "telegram-link", APP)["code"]
+    queue[:] = [{"update_id": 1, "message": {"chat": {"id": 7, "type": "private"}, "text": f"/start {secret}"}}]
+    ok(d, "tick", {})
+    msg = lambda n, text, chat=7, reply=None: {"update_id": n, "message": {"chat": {"id": chat, "type": "private"}, "text": text, **({"reply_to_message": {"message_id": reply}} if reply else {})}}  # noqa: E731
+    queue[:] = [msg(2, "hello from the phone")]
+    ok(d, "tick", {})
+    assert any(m == "sendMessage" and b["text"] == "write to someone in Dhi first, or reply to one of their messages" for m, b in calls)  # no thread yet
+
+    ok(d, "chat-send", APP | {"toId": boss["id"], "text": "from the app", "harness": "codex"})
+    queue[:] = []
+    ok(d, "tick", {})
+    mine = [b for m, b in calls if m == "sendMessage" and b["text"].startswith(f"{boss['name']}: reply 1")]
+    assert len(mine) == 1  # what the employee said in the app reached the phone, once
+    ok(d, "tick", {})
+    assert len([1 for m, b in calls if m == "sendMessage" and "reply 1" in b["text"]]) == 1
+
+    queue[:] = [msg(3, "and from the phone", reply=100 + 1)]
+    n = len(calls)
+    ok(d, "tick", {})
+    thread = ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"]
+    assert [m["who"] for m in thread] == ["person", "employee", "person", "employee"] and thread[2]["text"] == "and from the phone"
+    assert asked[-1][0] == "codex" and "from the app" in asked[-1][1]  # same thread, same harness, with its history
+    assert any(m == "sendMessage" and "reply 2" in b["text"] for m, b in calls[n:])  # the answer comes back to the phone
+    queue[:] = [msg(4, "stranger", chat=99)]
+    ok(d, "tick", {})
+    assert len(ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"]) == 4

@@ -16,7 +16,8 @@ from .errors import ChakraError
 
 KIND = "chat"
 HISTORY = 12  # earlier messages the employee sees
-APPROVAL_KEY = "approval:"
+APPROVAL_KEY = "approval:"  # the purpose of a message goes in its key, one bot per purpose later
+CHAT_KEY = "chat:"
 SPACE = "space:operations"  # a group chat: the Operations team; its director answers for it
 RULES = ("You are chatting with a person who runs the company. Answer only from your role and the data below; where the data does not say, say so and say what you would "
          "need. Name the source of each fact. If you are asked to do something, say in a few lines how you would do it and what the person must approve; never say it is done "
@@ -103,15 +104,44 @@ def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dic
         return [_say(ctx, "cli", to_id, "error", f"I could not answer through {runtime}: {e}", **mark)]
     found = APPROVAL.search(reply)
     if not found:
-        return [_say(ctx, "cli", to_id, "employee", reply, **mark)]
+        return [_tell(ctx, _say(ctx, "cli", to_id, "employee", reply, **mark))]
     before, title, details = reply[:found.start()].strip(), found.group(1).strip(), reply[found.end():].strip()
-    out = [_say(ctx, "cli", to_id, "employee", before, **mark)] if before else []
+    out = [_tell(ctx, _say(ctx, "cli", to_id, "employee", before, **mark))] if before else []
     card = _say(ctx, "cli", to_id, "approval", details or title, title=title[:200], status="pending", **mark)
     try:
         announce(ctx, card)
     except ChakraError as e:  # the card is in the chat; a failed ping must not lose it
         print(f"dhi: approval not announced ({e.code})", file=sys.stderr)
     return out + [card]
+
+
+def _tell(ctx, row: dict) -> dict:
+    """What an employee says in the chat also goes to every linked Telegram chat, as a summary: the phone and the app show the same conversation."""
+    try:
+        dhi.notify_all(ctx, f"{CHAT_KEY}{row['id']}", f"{row.get('from', 'Your team')}: {_plain(row['text'], 600)}\n\nReply here to answer; the full message is in Dhi, under Chat.")
+    except ChakraError as e:  # the message is in the chat; a failed ping must not lose it
+        print(f"dhi: message not announced ({e.code})", file=sys.stderr)
+    return row
+
+
+def thread_of(ctx, record_id: str) -> str:
+    """The thread (person or group) a chat message belongs to, "" if there is no such message."""
+    try:
+        return dhi.get(ctx, KIND, record_id)["to_id"]
+    except ChakraError:
+        return ""
+
+
+def from_phone(ctx, person: str, text: str, thread: str = "") -> list[dict]:
+    """A linked person's Telegram text, put in the thread it answers (or the one they wrote in last) and answered like any chat message, with the harness that thread used."""
+    mine = [r for r in sorted(dhi.rows(ctx, KIND), key=_order)]
+    last = next((r for r in reversed(mine) if r["who"] != "error"), None)
+    to_id = thread or (last["to_id"] if last else "")
+    if not to_id:
+        raise ChakraError("validation_failed", "write to someone in Dhi first, or reply to one of their messages")
+    runtime = next((r["harness"] for r in reversed(_thread(ctx, to_id)) if r.get("harness")), "lmstudio")
+    _say(ctx, person, to_id, "person", text, harness=runtime)
+    return _answer(ctx, studio.studio_ctx(ctx), to_id, runtime, "", text)
 
 
 def announce(ctx, card: dict) -> None:
