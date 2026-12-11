@@ -3,7 +3,28 @@
   "hostApp": "Chakra",
   "apps": [
     {
-      "wrapper": "E:/Workspace/InternalTools/riddhi/scripts/chakra-build.py"
+      "name": "Riddhi",
+      "script": "E:/Workspace/InternalTools/Chakra/variants/riddhi/app/scripts/chakra-build.py"
+    },
+    {
+      "name": "Mula",
+      "script": "E:/Workspace/InternalTools/mula/scripts/chakra-build.py"
+    },
+    {
+      "name": "Arpana",
+      "script": "E:/Workspace/InternalTools/arpana/scripts/chakra-build.py"
+    },
+    {
+      "name": "Yojana",
+      "script": "E:/Workspace/InternalTools/yojana/scripts/chakra-build.py"
+    },
+    {
+      "name": "Samanvaya",
+      "script": "E:/Workspace/InternalTools/samanvaya/scripts/chakra-build.py"
+    },
+    {
+      "name": "Dhi",
+      "script": "E:/Workspace/InternalTools/dhi/scripts/chakra-build.py"
     }
   ]
 }
