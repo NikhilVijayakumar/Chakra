@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from datetime import date
 
-from . import dhi, dhipeople, studio
+from . import dhi, dhipeople, dhiwatch, studio
 from .errors import ChakraError
 
 CODE_TTL = 3600
@@ -200,6 +200,11 @@ def run_schedules(ctx) -> list[str]:
         key = f"due:{o['id']}:{o['due_date']}:{today}"  # once a day until done
         scope = dhi.scope_of(o)
         dhi.notify(ctx, person, text, key, scope) if person else dhi.notify_all(ctx, key, text, scope)
+    try:
+        dhiwatch.digest(ctx)
+    except Exception as e:  # noqa: BLE001  the watch must never stop the schedules below
+        dhi.log(ctx, "scheduler", "failed", "watch", str(e))
+        dhi.db(ctx).commit()
     for s in dhi.rows(ctx, "schedules"):
         if s["status"] != "on" or ctx.now() - float(s.get("last_run") or 0) < PERIOD_DAYS[s["frequency"]] * 86400:
             continue
