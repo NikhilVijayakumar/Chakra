@@ -5,6 +5,7 @@ and never touches Google. Virtual employees are a content of their own: they can
 """
 from __future__ import annotations
 
+import re
 import dataclasses
 import json
 import random
@@ -408,6 +409,30 @@ def app_team_create(ctx, req: dict) -> dict:
         raise
     return {"employees": [_emp(e) for e in created]}
 
+# What planning needs in every app: a manager and an analyst for every division, and an audit lead where the app has no audit people.
+PLANNING_ROLES = (("Project Manager / Scrum Master", "Delivery",
+                   "Turn milestones into epics and epics into stories, order them by dependency, keep teams unblocked and hand work from one team to the next."),
+                  ("Business Analyst", "Analysis",
+                   "Expand each story with behaviour, edge cases, constraints and acceptance criteria, and give it to the right team lead."),
+                  ("Audit Lead", "Audit",
+                   "Plan, independently of those who made and checked the work, how to judge whether the deliverable and the process can be trusted."))
+
+
+def planning_team(ctx, req: dict) -> dict:
+    """`{app}`: give the app the shared people planning needs (see PLANNING_ROLES). What already exists is left alone, so it is safe to run again."""
+    _owner(ctx, req)
+    app = _one_of(_t(req, "app", required=True), known_apps(ctx), "app")
+    roles = [r for r in _rows(ctx, "role_templates") if r["app"] == app and r["status"] == "active"]
+    has_audit = any(re.search(r"audit", f"{r['name']} {r['department']}", re.I) and r["name"] != PLANNING_ROLES[2][0] and r["level"] != "specialist" for r in roles)
+    ids = []
+    for name, department, duty in PLANNING_ROLES[:2] + (() if has_audit else PLANNING_ROLES[2:]):
+        row = next((r for r in roles if r["name"] == name), None) or _simple_add("role_templates")(ctx, {
+            "name": name, "app": app, "section": "App", "department": department, "level": "director", "reportsToLevel": "director",
+            "responsibility": duty, "goalTemplate": duty[:-1] + ".", "source": "planning"})["role_template"]
+        ids.append(row["id"])
+    return {"roleTemplateIds": ids, "employees": app_team_create(ctx, {"app": app, "roleTemplateIds": ids}).get("employees", [])}
+
+
 
 # ---- divisions
 def _fill(text: str, **kw) -> str:
@@ -780,7 +805,7 @@ COMMANDS = {
     ("studio", "genre-add"): _simple_add("genre_packs"), ("studio", "genre-update"): _simple_update("genre_packs"),
     ("studio", "genre-list"): _simple_list("genre_packs"),
     ("studio", "division-create"): division_create, ("studio", "division-grow"): division_grow, ("studio", "genre-onboard"): genre_onboard, ("studio", "division-list"): division_list, ("studio", "division-show"): division_show,
-    ("studio", "app-team-create"): app_team_create, ("studio", "employee-list"): employee_list, ("studio", "employee-hire"): employee_hire, ("studio", "employee-get"): employee_get,
+    ("studio", "app-team-create"): app_team_create, ("studio", "planning-team"): planning_team, ("studio", "employee-list"): employee_list, ("studio", "employee-hire"): employee_hire, ("studio", "employee-get"): employee_get,
     ("studio", "employee-update"): employee_update, ("studio", "employee-retire"): employee_retire,
     ("studio", "skill-add"): skill_add, ("studio", "skill-update"): skill_update, ("studio", "division-retire"): division_retire, ("studio", "skill-list"): skill_list, ("studio", "sync"): sync, ("studio", "status"): status,
 }
