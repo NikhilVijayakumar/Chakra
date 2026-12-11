@@ -184,3 +184,17 @@ def test_a_company_has_its_own_virtual_employees(d):
     assert [c["app"] for c in ok(d, "colleagues", APP | {"company": ent["id"]})["colleagues"]] == ["vani"]
     assert ok(d, "colleagues", APP | {"company": soft["id"]})["colleagues"] == []
     assert code(d, "company-save", APP | {"id": soft["id"], "record": {"apps": ["vani"]}}) == "validation_failed"
+
+
+def test_company_name_comes_from_the_environment(d, monkeypatch):
+    monkeypatch.delenv("CHAKRA_COMPANY_NAME", raising=False)
+    ent = ok(d, "companies", APP)["companies"][0]
+    monkeypatch.setenv("CHAKRA_COMPANY_NAME", "Nikhil")
+    got = ok(d, "companies", APP)
+    assert got["group"] == "Nikhil Group of Companies" and [c["name"] for c in got["companies"]] == ["Nikhil Entertainment", "Nikhil Software"]
+    ok(d, "company-save", APP | {"id": ent["id"], "record": {"name": "Nikhil Entertainment", "description": "x"}})  # saved, not renamed
+    ok(d, "group-save", APP | {"name": "Nikhil Group of Companies"})
+    ok(d, "company-save", APP | {"id": got["companies"][1]["id"], "record": {"name": "Dev Tools"}})
+    monkeypatch.setenv("CHAKRA_COMPANY_NAME", "Asha")
+    got = ok(d, "companies", APP)
+    assert got["group"] == "Asha Group of Companies" and [c["name"] for c in got["companies"]] == ["Asha Entertainment", "Dev Tools"]

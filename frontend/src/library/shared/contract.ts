@@ -130,6 +130,8 @@ export interface VerifyResult {
 
 /** Operations the renderer may request. `appId` is injected by main, never by the renderer. */
 export const OPS = {
+  'auth.mode': ['auth', 'mode'],
+  'auth.local': ['auth', 'local'],
   'auth.login': ['auth', 'login'],
   'auth.validateEmail': ['auth', 'validate-email'],
   'auth.otpSend': ['auth', 'otp-send'],
@@ -321,10 +323,10 @@ export type Op = keyof typeof OPS
 export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
-  (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
+  (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o === 'auth.local' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
 )
 /** Operations only the Chakra window may run (never an embedded app). */
-export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout'])
+export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local'])
 export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick'])
 
 export interface ChakraApi {

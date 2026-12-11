@@ -154,3 +154,21 @@ describe('ChakraGate boot', () => {
     expect(dot.getAttribute('data-state')).toBe('ok')
   })
 })
+
+describe('ChakraGate opt-outs', () => {
+  const mode = (login: boolean, splash: boolean) => ({ ...healthyCalls, 'auth.mode': () => ok({ login, splash }), 'auth.local': () => ok({ user: { id: 'LOCAL', email: '', name: 'Me' } }) })
+
+  it('goes straight in without splash or sign-in when both are off', async () => {
+    install({ calls: mode(false, false) })
+    render(<ChakraGate>{({ user }) => <div>home for {user.name}</div>}</ChakraGate>)
+    expect(await screen.findByText('home for Me')).toBeTruthy()
+    expect(screen.queryByTestId('splash')).toBeNull()
+  })
+
+  it('keeps sign-in when only the splash is off', async () => {
+    install({ calls: mode(true, false) })
+    render(<ChakraGate>{({ user }) => <div>home for {user.name}</div>}</ChakraGate>)
+    expect(await screen.findByLabelText('Email')).toBeTruthy()
+    expect(screen.queryByTestId('splash')).toBeNull()
+  })
+})

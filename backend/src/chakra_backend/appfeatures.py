@@ -1,7 +1,7 @@
 """Per-app availability and feature-scoped content access, all from synced sheet data."""
 from __future__ import annotations
 
-from . import db as dbm
+from . import db as dbm, localmode
 from .errors import ChakraError
 
 
@@ -17,6 +17,8 @@ def resolve_app(ctx, req: dict) -> dict:
     name = req.get("appName")
     if req.get("appId") or not isinstance(name, str) or not name.strip():
         return req
+    if localmode.login_off():  # no sheet lists the apps: the one asking and the installed ones are the list
+        localmode.ensure(ctx, [name, *localmode.installed(ctx)])
     c = ctx.registry.apps
     rows = dbm.effective_rows((ctx.cdb or ctx.db), ctx.registry.get(c["app_content"]))
     if not rows:
