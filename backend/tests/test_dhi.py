@@ -249,3 +249,19 @@ def test_watch_sends_one_digest_a_day_of_what_needs_a_person(d, monkeypatch):
     monkeypatch.setattr(dhi, "notify_all", lambda ctx, key, text, scope=(): keys.append(key) or 0)
     assert dhiwatch.digest(d.ctx()) == 1 and dhiwatch.digest(d.ctx()) == 1
     assert len(set(keys)) == 1 and keys[0].startswith("watch:")  # the outbox keeps one row per key: a day's digest goes out once
+
+
+def test_chat_keeps_a_thread_and_uses_the_chosen_harness(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    boss = ok(d, "team", APP)["leaders"][0]
+    seen = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((rt, user)) or f"answer {len(seen)}")
+    assert code(d, "chat-send", {"toId": boss["id"], "text": "hi"}) == "forbidden"  # a person signed in only
+    first = ok(d, "chat-send", APP | {"toId": boss["id"], "text": "What is waiting?", "harness": "claude"})
+    assert first["reply"]["text"] == "answer 1" and seen[0][0] == "claude"
+    ok(d, "chat-send", APP | {"toId": boss["id"], "text": "and then?", "harness": "codex"})
+    assert seen[1][0] == "codex" and "What is waiting?" in seen[1][1] and "answer 1" in seen[1][1]  # the thread is remembered
+    thread = ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"]
+    assert [m["who"] for m in thread] == ["person", "employee", "person", "employee"]
+    mine = next(p for p in ok(d, "chat-people", APP)["people"] if p["id"] == boss["id"])
+    assert mine["last"]["text"] == "answer 2"
