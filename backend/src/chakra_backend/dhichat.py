@@ -45,18 +45,23 @@ def _thread(ctx, to_id: str) -> list[dict]:
     return sorted((r for r in dhi.rows(ctx, KIND) if r.get("to_id") == to_id), key=_order)
 
 
+def _plain(text: str) -> str:
+    """A line for the list: the Markdown marks and line breaks of a message left out."""
+    return " ".join(re.sub(r"[#*`>_|]+", " ", text).split())[:120]
+
+
 def people(ctx, req: dict) -> dict:
     """The Operations team space, then everyone in Dhi and the product owners with the last message of the thread, the people you have written to first."""
     dhi.actor_of(ctx, req, human=True)
     last: dict[str, dict] = {}
     for r in dhi.rows(ctx, KIND):
         last[r["to_id"]] = r
-    out = [{**p, "last": {"text": last[p["id"]]["text"][:120], "at": last[p["id"]]["at"]} if p["id"] in last else None} for p in _people(ctx, studio.studio_ctx(ctx))]
+    out = [{**p, "last": {"text": _plain(last[p["id"]]["text"]), "at": last[p["id"]]["at"]} if p["id"] in last else None} for p in _people(ctx, studio.studio_ctx(ctx))]
     talked = sorted((p for p in out if p["last"]), key=lambda p: p["last"]["at"], reverse=True)
     rest = sorted((p for p in out if not p["last"]), key=lambda p: (studio.LEVELS.index(p["level"]), p["name"]))  # leaders first
     space = {"id": SPACE, "name": "Operations team", "role": "Group chat", "section": "Operations", "level": "space", "last": None}
     if SPACE in last:
-        space["last"] = {"text": last[SPACE]["text"][:120], "at": last[SPACE]["at"]}
+        space["last"] = {"text": _plain(last[SPACE]["text"]), "at": last[SPACE]["at"]}
     return {"people": [space] + talked + rest}
 
 
