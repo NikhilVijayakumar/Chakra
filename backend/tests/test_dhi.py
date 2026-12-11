@@ -222,3 +222,11 @@ def test_mail_for_those_who_ask(d):
     assert [(m["channel"], m["status"]) for m in ok(d, "message-list", APP)["messages"]] == [("mail", "sent")]
     ok(d, "mail-prefer", APP | {"on": False})
     assert code(d, "send", APP | {"text": "x"}) == "validation_failed"
+
+
+def test_team_lists_only_leaders_and_one_owner_per_product(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    team = ok(d, "team", APP)
+    assert {"Virtual CEO", "Operations Director"} <= {x["role"] for x in team["leaders"]}
+    assert all(x["later"] for x in team["leaders"] if x["section"] in ("Finance", "Legal", "Funding"))
+    assert [p["product"] for p in team["products"]][:2] == ["Plot", "Novel"] and team["products"][-1]["needs"] == ["Novel", "Comics", "Film"]
