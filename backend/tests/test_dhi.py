@@ -16,6 +16,7 @@ APP = {"appId": "app1", "actorId": "e1"}  # a signed-in person with access to th
 @pytest.fixture
 def d(synced):
     synced.settings.set("telegram_bot_token", "T")
+    synced.mailer.mails = []
     synced.sheets.tabs["App"][1][1] = "Dhi"
     synced.sheets.tabs["App"][1][5] = "200"  # newer than the cached row
     synced.call("sync", "run")
@@ -111,13 +112,17 @@ def test_telegram(d, monkeypatch):
     ok(d, "tick", {})
     assert sent == []  # strangers get no answer
 
-    secret = ok(d, "telegram-link", APP | {"personId": "e1"})["code"]
-    ok(d, "propose", {"title": "A", "summary": "B"})
-    queue[:] = [msg(3, f"/start {secret}"), msg(4, "/hours 5 novel"), msg(5, "/approve rec001"), msg(5, "/approve rec001")]
+    assert code(d, "telegram-link", APP | {"personId": "someone"}) == "forbidden"  # your own only
+    secret = ok(d, "telegram-link", APP)["code"]
+    queue[:] = [msg(3, f"/start {secret}"), msg(4, "/hours 5 novel"), msg(5, "/approve rec001")]
     ok(d, "tick", {})
-    assert ok(d, "record-list", APP | {"kind": "capacity"})["rows"][0]["hours"] == "5"
-    assert dhi.rows(d.ctx(), "recommendations")[0]["decided_by"] == "e1"
-    assert sum("REC001 approved" in t for _, t in sent) == 1  # the redelivered update did nothing
+    ok(d, "propose", {"title": "A", "summary": "B"})
+    queue[:] = []
+    ok(d, "tick", {})
+    assert [t.split(chr(10))[0] for _, t in sent] == ["Linked. Dhi's notifications will arrive here.", "cli recommends REC001: A"]
+    assert ok(d, "record-list", APP | {"kind": "capacity"})["rows"] == []  # not a chat
+    assert dhi.rows(d.ctx(), "recommendations")[0]["status"] == "proposed"
+    assert {m["person"] for m in ok(d, "message-list", APP)["messages"]} == {"e1"}
 
     ok(d, "record-save", APP | {"kind": "schedules", "id": "SCH001", "record": {"status": "on"}})
     queue[:] = []
@@ -151,22 +156,17 @@ def test_companies_are_separate_and_can_be_moved(d, monkeypatch):
     rec = ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})["recommendation"]  # the whole group
     assert any("SECRET-SOFT" in u for u in seen) and rec["scope"] == [ent, soft]
 
-    # an access list that leaves the signed-in person out is refused; then restrict to someone else
-    assert code(d, "company-save", APP | {"id": soft, "record": {"employees": ["nobody"]}}) == "validation_failed"
+    # whoever has Dhi sees every company; an old access list is ignored
     dhi.save(d.ctx(), "companies", soft, {**dhi.get(d.ctx(), "companies", soft), "employees": ["someone"]}, "test", "test")
-    assert [c["id"] for c in ok(d, "companies", APP)["companies"]] == [ent]
-    assert code(d, "record-list", APP | {"company": soft, "kind": "finance"}) == "forbidden"
-    assert ok(d, "record-list", APP | {"kind": "finance"})["rows"] == []
-    assert rec["id"] not in [r["id"] for r in ok(d, "recommendation-list", APP)["recommendations"]]  # it read the hidden company
-    assert code(d, "decide", APP | {"id": rec["id"], "decision": "approved"}) == "not_found"
-    assert code(d, "sheets-push", APP) in ("forbidden", "validation_failed")
+    assert [c["id"] for c in ok(d, "companies", APP)["companies"]] == [ent, soft]
+    assert rec["id"] in [r["id"] for r in ok(d, "recommendation-list", APP)["recommendations"]]
 
     assert code(d, "export", {}) == "forbidden"
     data = ok(d, "export", APP)["data"]
-    assert "SECRET-SOFT" not in json.dumps(data) and [c["name"] for c in data["companies"]] == ["Bavans Entertainment"]
+    assert [c["name"] for c in data["companies"]] == ["Bavans Entertainment", "Bavans Software"]
     data["companies"][0]["name"] = "Nikhil Company"
-    assert ok(d, "import", APP | {"data": data})["companies"] == ["Nikhil Company"]
-    new = ok(d, "companies", APP)["companies"][-1]
+    assert ok(d, "import", APP | {"data": data})["companies"] == ["Nikhil Company", "Bavans Software (imported)"]
+    new = next(c for c in ok(d, "companies", APP)["companies"] if c["name"] == "Nikhil Company")
     assert len(ok(d, "record-list", APP | {"company": new["id"], "kind": "portfolio"})["rows"]) == 5
     assert ok(d, "group-save", APP | {"name": "Nikhil Group"})["group"] == "Nikhil Group"
     assert code(d, "company-delete", APP | {"id": new["id"]}) == "validation_failed"
@@ -198,3 +198,27 @@ def test_company_name_comes_from_the_environment(d, monkeypatch):
     monkeypatch.setenv("CHAKRA_COMPANY_NAME", "Asha")
     got = ok(d, "companies", APP)
     assert got["group"] == "Asha Group of Companies" and [c["name"] for c in got["companies"]] == ["Asha Entertainment", "Dev Tools"]
+
+
+def test_in_riddhi_dhi_lists_no_people_and_other_tools_stay_out(d):
+    here = APP | {"dataSource": "virtual"}
+    names = [p["id"] for p in ok(d, "schema", here)["people"]]
+    got = ok(d, "companies", here)
+    assert names == ["e1"] and "people" not in got and "teams" not in got
+    row = ok(d, "record-save", here | {"kind": "operations_log", "record": {"entry": "waiting for a quote"}})["row"]
+    assert row["person"]  # stamped with the signed-in person
+    d.sheets.tabs["App"].append(["app3", "Samanvaya", "", "", "active", "300"])
+    d.call("sync", "run")
+    assert code(d, "dashboard", here | {"appId": "app3"}) == "forbidden"
+
+
+def test_mail_for_those_who_ask(d):
+    d.settings.set("telegram_bot_token", "")
+    assert ok(d, "mail-prefer", APP | {"on": True})["mail"] is True
+    ok(d, "propose", {"title": "A", "summary": "B"})
+    assert ok(d, "tick", {})["sent"] == 1  # no bot token needed for mail
+    (to, subject, text), = d.mailer.mails
+    assert to.lower() == "asha@x.com" and subject == "[Dhi] cli recommends REC001: A" and "A person decides it in Dhi." in text
+    assert [(m["channel"], m["status"]) for m in ok(d, "message-list", APP)["messages"]] == [("mail", "sent")]
+    ok(d, "mail-prefer", APP | {"on": False})
+    assert code(d, "send", APP | {"text": "x"}) == "validation_failed"

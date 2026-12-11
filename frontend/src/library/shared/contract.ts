@@ -305,8 +305,17 @@ export const OPS = {
   'dhi.telegramLink': ['dhi', 'telegram-link'],
   'dhi.telegramUnlink': ['dhi', 'telegram-unlink'],
   'dhi.send': ['dhi', 'send'],
+  'dhi.mailPrefer': ['dhi', 'mail-prefer'],
   'dhi.messageList': ['dhi', 'message-list'],
   'dhi.tick': ['dhi', 'tick'],
+  'insight.divisions': ['insight', 'divisions'],
+  'insight.decisionSave': ['insight', 'decision-save'],
+  'insight.decisionList': ['insight', 'decision-list'],
+  'insight.sourceProjects': ['insight', 'source-projects'],
+  'insight.sourceRead': ['insight', 'source-read'],
+  'insight.researchStart': ['insight', 'research-start'],
+  'insight.researchList': ['insight', 'research-list'],
+  'insight.researchShare': ['insight', 'research-share'],
   'flow.targets': ['flow', 'targets'],
   'flow.list': ['flow', 'list'],
   'flow.save': ['flow', 'save'],
@@ -324,14 +333,14 @@ export const OPS = {
 } as const
 export type Op = keyof typeof OPS
 /** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
-export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.']
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.', 'insight.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
   (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o === 'auth.local' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
 )
 /** Operations only the Chakra window may run (never an embedded app). */
 export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local'])
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart'])
 
 export interface ChakraApi {
   cli: {

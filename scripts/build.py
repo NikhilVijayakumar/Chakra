@@ -425,7 +425,7 @@ def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) 
                 print(f"{name}: backend {bpath} ({sum(f.stat().st_size for f in (dest / bpath).rglob('*') if f.is_file()) // 1_000_000} MB)")
         if not own.get("backend") and not own.get("cli") and name.lower() not in PLACEHOLDER_APPS:
             print(f"warning: {name} ships no backend (no `backend` or `cli` in its chakra-app.json); it will need one chosen in its Settings")
-        (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, "group": str(app.get("group") or variant), **own}, indent=2), encoding="utf-8")
+        (dest / "chakra-app.json").write_text(json.dumps({"name": name, "version": version, "entry": entry, "group": str(app.get("group") or variant), **own, **({"dataSource": app["dataSource"]} if app.get("dataSource") else {})}, indent=2), encoding="utf-8")
         done[folder] = dest
         print(f"installed {name} ({env}) into {dest}")
     shell_dir = apps_dir / SHELL_DIR
