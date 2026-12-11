@@ -1,0 +1,6 @@
+{
+  "name": "Riddhi",
+  "entry": "index.html",
+  "dataSource": "virtual",
+  "suite": ["mula", "arpana", "yojana", "samanvaya"]
+}

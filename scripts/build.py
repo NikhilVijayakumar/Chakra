@@ -8,14 +8,16 @@
     python scripts/build.py --cli --onefile # CLI only, single file
     python scripts/build.py --no-installer   # release without the Windows installer
     python scripts/build.py --out /some/dir
-    python scripts/build.py                  # on a terminal it asks: step 1 what to rebuild (all, or one of Dharma, Karma, Riddhi, whole or one app), step 2 rebuild the CLI or use the existing one
-    python scripts/build.py --only riddhi --reuse-cli --yes   # the same without asking (--only dharma,karma ...)
+    python scripts/build.py                  # on a terminal it asks: all, one of Dharma, Karma, Riddhi (whole or one app), or the CLI
+    python scripts/build.py --only karma     # only Karma: its apps and window UI (--only dharma,cli for two things)
+    python scripts/build.py --app Dhi        # only that app
 
-Each of Dharma, Karma and Riddhi owns its window UI and apps (its own repo, built by its own script; Dharma and Karma compose
-Chakra's UI package and decide what to include). Chakra and each app's repository are switched to develop and
-fast-forwarded before they are built; --no-pull builds them as checked out. Unchanged apps come from the build cache; --app
-Mula,Vani rebuilds just those (add --apps to skip the library, CLI and shell). Chakra owns the CLI and the host, and ships what they built. A UI-only change
-needs no CLI rebuild (step 2: existing CLI); a CLI change should rebuild every UI, and the build recommends it.
+Chakra owns every build. Each variant's apps are listed in its apps.json and built by their own scripts; Dharma's and Karma's
+window UI (variants/shell) and Riddhi's selector app (variants/riddhi/app) live in this repository. What was built is kept in
+the folder of the variant's name beside Chakra (../dharma, ../karma, ../riddhi): a cache, safe to delete, not a repository.
+Chakra and each app's repository are switched to develop and fast-forwarded before they are built; --no-pull builds them as
+checked out. Picking something builds only that: the CLI is built when asked for (`cli`), the shared host only when it is not
+there yet. A change to the host (new operations) needs --ui; a CLI change should rebuild every UI.
 
 Variants. One Chakra build ships every variant in variants/ (Dharma: the internal tools, Karma: the product tools).
 Each variants/<name>/ has apps.example.json (committed: shows the structure) and apps.json (gitignored, per machine, with
@@ -71,11 +73,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests load this file by path
-from wrapper_build import collect, pull
+from app_cache import cached_build, pull, script_command
 
 ROOT = Path(__file__).resolve().parent.parent
 WIN = sys.platform == "win32"
@@ -317,7 +320,7 @@ def build_cli(out: Path, onefile: bool) -> Path:
     # Check the build against a throwaway data folder (never touch %APPDATA%\chakra).
     ok = None
     with tempfile.TemporaryDirectory(prefix=".chakra-check-", dir=out) as home:
-        ok = subprocess.run([str(dest / exe), "meta", "version"], capture_output=True, text=True,
+        ok = subprocess.run([str(dest / exe), "meta", "version"], capture_output=True, text=True, stdin=subprocess.DEVNULL,  # else it waits for a request
                             env={**os.environ, "CHAKRA_ENV_FILE": str(dest / "config" / ".env"), "CHAKRA_HOME": home})
         print(ok.stdout.strip() or ok.stderr.strip())
     if ok is None or ok.returncode:
@@ -343,84 +346,70 @@ def variant_config(variant: str) -> dict | None:
     return {"name": str(data.get("name") or variant.capitalize()), "hostApp": str(data.get("hostApp") or "Chakra"), "apps": data["apps"], "shell": data.get("shell")}
 
 
-def script_command(script: Path) -> list[str]:
-    """How to run an app's build script: Python, PowerShell or the file itself."""
-    if script.suffix == ".py":
-        return [sys.executable, str(script)]
-    if script.suffix == ".ps1":
-        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
-    return [str(script)]
-
-
 PLACEHOLDER_APPS = {"naradasutra"}  # no code yet, so nothing to build
 
 
-def expand_wrappers(apps: list, env: str, only: str | None = None, app: str | None = None) -> list:
-    """An entry `{"wrapper": <wrapper's build script>}` stands for the apps that wrapper builds (dharma, riddhi, karma: folders that only list apps).
-    The wrapper builds them, with a build cache and in parallel; each comes back as an app already built in a staging folder."""
-    out = []
-    for a in apps:
-        if not isinstance(a, dict) or not a.get("wrapper"):
-            out.append(a)
-            continue
-        script = Path(str(a["wrapper"]))
-        if not script.is_file():
-            print(f"skipping wrapper {script}: not found on this machine")
-            continue
-        pull(script.parent)  # the wrapper's own list of apps
-        staging = Path(tempfile.mkdtemp(prefix="chakra-wrapper-"))
-        run([*script_command(script), "--env", env, "--out", str(staging), *(["--only", only] if only else []), *(["--app", app] if app else [])], script.parent)
-        done = json.loads((staging / "wrapper.json").read_text("utf-8"))["apps"]
-        out += [{"name": d["name"], "staged": str(staging / d["folder"]), "entry": d["entry"], "version": d.get("version", "")} for d in done]
-    return out
+def cache_dir(variant: str) -> Path:
+    """Where a variant's builds are kept: the folder of its name beside Chakra."""
+    return Path(os.environ.get("CHAKRA_BUILD_CACHE") or ROOT.parent) / variant
 
 
-def build_apps(out: Path, variant: str, env: str, only: str | None = None, app_names: str | None = None) -> dict[str, Path]:
+def folder_of(name: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+
+
+def build_one(app: dict, variant: str, env: str, fresh: bool) -> dict | None:
+    """One app of a variant, built or taken from the cache: the app's entry with its `staged` folder. None when it cannot be built here."""
+    name = str(app.get("name", "")).strip()
+    script = Path(str(app.get("script", "")))
+    cwd = Path(str(app["cwd"])) if app.get("cwd") else script.parent
+    if not name or not folder_of(name):
+        print("skipping an app with no name in apps.json")
+        return None
+    if not script.is_absolute() or not cwd.is_absolute():
+        print(f"skipping {name}: script and cwd must be full paths in apps.json")
+        return None
+    if not script.is_file() or not cwd.is_dir():
+        print(f"skipping {name}: build script {script} (or its folder {cwd}) not found on this machine")
+        return None
+    pull(cwd)  # before the version and the cache key are read
+    entry = str(app.get("entry") or "index.html")
+    own = [script.parent.parent] if script.resolve().is_relative_to(ROOT) else None  # an app that lives in Chakra
+    others = [cache_dir(v) for v in variants() if v != variant]
+    stage = cached_build(folder_of(name), script, cwd, env, entry, cache_dir(variant), others, run, fresh=fresh, folders=own, label=name)
+    pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), None)
+    version = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg else "")
+    return {**app, "name": name, "entry": entry, "version": version, "staged": stage}
+
+
+def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) -> dict[str, Path]:
     """Build each app of the variant with its own script, `<script> --env <env> --out <folder>` run in the app's cwd
-    (so an Electron app can use its own CLI inside it), then post-process here: check the entry, copy the result into
-    <out>/apps/<variant>/<folder>/ and write its manifest and the variant's variant.json. A variant with no apps is
-    skipped. Returns folder -> installed folder."""
+    (so an Electron app can use its own CLI inside it), several at a time, then post-process here: check the entry, copy the
+    result into <out>/apps/<variant>/<folder>/ and write its manifest and the variant's variant.json. `app_names` builds only
+    those, afresh. A variant with no apps is skipped. Returns folder -> installed folder."""
     cfg = variant_config(variant)
     if not cfg or not cfg["apps"]:
         print(f"skipping variant {variant}: no apps to build")
         return {}
+    picked = {n.strip().lower() for n in app_names.split(",")} if app_names else None
+    wanted_apps = [x for x in cfg["apps"] if picked is None or str(x.get("name", "")).strip().lower() in picked]
+    if picked and not wanted_apps:
+        return {}  # none of the named apps are in this variant: leave it alone
     apps_dir = out / "apps" / variant
     done: dict[str, Path] = {}
-    cfg["apps"] = expand_wrappers(cfg["apps"], env, only, app_names)
-    if app_names:  # apps listed directly in apps.json are filtered here; a wrapper filters its own
-        picked = {n.strip().lower() for n in app_names.split(",")}
-        cfg["apps"] = [x for x in cfg["apps"] if str(x.get("name", "")).strip().lower() in picked]
-    for app in cfg["apps"]:
-        name = str(app.get("name", "")).strip()
-        script = Path(str(app.get("script", "")))
-        cwd = Path(str(app["cwd"])) if app.get("cwd") else script.parent
-        folder = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
-        if not name or not folder:
-            print("skipping an app with no name in apps.json")
-            continue
-        staged = Path(app["staged"]) if app.get("staged") else None  # built by a wrapper already
-        if not staged and (not script.is_absolute() or not cwd.is_absolute()):
-            print(f"skipping {name}: script and cwd must be full paths in apps.json")
-            continue
-        if not staged and (not script.is_file() or not cwd.is_dir()):
-            print(f"skipping {name}: build script {script} (or its folder {cwd}) not found on this machine")
-            continue
-        entry = str(app.get("entry") or "index.html")
-        staging = staged or Path(tempfile.mkdtemp(prefix=f"chakra-{folder}-"))
+    fresh = bool(picked) or os.environ.get("CHAKRA_BUILD_FRESH") == "1"
+    with ThreadPoolExecutor(max_workers=max(1, int(os.environ.get("CHAKRA_BUILD_JOBS") or 4))) as pool:
+        built = list(pool.map(lambda x: build_one(x, variant, env, fresh), wanted_apps))
+    for app in filter(None, built):
+        name, entry, staging, version = app["name"], app["entry"], app["staged"], app["version"]
+        folder = folder_of(name)
         try:
-            if not staged:
-                pull(cwd)
-                run([*script_command(script), "--env", env, "--out", str(staging)], cwd)
-            if not (staging / entry).is_file():
-                sys.exit(f"{name}: its build script produced no {entry} in {staging}")
             dest = apps_dir / folder
             if dest.exists():
                 shutil.rmtree(dest)
             shutil.copytree(staging, dest)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-        pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), cwd / "package.json") if not staged else Path("/nonexistent/package.json")  # the app root; a wrapper gives its apps' versions
-        version = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg.is_file() else "")
         own = {}  # `cli` / `main` the app's build script declared in its own chakra-app.json; name and entry stay with apps.json
         if (dest / "chakra-app.json").is_file():
             declared = json.loads((dest / "chakra-app.json").read_text("utf-8"))
@@ -439,7 +428,7 @@ def build_apps(out: Path, variant: str, env: str, only: str | None = None, app_n
         print(f"installed {name} ({env}) into {dest}")
     shell_dir = apps_dir / SHELL_DIR
     shell = cfg.get("shell")
-    if only or app_names:  # one wrapper's apps, or named apps, only (e.g. Riddhi): the rest of the variant, its window UI included, stays as built
+    if app_names:  # named apps only: the rest of the variant, its window UI included, stays as built
         pass
     elif isinstance(shell, dict) and shell.get("script"):  # the variant's own window UI, replacing Chakra's; it talks to Chakra through the same window.chakra
         sscript = Path(str(shell["script"]))
@@ -448,12 +437,11 @@ def build_apps(out: Path, variant: str, env: str, only: str | None = None, app_n
             print(f"{variant}: shell script {sscript} not found on this machine; Chakra's own UI is used")
             shutil.rmtree(shell_dir, ignore_errors=True)
         else:
-            stage = Path(tempfile.mkdtemp(prefix=f"chakra-{variant}-shell-"))
+            pull(scwd)
+            own = [scwd, ROOT / "frontend" / "src" / "library"] if sscript.resolve().is_relative_to(ROOT) else None  # the window is made of the library
+            stage = cached_build("shell", sscript, scwd, env, "index.html", cache_dir(variant), [], run,
+                                 fresh=os.environ.get("CHAKRA_BUILD_FRESH") == "1", folders=own, extra_env={"CHAKRA_VARIANT": variant}, label=f"{variant} window")
             try:
-                pull(scwd)
-                run([*script_command(sscript), "--env", env, "--out", str(stage)], scwd)
-                if not (stage / "index.html").is_file():
-                    sys.exit(f"{variant}: its shell build produced no index.html in {stage}")
                 shutil.rmtree(shell_dir, ignore_errors=True)
                 shutil.copytree(stage, shell_dir)
             finally:
@@ -461,8 +449,8 @@ def build_apps(out: Path, variant: str, env: str, only: str | None = None, app_n
             print(f"installed the {variant} shell UI into {shell_dir}")
     else:
         shutil.rmtree(shell_dir, ignore_errors=True)
-    wanted = {re.sub(r"[^a-z0-9_-]+", "-", str(app.get("name", "")).lower()).strip("-") for app in cfg["apps"]} | {SHELL_DIR}
-    for old in (apps_dir.iterdir() if apps_dir.is_dir() and not (only or app_names) else []):  # an app taken out of apps.json must not stay installed
+    wanted = {folder_of(str(app.get("name", ""))) for app in cfg["apps"]} | {SHELL_DIR}
+    for old in (apps_dir.iterdir() if apps_dir.is_dir() and not app_names else []):  # an app taken out of apps.json must not stay installed
         if old.is_dir() and old.name not in wanted:
             shutil.rmtree(old)
             print(f"removed {old.name} from {variant}: it is not in apps.json")
@@ -553,10 +541,6 @@ def build_installer(out: Path, cli_dir: Path, onefile: bool) -> int | None:
     return 0
 
 
-# What can be rebuilt on its own: each variant is its own application with its own apps (and window UI when it brings one).
-UNITS = {"dharma": ("dharma", None), "karma": ("karma", None), "riddhi": ("riddhi", None)}
-
-
 def ask(question: str, options: list[str], default: int) -> int:
     """A numbered question on the terminal; Enter takes the default. Returns the chosen index."""
     print(f"\n{question}")
@@ -570,31 +554,23 @@ def ask(question: str, options: list[str], default: int) -> int:
             return int(raw) - 1
 
 
-def unit_apps(unit: str) -> list[str]:
-    """The names of the apps a unit ships on this machine, from its variant's apps.json and wrappers."""
-    variant, source = UNITS[unit]
-    names = []
-    for entry in (variant_config(variant) or {}).get("apps", []):
-        wrapper = Path(str(entry.get("wrapper") or ""))
-        if not entry.get("wrapper"):
-            names.append(str(entry.get("name", "")))
-        elif wrapper.is_file():
-            names += [str(x.get("name", "")) for x in collect(wrapper.parent.parent)[1] if not source or str(x.get("source", "")).lower() == source]
-    return names
+def app_names_of(variant: str) -> list[str]:
+    return [str(x.get("name", "")) for x in (variant_config(variant) or {}).get("apps", [])]
 
 
 def plan(cli_exists: bool) -> tuple[list[str], str | None, bool]:
-    """Step 1: all, or one of Dharma, Karma, Riddhi, and then all of it or one of its apps. Step 2: rebuild the CLI or use the
-    existing build. -> (units, the one app or None, rebuild CLI)."""
-    names = [u for u in UNITS if UNITS[u][0] in variants()]
-    pick = ask("Step 1 - what to rebuild?", ["all", *names], 0)
-    units, app = names if pick == 0 else [names[pick - 1]], None
-    if pick:
-        apps = unit_apps(units[0])
-        which = ask(f"Which part of {units[0]}?", [f"all of {units[0]}", *apps], 0)
+    """What to rebuild: all, one variant (all of it or one app), or the CLI. Only what is picked is built.
+    -> (parts, the one app or None, reuse the CLI when building all)."""
+    names = [*variants(), "cli"]
+    pick = ask("What to rebuild?", ["all", *names], 0)
+    if not pick:
+        return [], None, ask("The CLI?", ["rebuild the CLI", "use the existing CLI build"], 1 if cli_exists else 0) == 1
+    part, app = names[pick - 1], None
+    if part != "cli":
+        apps = app_names_of(part)
+        which = ask(f"Which part of {part}?", [f"all of {part}", *apps], 0)
         app = apps[which - 1] if which else None
-    cli = ask("Step 2 - the CLI?", ["rebuild the CLI", "use the existing CLI build"], 1 if cli_exists else 0) == 0
-    return units, app, cli
+    return [part], app, False
 
 
 def main() -> int:
@@ -607,39 +583,44 @@ def main() -> int:
     ap.add_argument("--out", type=Path, help="output folder for both parts (overrides the CHAKRA_BUILD_* settings)")
     ap.add_argument("--env", choices=["dev", "pre", "prp", "pro"], help="environment the apps are built for (default: dev with --dev, else pro)")
     ap.add_argument("--dev", action="store_true", help="dev build: CLI folder and npm tarball, no installer")
-    ap.add_argument("--only", help="rebuild only these (comma-separated: dharma, karma, riddhi); the rest stays as built")
+    ap.add_argument("--only", help="build only these (comma-separated: dharma, karma, riddhi, cli); nothing else")
     ap.add_argument("--no-pull", action="store_true", help="build the apps as checked out, without `git pull --ff-only` first")
-    ap.add_argument("--app", help="rebuild only these apps (comma-separated names, e.g. Mula,Vani), ignoring the build cache; the rest stays as built")
+    ap.add_argument("--app", help="build only these apps (comma-separated names, e.g. Mula,Vani), ignoring the build cache; nothing else")
     ap.add_argument("--reuse-cli", action="store_true", help="use the CLI already built instead of building it again")
-    ap.add_argument("--yes", action="store_true", help="do not ask: with no --only, rebuild everything")
+    ap.add_argument("--yes", action="store_true", help="do not ask: with nothing picked, rebuild everything")
     ap.add_argument("--no-installer", action="store_true", help="release only: skip the CLI installer")
     a = ap.parse_args()
     load_env()
     if a.no_pull:
-        os.environ["CHAKRA_BUILD_PULL"] = "0"  # the wrappers' builds inherit it
+        os.environ["CHAKRA_BUILD_PULL"] = "0"
     state = lambda: subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD", "HEAD^{commit}"], capture_output=True, text=True, check=False).stdout
     before = state()
     pull(ROOT)  # Chakra itself: the CLI, library and shell are built from its develop
     if state() != before:  # this script may have changed with it: start again
         return subprocess.call([sys.executable, __file__, *sys.argv[1:]])
-    both = not (a.lib or a.cli or a.apps or a.ui)
     dev = a.dev
     cli_base = dev_dir(a.out) if dev else out_dir("CLI", a.out)
     cli_exe = cli_base / CLI_BUILD / ("chakra.exe" if WIN else "chakra")
-    if both and a.only is None and a.app is None and not a.yes and sys.stdin.isatty():
-        chosen, a.app, rebuild_cli = plan(cli_exe.is_file())
-        a.only, a.reuse_cli = ",".join(chosen), not rebuild_cli
+    if not (a.lib or a.cli or a.apps or a.ui or a.only or a.app or a.yes) and sys.stdin.isatty():
+        chosen, a.app, a.reuse_cli = plan(cli_exe.is_file())
+        a.only = ",".join(chosen) or None
         os.environ["CHAKRA_BUILD_FRESH"] = "1"  # what was picked is really rebuilt, not taken from the build cache
-        if a.app:  # one app: only it (and the CLI if asked); the library, window UIs and shell stay as built
-            both, a.apps, a.cli = False, True, rebuild_cli
-    units = [u.strip().lower() for u in a.only.split(",")] if a.only else list(UNITS)
-    for u in units:
-        if u not in UNITS:
-            sys.exit(f"--only: unknown {u!r}; choose from {', '.join(UNITS)}")
+    parts = [p.strip().lower() for p in a.only.split(",")] if a.only else []
+    for p in parts:
+        if p != "cli" and p not in variants():
+            sys.exit(f"--only: unknown {p!r}; choose from {', '.join([*variants(), 'cli'])}")
+    units = [p for p in parts if p != "cli"] or variants()
+    if parts or a.app:  # only what was asked for
+        a.cli = a.cli or "cli" in parts
+        if a.app or units == [p for p in parts if p != "cli"]:
+            a.apps = True
+            # the host is shared: built only when it is not there yet (a release is packaged again with what was rebuilt)
+            launchers = [cli_base / f"run-{v}.{'cmd' if WIN else 'sh'}" for v in units]
+            if not a.app and (not dev or not (ROOT / "frontend" / "out" / "main" / "index.js").is_file() or not all(f.is_file() for f in launchers)):
+                a.ui = True
+    both = not (a.lib or a.cli or a.apps or a.ui)
     if a.reuse_cli and not cli_exe.is_file():
         sys.exit(f"--reuse-cli: no built CLI at {cli_exe}; build it first")
-    if both and not a.reuse_cli and a.only and len(units) < len(UNITS):
-        print("note: the CLI is rebuilt, so rebuilding every window UI as well is recommended (drop --only)")
     made: dict[str, Path] = {}
 
     if a.lib or both:
@@ -661,10 +642,7 @@ def main() -> int:
     if a.apps or both:
         apps_out = dev_dir(a.out) if dev else out_dir("CLI", a.out)
         apps_out.mkdir(parents=True, exist_ok=True)
-        wanted_units = {(UNITS[u][0], UNITS[u][1]) for u in units}
-        whole = {v for v, o in wanted_units if o is None}  # karma and riddhi together is just karma
-        steps = [(v, None) for v in variants() if v in whole] + [(v, o) for v, o in sorted(x for x in wanted_units if x[1]) if v not in whole]
-        installed = {f"{v}/{n}": p for v, o in steps for n, p in build_apps(apps_out, v, a.env or ("dev" if dev else "pro"), o, a.app).items()}
+        installed = {f"{v}/{n}": p for v in units for n, p in build_apps(apps_out, v, a.env or ("dev" if dev else "pro"), a.app).items()}
         if a.app:
             missing = {n.strip().lower() for n in a.app.split(",")} - {k.split("/")[1] for k in installed}
             if missing:

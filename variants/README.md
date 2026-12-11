@@ -31,15 +31,17 @@ Each folder holds:
 
 A release installs one Chakra with a Start-menu shortcut per variant (`Chakra.exe --variant=<name>`).
 
-## Wrappers
+## Builds
 
-`dharma`, `riddhi` and `karma` are also folders beside Chakra in `E:\Workspace\InternalTools` (own repositories, not apps): each only lists, in `wrapper.json`, the apps it ships. A variant's `apps.json` can name a wrapper instead of every app:
+Chakra owns every build. A variant's apps are listed in its `apps.json`; `shell` names its window UI.
 
-```json
-{ "name": "Dharma", "hostApp": "Chakra", "apps": [ { "wrapper": "<full path of the wrapper's scripts/chakra-build.py>" } ] }
-```
+- `variants/shell/`: the window UI of Dharma and Karma (`src/renderer/src/brand.ts` holds what differs).
+- `variants/riddhi/app/`: Riddhi's selector app; its `chakra-app.json` names the apps shown inside it. Dhi is listed beside it.
+- `../dharma`, `../karma`, `../riddhi` (beside Chakra): the build cache, one folder per variant. Not repositories; delete them to build afresh.
 
-Chakra runs the wrapper's script (`scripts/wrapper_build.py` does the work) and installs the apps it built. The wrapper builds its apps in parallel and keeps a build cache (`CHAKRA_BUILD_CACHE`, default `<temp>/chakra-build-cache`) keyed on each app's git commit and local changes, so an unchanged app is not rebuilt, and an app in two wrappers (Dharma and Riddhi share Arpana, Kaala, Mula, Rita, Yojana, Samanvaya) is built once. `CHAKRA_BUILD_JOBS` sets the parallelism (default 4). A wrapper's `includes` pulls in other wrappers.
+    python scripts/build.py --only karma       # only Karma
+    python scripts/build.py --only cli         # only the CLI
+    python scripts/build.py --app Dhi          # only one app
 
 ## Own window UI (`shell`)
 

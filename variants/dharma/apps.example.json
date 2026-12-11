@@ -3,10 +3,31 @@
   "hostApp": "Chakra",
   "apps": [
     {
-      "wrapper": "E:/Workspace/InternalTools/dharma/scripts/chakra-build.py"
+      "name": "Rita",
+      "script": "E:/Workspace/InternalTools/rita/scripts/chakra-build.py"
+    },
+    {
+      "name": "Mula",
+      "script": "E:/Workspace/InternalTools/mula/scripts/chakra-build.py"
+    },
+    {
+      "name": "Arpana",
+      "script": "E:/Workspace/InternalTools/arpana/scripts/chakra-build.py"
+    },
+    {
+      "name": "Yojana",
+      "script": "E:/Workspace/InternalTools/yojana/scripts/chakra-build.py"
+    },
+    {
+      "name": "Kaala",
+      "script": "E:/Workspace/InternalTools/kaala/scripts/chakra-build.py"
+    },
+    {
+      "name": "Samanvaya",
+      "script": "E:/Workspace/InternalTools/samanvaya/scripts/chakra-build.py"
     }
   ],
   "shell": {
-    "script": "E:/Workspace/InternalTools/dharma/scripts/chakra-shell-build.py"
+    "script": "E:/Workspace/InternalTools/Chakra/variants/shell/chakra-shell-build.py"
   }
 }

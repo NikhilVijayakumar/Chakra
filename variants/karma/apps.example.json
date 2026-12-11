@@ -3,11 +3,23 @@
   "hostApp": "Chakra",
   "apps": [
     {
-      "wrapper": "E:/Workspace/InternalTools/karma/scripts/chakra-build.py"
+      "name": "Vani",
+      "script": "E:/Workspace/ProductDevelopmentTools/Vani/scripts/chakra-build.py"
+    },
+    {
+      "name": "KathaSutra",
+      "script": "E:/Workspace/ProductDevelopmentTools/KathaSutra/scripts/chakra-build.py"
+    },
+    {
+      "name": "ChitraKathaSutra",
+      "script": "E:/Workspace/ProductDevelopmentTools/ChitraKathaSutra/scripts/chakra-build.py"
+    },
+    {
+      "name": "Naradasutra",
+      "script": "E:/Workspace/ProductDevelopmentTools/Naradasutra/scripts/chakra-build.py"
     }
   ],
-  "_note": "Karma ships the product apps; see the wrappers in E:/Workspace/InternalTools.",
   "shell": {
-    "script": "E:/Workspace/InternalTools/karma/scripts/chakra-shell-build.py"
+    "script": "E:/Workspace/InternalTools/Chakra/variants/shell/chakra-shell-build.py"
   }
 }

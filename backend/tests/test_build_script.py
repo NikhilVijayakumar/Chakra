@@ -172,6 +172,11 @@ def test_a_script_that_builds_nothing_fails_the_build(tmp_path, monkeypatch):
         build.build_apps(tmp_path / "out", "dharma", "dev")
 
 
+@pytest.fixture(autouse=True)
+def cache_in_tmp(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHAKRA_BUILD_CACHE", str(tmp_path / "cache"))  # never the real folders beside Chakra
+
+
 def test_a_variant_without_apps_json_or_apps_is_skipped(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "variant_config", lambda v: None)
     assert build.build_apps(tmp_path / "out", "karma", "dev") == {}
@@ -183,66 +188,7 @@ def test_example_apps_files_show_the_structure():
     assert build.variants() == ["dharma", "karma", "riddhi"]
     for v in build.variants():
         data = json.loads((build.ROOT / "variants" / v / "apps.example.json").read_text(encoding="utf-8"))
-        assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) or "wrapper" in a for a in data["apps"])
-
-
-WRAPPER = Path(__file__).resolve().parents[2] / "scripts" / "wrapper_build.py"
-wspec = importlib.util.spec_from_file_location("chakra_wrapper_build", WRAPPER)
-wrapper_build = importlib.util.module_from_spec(wspec)
-wspec.loader.exec_module(wrapper_build)
-
-
-def _fake_app(root: Path, name: str, text: str) -> dict:
-    """A tiny git repo whose build script writes index.html with `text`."""
-    repo = root / name
-    (repo / "scripts").mkdir(parents=True)
-    (repo / "marker.txt").write_text(text, "utf-8")
-    (repo / "scripts" / "chakra-build.py").write_text(
-        "import argparse, pathlib\nap = argparse.ArgumentParser(); ap.add_argument('--env'); ap.add_argument('--out')\na = ap.parse_args()\n"
-        "out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)\n"
-        "(out / 'index.html').write_text(pathlib.Path(__file__).resolve().parent.parent.joinpath('marker.txt').read_text() + a.env)\n", "utf-8")
-    git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
-    git("init", "-q")
-    git("add", "-A")
-    git("commit", "-q", "-m", "x")
-    return {"name": name.capitalize(), "script": str(repo / "scripts" / "chakra-build.py")}
-
-
-@pytest.mark.skipif(__import__("shutil").which("git") is None, reason="git not installed")
-def test_wrapper_builds_includes_and_reuses_unchanged_apps(tmp_path, monkeypatch):
-    monkeypatch.setenv("CHAKRA_BUILD_CACHE", str(tmp_path / "cache"))
-    a, b, c = (_fake_app(tmp_path, n, n) for n in ("alpha", "beta", "gamma"))
-    for folder, apps, inc in (("one", [a, b], []), ("two", [a, c], ["../one"])):
-        (tmp_path / folder).mkdir()
-        (tmp_path / folder / "wrapper.json").write_text(json.dumps({"name": folder, "apps": apps, "includes": inc}), "utf-8")
-    out1, out2 = tmp_path / "out1", tmp_path / "out2"
-    wrapper_build.main([str(tmp_path / "one"), "--env", "dev", "--out", str(out1)])
-    done = json.loads((out1 / "wrapper.json").read_text("utf-8"))["apps"]
-    assert [d["folder"] for d in done] == ["alpha", "beta"] and not any(d["cached"] for d in done)
-    assert (out1 / "alpha" / "index.html").read_text("utf-8") == "alphadev"
-    wrapper_build.main([str(tmp_path / "two"), "--env", "dev", "--out", str(out2)])  # alpha is shared and unchanged; beta comes in through `includes`
-    done = {d["folder"]: d["cached"] for d in json.loads((out2 / "wrapper.json").read_text("utf-8"))["apps"]}
-    assert done == {"alpha": True, "gamma": False, "beta": True}
-    (tmp_path / "alpha" / "marker.txt").write_text("changed", "utf-8")  # a local change is a new build
-    out3 = tmp_path / "out3"
-    wrapper_build.main([str(tmp_path / "one"), "--env", "dev", "--out", str(out3)])
-    assert (out3 / "alpha" / "index.html").read_text("utf-8") == "changeddev" and {d["folder"]: d["cached"] for d in json.loads((out3 / "wrapper.json").read_text("utf-8"))["apps"]} == {"alpha": False, "beta": True}
-
-
-def test_chakra_installs_what_a_wrapper_built(tmp_path, monkeypatch):
-    staged = tmp_path / "w" / "demo"
-    staged.mkdir(parents=True)
-    (staged / "index.html").write_text("x", "utf-8")
-    script = tmp_path / "w" / "chakra-build.py"
-    script.write_text(
-        "import argparse, json, pathlib, shutil\nap = argparse.ArgumentParser(); ap.add_argument('--env'); ap.add_argument('--out')\na = ap.parse_args()\n"
-        "out = pathlib.Path(a.out); (out / 'demo').mkdir(parents=True, exist_ok=True)\n(out / 'demo' / 'index.html').write_text('x')\n"
-        "(out / 'wrapper.json').write_text(json.dumps({'name': 'W', 'apps': [{'name': 'Demo', 'folder': 'demo', 'entry': 'index.html', 'version': '1.2.3'}]}))\n", "utf-8")
-    monkeypatch.setattr(build, "ROOT", tmp_path)
-    (tmp_path / "variants" / "v").mkdir(parents=True)
-    (tmp_path / "variants" / "v" / "apps.json").write_text(json.dumps({"name": "V", "apps": [{"wrapper": str(script)}]}), "utf-8")
-    done = build.build_apps(tmp_path / "out", "v", "dev")
-    assert list(done) == ["demo"] and json.loads((tmp_path / "out" / "apps" / "v" / "demo" / "chakra-app.json").read_text("utf-8"))["version"] == "1.2.3"
+        assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) for a in data["apps"])
 
 
 def test_a_variant_may_bring_its_own_shell_ui_and_without_one_chakras_stays(tmp_path, monkeypatch):
@@ -260,14 +206,13 @@ def test_a_variant_may_bring_its_own_shell_ui_and_without_one_chakras_stays(tmp_
     assert not (out / "apps" / "dharma" / "shell").exists()  # taken out of apps.json: Chakra's own UI again
 
 
-def test_plan_asks_for_all_or_one_unit_or_app_then_the_cli(monkeypatch):
+def test_plan_asks_for_all_or_one_variant_or_app_or_the_cli(monkeypatch):
     monkeypatch.setattr(build, "variants", lambda: ["dharma", "karma", "riddhi"])
-    monkeypatch.setattr(build, "unit_apps", lambda u: ["Vani", "Mula"])
-    for picks, expected in [([0, 1], (["dharma", "karma", "riddhi"], None, False)), ([2, 0, 0], (["karma"], None, True)), ([2, 1, 0], (["karma"], "Vani", True))]:
+    monkeypatch.setattr(build, "app_names_of", lambda v: ["Vani", "Mula"])
+    for picks, expected in [([0, 1], ([], None, True)), ([4], (["cli"], None, False)), ([2, 0], (["karma"], None, False)), ([2, 1], (["karma"], "Vani", False))]:
         answers, seen = iter(picks), []
         monkeypatch.setattr(build, "ask", lambda q, o, d: _next(answers, seen, q, d))
         assert build.plan(cli_exists=True) == expected
-        assert seen[-1][1] == 1  # an existing CLI build is the default for step 2
 
 
 def _next(answers, seen, q, d):
@@ -275,7 +220,29 @@ def _next(answers, seen, q, d):
     return next(answers)
 
 
-def test_rebuilding_one_wrapper_leaves_the_rest_of_the_variant_alone(tmp_path, monkeypatch):
+def test_unchanged_sources_come_from_any_variants_cache(tmp_path, monkeypatch):
+    import app_cache
+    source, ran = tmp_path / "source", []
+    source.mkdir()
+    (source / "a.txt").write_text("1", "utf-8")
+
+    def run(cmd, cwd, env=None):
+        ran.append(1)
+        (Path(cmd[-1]) / "index.html").write_text((source / "a.txt").read_text("utf-8"), "utf-8")
+
+    def make(store, others, **kw):
+        return app_cache.cached_build("alpha", source / "x.py", source, "dev", "index.html", store, others, run, folders=[source], **kw)
+
+    one, two = tmp_path / "dharma", tmp_path / "riddhi"
+    make(one, [two])
+    assert (make(two, [one]) / "index.html").read_text("utf-8") == "1" and len(ran) == 1 and list(two.glob("alpha-dev-*"))
+    (source / "a.txt").write_text("2", "utf-8")
+    assert (make(one, [two]) / "index.html").read_text("utf-8") == "2" and len(ran) == 2 and len(list(one.glob("alpha-dev-*"))) == 1
+    make(one, [two], fresh=True)
+    assert len(ran) == 3
+
+
+def test_naming_an_app_leaves_the_rest_of_the_variant_alone(tmp_path, monkeypatch):
     rita = _app(tmp_path, "rita")
     monkeypatch.setattr(build, "variant_config", lambda v: {"name": "Karma", "hostApp": "Chakra", "apps": [{"name": "Rita", "script": str(_script(rita))}], "shell": None})
     monkeypatch.setattr(build, "run", _fake_run([]))
@@ -283,7 +250,7 @@ def test_rebuilding_one_wrapper_leaves_the_rest_of_the_variant_alone(tmp_path, m
     kept = out / "apps" / "karma"
     (kept / "shell").mkdir(parents=True); (kept / "shell" / "index.html").write_text("ui", encoding="utf-8")
     (kept / "vani").mkdir(); (kept / "vani" / "index.html").write_text("app", encoding="utf-8")
-    build.build_apps(out, "karma", "pro", only="riddhi")
+    build.build_apps(out, "karma", "pro", "rita")
     assert (kept / "shell" / "index.html").is_file() and (kept / "vani" / "index.html").is_file()  # neither the window UI nor other apps removed
 
 
@@ -293,8 +260,8 @@ def test_pull_fast_forwards_the_app_repository(tmp_path, monkeypatch):
     from pathlib import Path
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts"))
-    sys.modules.pop("wrapper_build", None)
-    import wrapper_build
+    sys.modules.pop("app_cache", None)
+    import app_cache
 
     def git(cwd, *args):
         subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
@@ -308,20 +275,12 @@ def test_pull_fast_forwards_the_app_repository(tmp_path, monkeypatch):
     git(origin, "add", "new.txt")
     git(origin, "commit", "-m", "two")
     monkeypatch.setenv("CHAKRA_BUILD_PULL", "0")
-    wrapper_build.pull(clone)
+    app_cache.pull(clone)
     assert not (clone / "new.txt").exists()
     monkeypatch.delenv("CHAKRA_BUILD_PULL")
-    wrapper_build.pull(clone)
+    app_cache.pull(clone)
     assert (clone / "new.txt").exists()
     git(clone, "switch", "-c", "develop")
     git(clone, "switch", "-c", "feature")
-    wrapper_build.pull(clone)
+    app_cache.pull(clone)
     assert subprocess.run(["git", "-C", str(clone), "branch", "--show-current"], capture_output=True, text=True).stdout.strip() == "develop"
-
-
-def test_named_apps_are_rebuilt_even_when_cached(tmp_path, monkeypatch):
-    seen = []
-    monkeypatch.setattr(wrapper_build, "build_one", lambda app, env, out, fresh=False: seen.append((app["name"], fresh)) or {"built": True, "cached": False})
-    (tmp_path / "wrapper.json").write_text(json.dumps({"name": "W", "apps": [{"name": "Mula"}, {"name": "Rita"}]}), "utf-8")
-    wrapper_build.main([str(tmp_path), "--env", "dev", "--out", str(tmp_path / "out"), "--app", "mula"])
-    assert seen == [("Mula", True)]
