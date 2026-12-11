@@ -234,6 +234,14 @@ export const OPS = {
   'studio.tasktemplateList': ['studio', 'tasktemplate-list'],
   'studio.artifactRead': ['studio', 'artifact-read'],
   'studio.artifactSave': ['studio', 'artifact-save'],
+  'studio.artifactHistory': ['studio', 'artifact-history'],
+  'studio.artifactList': ['studio', 'artifact-list'],
+  'studio.harnessModels': ['studio', 'harness-models'],
+  'studio.promptNotes': ['studio', 'prompt-notes'],
+  'studio.benchmarkPlot': ['studio', 'benchmark-plot'],
+  'studio.benchmarkJudge': ['studio', 'benchmark-judge'],
+  'studio.benchmarkImprove': ['studio', 'benchmark-improve'],
+  'studio.benchmarkLeaderboard': ['studio', 'benchmark-leaderboard'],
   'studio.planStatus': ['studio', 'plan-status'],
   'studio.planSettings': ['studio', 'plan-settings'],
   'studio.planTemplate': ['studio', 'plan-template'],
@@ -270,19 +278,54 @@ export const OPS = {
   'studio.stageAdd': ['studio', 'stage-add'],
   'studio.stageUpdate': ['studio', 'stage-update'],
   'studio.employeeList': ['studio', 'employee-list'],
+  'dhi.schema': ['dhi', 'schema'],
+  'dhi.companies': ['dhi', 'companies'],
+  'dhi.groupSave': ['dhi', 'group-save'],
+  'dhi.companySave': ['dhi', 'company-save'],
+  'dhi.companyDelete': ['dhi', 'company-delete'],
+  'dhi.export': ['dhi', 'export'],
+  'dhi.import': ['dhi', 'import'],
+  'dhi.dashboard': ['dhi', 'dashboard'],
+  'dhi.auditList': ['dhi', 'audit-list'],
+  'dhi.sheetsPush': ['dhi', 'sheets-push'],
+  'dhi.recordList': ['dhi', 'record-list'],
+  'dhi.recordSave': ['dhi', 'record-save'],
+  'dhi.recordDelete': ['dhi', 'record-delete'],
+  'dhi.propose': ['dhi', 'propose'],
+  'dhi.recommendationList': ['dhi', 'recommendation-list'],
+  'dhi.decide': ['dhi', 'decide'],
+  'dhi.outcome': ['dhi', 'outcome'],
+  'dhi.delegate': ['dhi', 'delegate'],
+  'dhi.advise': ['dhi', 'advise'],
+  'dhi.review': ['dhi', 'review'],
+  'dhi.settingsSave': ['dhi', 'settings-save'],
+  'dhi.telegramStatus': ['dhi', 'telegram-status'],
+  'dhi.telegramLink': ['dhi', 'telegram-link'],
+  'dhi.telegramUnlink': ['dhi', 'telegram-unlink'],
+  'dhi.send': ['dhi', 'send'],
+  'dhi.messageList': ['dhi', 'message-list'],
+  'dhi.tick': ['dhi', 'tick'],
+  'dhi.team': ['dhi', 'team'],
+  'dhi.colleagues': ['dhi', 'colleagues'],
+  'dhi.talk': ['dhi', 'talk'],
+  'dhi.talkList': ['dhi', 'talk-list'],
+  'dhi.feedbackGive': ['dhi', 'feedback-give'],
+  'dhi.retrospective': ['dhi', 'retrospective'],
+  'dhi.improvementList': ['dhi', 'improvement-list'],
+  'dhi.improvementDecide': ['dhi', 'improvement-decide'],
   'prefs.get': ['prefs', 'get'],
   'prefs.set': ['prefs', 'set']
 } as const
 export type Op = keyof typeof OPS
 /** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
-export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.']
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
   (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
 )
 /** Operations only the Chakra window may run (never an embedded app). */
 export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout'])
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick'])
 
 export interface ChakraApi {
   cli: {

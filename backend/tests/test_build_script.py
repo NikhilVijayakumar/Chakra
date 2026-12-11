@@ -180,7 +180,7 @@ def test_a_variant_without_apps_json_or_apps_is_skipped(tmp_path, monkeypatch):
 
 
 def test_example_apps_files_show_the_structure():
-    assert build.variants() == ["dharma", "karma"]
+    assert build.variants() == ["dharma", "karma", "riddhi"]
     for v in build.variants():
         data = json.loads((build.ROOT / "variants" / v / "apps.example.json").read_text(encoding="utf-8"))
         assert data["name"] and data["hostApp"] and all({"name", "script"} <= set(a) or "wrapper" in a for a in data["apps"])
@@ -261,7 +261,7 @@ def test_a_variant_may_bring_its_own_shell_ui_and_without_one_chakras_stays(tmp_
 
 
 def test_plan_asks_for_all_or_one_unit_or_app_then_the_cli(monkeypatch):
-    monkeypatch.setattr(build, "variants", lambda: ["dharma", "karma"])
+    monkeypatch.setattr(build, "variants", lambda: ["dharma", "karma", "riddhi"])
     monkeypatch.setattr(build, "unit_apps", lambda u: ["Vani", "Mula"])
     for picks, expected in [([0, 1], (["dharma", "karma", "riddhi"], None, False)), ([2, 0, 0], (["karma"], None, True)), ([2, 1, 0], (["karma"], "Vani", True))]:
         answers, seen = iter(picks), []

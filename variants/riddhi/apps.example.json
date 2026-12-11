@@ -1,0 +1,9 @@
+{
+  "name": "Riddhi",
+  "hostApp": "Chakra",
+  "apps": [
+    {
+      "wrapper": "E:/Workspace/InternalTools/riddhi/scripts/chakra-build.py"
+    }
+  ]
+}

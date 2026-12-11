@@ -5,7 +5,8 @@ One Chakra build ships every variant here; you run each one separately as its ow
 | Variant | Application | Status |
 |---|---|---|
 | `dharma` | Dharma (internal tools) | current |
-| `karma` | Karma (product development tools) | temporary: same apps as Dharma |
+| `karma` | Karma (product development tools) | current |
+| `riddhi` | Riddhi (AI employee suite, with Dhi) | current |
 
 Each folder holds:
 
@@ -26,6 +27,7 @@ Each folder holds:
     python scripts/build.py --dev       # common CLI, every variant's apps, the shell
     <Chakra>/run-dharma.cmd             # dev: run Dharma
     <Chakra>/run-karma.cmd              # dev: run Karma
+    <Chakra>/run-riddhi.cmd             # dev: run Riddhi
 
 A release installs one Chakra with a Start-menu shortcut per variant (`Chakra.exe --variant=<name>`).
 
@@ -37,7 +39,7 @@ A release installs one Chakra with a Start-menu shortcut per variant (`Chakra.ex
 { "name": "Dharma", "hostApp": "Chakra", "apps": [ { "wrapper": "<full path of the wrapper's scripts/chakra-build.py>" } ] }
 ```
 
-Chakra runs the wrapper's script (`scripts/wrapper_build.py` does the work) and installs the apps it built. The wrapper builds its apps in parallel and keeps a build cache (`CHAKRA_BUILD_CACHE`, default `<temp>/chakra-build-cache`) keyed on each app's git commit and local changes, so an unchanged app is not rebuilt, and an app in two wrappers (Dharma and Riddhi share Arpana, Kaala, Mula, Rita, Yojana, Samanvaya) is built once. `CHAKRA_BUILD_JOBS` sets the parallelism (default 4). A wrapper's `includes` pulls in other wrappers: Karma includes Riddhi.
+Chakra runs the wrapper's script (`scripts/wrapper_build.py` does the work) and installs the apps it built. The wrapper builds its apps in parallel and keeps a build cache (`CHAKRA_BUILD_CACHE`, default `<temp>/chakra-build-cache`) keyed on each app's git commit and local changes, so an unchanged app is not rebuilt, and an app in two wrappers (Dharma and Riddhi share Arpana, Kaala, Mula, Rita, Yojana, Samanvaya) is built once. `CHAKRA_BUILD_JOBS` sets the parallelism (default 4). A wrapper's `includes` pulls in other wrappers.
 
 ## Own window UI (`shell`)
 
