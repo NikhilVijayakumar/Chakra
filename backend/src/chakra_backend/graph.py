@@ -169,6 +169,9 @@ def show(ctx, req: dict) -> dict:
         raise ChakraError("not_found", f"no view '{req.get('view')}'")
     kinds, rels = set(view["data"]["kinds"]), set(view["data"]["rels"])
     keep = {i for i, n in g.node.items() if n["kind"] in kinds}
+    if view["data"].get("open_only"):  # what is not finished, with the unfinished work's own dependencies for context
+        open_ = {i for i in keep if g.node[i]["state"] not in DONE}
+        keep = open_ | {d for i in open_ for d, r in g.out.get(i, []) if r == "depends_on" and d in keep}
     if req.get("node"):  # drill down: only what is near one node
         near = {_need(g, req["node"])} | set(g.walk(req["node"], rels, depth=2)) | set(g.walk(req["node"], rels, True, 2))
         keep &= near
