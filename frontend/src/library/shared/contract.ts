@@ -301,6 +301,7 @@ export const OPS = {
   'dhi.dashboard': ['dhi', 'dashboard'],
   'dhi.forecast': ['dhi', 'forecast'],
   'dhi.finance': ['dhi', 'finance'],
+  'dhi.hr': ['dhi', 'hr'],
   'dhi.auditList': ['dhi', 'audit-list'],
   'dhi.sheetsPush': ['dhi', 'sheets-push'],
   'dhi.recordList': ['dhi', 'record-list'],
