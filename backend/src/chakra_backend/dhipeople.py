@@ -10,10 +10,11 @@ ask HR for a retrospective of their project. Anything that changes the shared st
 from __future__ import annotations
 
 import json
+import re
 import time
 from datetime import date
 
-from . import dhi, harness, hr, qa, studio, vfs, workflows
+from . import change, dhi, evolve, harness, hr, qa, studio, vfs, workflows
 from .errors import ChakraError
 
 APP = "dhi"
@@ -26,6 +27,7 @@ SECTION_AREAS = {
     "finance": {"company", "strategy", "finance", "intelligence"},
     "legal": {"company", "legal", "licensing"},
     "funding": {"company", "strategy", "funding"},
+    "design": set(),  # the workforce design team reads the studio's own data through its tools, not the company's
 }
 REVIEWER = "Independent Reviewer"
 CHARTER = ("You advise; humans decide, authorize and act. Never claim that anything was filed, paid, signed, applied for or approved. "
@@ -155,14 +157,18 @@ def advise(ctx, req: dict) -> dict:
     who = workflows.assign_steps(steps, templates, studio.team_of(s, div))
     data = dhi._snapshot(ctx, SECTION_AREAS.get(wf["section"].lower(), {"company"}), scope)
     final = next((x["key"] for x in reversed(steps) if templates[x["taskTemplateId"]]["kind"] != "review"), steps[-1]["key"])
+    target = str(req.get("target") or (re.search(r"\bRT\d+\b", question) or [""])[0])  # the role a design workflow is about, named in the request or the question
+    final_format = next((t["output_schema"] for x in steps if x["key"] == final and "JSON" in (t := templates[x["taskTemplateId"]])["output_schema"]), FORMAT)  # the final step's own format is data
     done: dict[str, str] = {}
     reviews = []
     for step in steps:
         t, e = templates[step["taskTemplateId"]], who[step["key"]]
         upstream = "\n\n".join(f"## From {who[k]['name']}\n{done[k][:dhi.MAX_TEXT]}" for k in step["dependsOn"])
+        evidence = evolve.retrieve(s, None, studio._split(t["tools"]), {"target": target, "question": question})  # the tools the task's template names (tool rows: data)
         user = "\n\n".join(x for x in (
             f"Today is {date.today()}.", f"# Company data\n{data}", f"# Colleagues' work\n{upstream}" if upstream else "", f"# Question\n{question}",
-            f"# Your task\n{step.get('title') or t['title']}: {step.get('objective') or t['objective']}", FORMAT if step["key"] == final else "") if x)
+            f"# Evidence\n{evidence}" if evidence else "",
+            f"# Your task\n{step.get('title') or t['title']}: {step.get('objective') or t['objective']}", final_format if step["key"] == final else "") if x)
         done[step["key"]] = dhi.model_answer(ctx, _runtime(req, t), str(req.get("model") or ""), _persona(s, e, roles.get(e["role_template_id"], {})), user,
                                              bool(req.get("web")) and t["kind"] != "review")
         if t["kind"] == "review":
@@ -172,7 +178,22 @@ def advise(ctx, req: dict) -> dict:
     row = dhi.propose(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, **got}, advisor=who[final]["name"], scope=sorted(scope))["recommendation"]
     if reviews:
         row = dhi.save(ctx, "recommendations", row["id"], {**row, "review": "\n\n".join(reviews)[:dhi.MAX_TEXT]}, "workflow", "review")
-    return {"recommendation": row}
+    return {"recommendation": row} | _changes(ctx, done[final], row)
+
+
+def _changes(ctx, answer: str, rec: dict) -> dict:
+    """An answer with a `changes` list (the steps change.py knows) also becomes a studio change proposal for a person to approve. A bad list is said, not applied."""
+    m = re.search(r"\{.*\}", answer, re.S)
+    try:
+        steps = json.loads(m.group(0)).get("changes") if m else None
+    except ValueError:
+        return {}
+    if not steps:
+        return {}
+    try:
+        return {"proposalId": change.propose(ctx, {"title": rec["title"][:100], "steps": steps, "reason": rec["summary"][:500]})["proposalId"]}
+    except ChakraError as e:
+        return {"changesRefused": e.message}
 
 
 def review(ctx, req: dict) -> dict:

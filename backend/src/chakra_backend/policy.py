@@ -12,9 +12,9 @@ import json
 from .errors import ChakraError
 
 ACTIONS = ("view", "comment", "review", "edit", "approve_plan", "assign", "manage_members")  # what the code can ask `can` about
-KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
+KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset", "alignment")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
 SLOT_ACTIONS = ("create_tasks", "create_epics", "create_items")  # what a template slot's text may become in Yojana (`evolve.fill`); which slot does which is data
-TOOL_PRIMITIVES = ("rows", "content", "memory", "count", "graph")  # what a `tool` row can do (tools.py); the tools themselves are data
+TOOL_PRIMITIVES = ("rows", "content", "memory", "count", "graph", "align")  # what a `tool` row can do (tools.py); the tools themselves are data
 GRAPH_QUERIES = ("upstream", "downstream", "why_blocked", "neighbours")
 QUESTION_TYPES = ("bool", "choice", "text")  # mostly true/false and choices; a few typed answers
 DEFAULT_ACTIONS = ("view", "comment", "review")  # a member whose role lists no actions is a reviewer
@@ -65,6 +65,27 @@ DEFAULTS = [
     ("graph:workflows", "graph", "workflows", {"scope": "company", "source": {"content": "workflows"}, "node": {"kind": "workflow", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": []}),
     # analyses: a fixed metric (graph_analysis.METRICS) over the nodes of `kinds` joined by `rels`. `group_by` runs it once per target of that relation (a step's workflow); `min` keeps groups whose value is at least that; `only_kind` limits what is listed.
     # tools: read-only information for a brief or a template. `auto` tools go into every task's brief. {project} and {task.field} fill in; a list value means any of.
+    # tools for the design workflows (Dhi): the studio's own data about one role, named by `target` (a role template id)
+    ("tool:role_definition", "tool", "role_definition", {"title": "The role as defined", "description": "the role's goal, responsibility, perspective and skills", "primitive": "content", "content": "role_templates", "where": {"id": "{task.target}"},
+     "line": "{name} ({level}, {section}/{department}). Goal: {goal_template} Responsibility: {responsibility} Perspective: {rubric} Skills: {skill_ids}", "limit": 1}),
+    ("tool:role_tasks", "tool", "role_tasks", {"title": "The role's tasks as defined", "description": "each task template of the role", "primitive": "content", "content": "task_templates", "where": {"role_template_id": "{task.target}"},
+     "line": "- {title}: {objective} | Input: {input_spec} | Output: {output_schema} | Acceptance: {acceptance} | Validation: {validation_rules} | Skills: {skill_ids} | Tools: {tools}", "limit": 30, "max_chars": 12000}),
+    ("tool:skill_catalog", "tool", "skill_catalog", {"title": "Skills that exist", "description": "every skill by name", "primitive": "content", "content": "skills", "line": "- {name}: {description}", "limit": 80}),
+    ("tool:alignment", "tool", "alignment", {"title": "Where this role's persona, skills and tasks disagree", "description": "findings of the alignment checks", "primitive": "align", "where": {"roleId": "{task.target}"}, "line": "- [{severity}] {name}: {message}", "limit": 40}),
+    # alignment: the checks of alignment.py, switched on or off with their numbers and word lists
+    ("alignment:naming", "alignment", "naming", {"on": True, "rules": {
+        "role": {"pattern": "[A-Z][A-Za-z&'-]*( [A-Z&][A-Za-z&'-]*){1,4}", "say": "2 to 5 words, each starting with a capital, saying the work and the level of it (Thriller Pacing Editor, Logline Writer)."},
+        "task": {"pattern": "[A-Z][^.!?:]{3,80}", "say": "a short instruction starting with a verb, no full stop (Write the logline, Check every event follows from an earlier one)."},
+        "skill": {"pattern": "[a-z0-9]+(-[a-z0-9]+){0,4}", "say": "lower case words joined by hyphens, at most 5 (cause-and-effect-chain)."}}}),
+    ("alignment:no_validation", "alignment", "no_validation", {"on": True, "needs": ["json"]}),
+    ("alignment:no_acceptance", "alignment", "no_acceptance", {"on": True}),
+    ("alignment:skill_output_conflict", "alignment", "skill_output_conflict", {"on": True, "pairs": [{"skill_says": ["json"], "output_has": ["json", "{"]}]}),
+    ("alignment:skill_unused", "alignment", "skill_unused", {"on": True, "min": 1, "ignore": ["format", "json", "memory", "evidence"]}),
+    ("alignment:persona_task_gap", "alignment", "persona_task_gap", {"on": True, "min": 0.03}),
+    ("alignment:compound_task", "alignment", "compound_task", {"on": True, "max": 3}),
+    ("alignment:duplicate_templates", "alignment", "duplicate_templates", {"on": True, "min": 0.8}),
+    ("alignment:missing_responsibility", "alignment", "missing_responsibility", {"on": True}),
+    ("alignment:overlapping_roles", "alignment", "overlapping_roles", {"on": True, "min": 0.6}),
     # toolsets: which tools (and analysis groups) go to whom (toolsets.py); the most specific matching row first, an empty match is the default
     ("toolset:default", "toolset", "default", {"match": {}, "tools": ["upstream", "downstream", "blocked", "memory"], "analyses": [], "scope": "project", "max": 4}),
     ("toolset:qa", "toolset", "qa", {"match": {"kind": ["qa_check", "qa_review", "qa_signoff"]}, "tools": ["upstream", "feedback", "tasks"], "analyses": [], "scope": "project"}),
