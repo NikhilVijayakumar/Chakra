@@ -13,10 +13,10 @@
 - [~] 1.3b Genre research with freshness: done, `refresh_due` on every research and `market due` (missing, stale, soon, fresh per genre and release type). Left: notes output (research recommendations proposed as notes through `note propose`)
 - [x] 1.3d `feedback add|list|show|close` (copied module; the skills call it)
 - [x] 1.3c Project research for every product: `storyreader` (read only, KathaSutra's files in `<shared>/kathasutra`: plot documents and the comics/films/games/audio/novels folders of a plot; `KATHASUTRA_DATA` overrides) is now the default provider of `storyview`; `projectresearch` (target plot, comic, film-2d/3d, game-2d/3d, audio, novel; areas = story domains for the plot, workflow steps for a product) with the owner's comment in the prompt, a reply of findings, sources, gaps, implications and `SUGGEST` lines (area, kind adapt|knowledge, change, reason, example), a hard-limit check that stores a breaking suggestion as `blocked`, the owner's answer per suggestion (adopted, rejected, open) and the list of adopted ones. Commands `market project-research-prompt|add|list|show|decide|adopted`. 295 tests pass. Left: knowledge suggestions turned into new notes (needs a note-create path), KathaSutra reading `project-research-adopted` (3.x)
-- [ ] 1.4 `import-from-kathasutra` command
+- [x] 1.4 dropped: Naradasutra owns the creative and market data and starts from the kit's sample data (owner decision 2026-12-13), no import from KathaSutra
 ## 2. UI
-- [ ] 2.1 Naradasutra React app (prati, astra, Chakra theme and language), Creative direction screens moved
-- [ ] 2.2 Market screens moved, terminal scope `market` and manager agent
+- [~] 2.1 Creative direction tab in Naradasutra (layers, direction choices, skills; new version and lock). Left: layer documents, export, brief
+- [~] 2.2 Market research tab (due by genre and release, prompt, saved replies, add reply). Left: market projects, domain research, IP strategy, pitches, release workspace (tuned later)
 - [ ] 2.3 Replace the placeholder tile in `variants/karma/apps.json`
 ## 3. KathaSutra
 - [ ] 3.1 `creativeview` read-only reader and golden test; the 18 callers switched
