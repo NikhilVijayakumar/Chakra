@@ -1,0 +1,3 @@
+- [x] 1.1 `change.py`, proposal kind `change`; ran on a copy of the real Riddhi data (reject not-allowed table/field, unknown skill, duplicate skill, empty; approve applied add_skill, append and set).
+- [x] 1.2 `dhi.hr-gaps`; Dhi Fix gaps and Plans handle kind `change` (browser run on a copy).
+- [ ] 2.1 Approval by a person with the right Dharma role (stubbed in the test: the copy has no Dharma project); then tests, docs, archive.

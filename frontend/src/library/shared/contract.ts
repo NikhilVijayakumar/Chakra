@@ -302,6 +302,7 @@ export const OPS = {
   'dhi.forecast': ['dhi', 'forecast'],
   'dhi.finance': ['dhi', 'finance'],
   'dhi.hr': ['dhi', 'hr'],
+  'dhi.hr-gaps': ['dhi', 'hr-gaps'],
   'dhi.onboard': ['dhi', 'onboard'],
   'dhi.auditList': ['dhi', 'audit-list'],
   'dhi.sheetsPush': ['dhi', 'sheets-push'],
@@ -334,6 +335,8 @@ export const OPS = {
   'review.comment': ['review', 'comment'],
   'review.finish': ['review', 'finish'],
   'project.proposals': ['project', 'proposals'],
+  'change.propose': ['change', 'propose'],
+  'change.approve': ['change', 'approve'],
   'graph.groups': ['graph', 'groups'],
   'graph.rebuild': ['graph', 'rebuild'],
   'graph.show': ['graph', 'show'],
@@ -385,7 +388,7 @@ export const OPS = {
 } as const
 export type Op = keyof typeof OPS
 /** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
-export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.', 'insight.', 'handover.', 'policy.', 'review.', 'workflow.', 'template.', 'graph.']
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.', 'insight.', 'handover.', 'policy.', 'review.', 'workflow.', 'template.', 'graph.', 'change.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
   (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o === 'auth.local' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))

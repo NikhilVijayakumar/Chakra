@@ -98,6 +98,16 @@ def hr(ctx, req: dict) -> dict:
     return {"human": people(cctx, y, m, date.today()), "ai": workforce(ctx, y, m)}
 
 
+def gaps(ctx, req: dict) -> dict:
+    """The roles and task templates that have no skill, and the skills there are to give them (Dhi only)."""
+    dhi.actor_of(ctx, req)
+    sctx = studio.studio_ctx(ctx)
+    active = lambda r: str(r.get("status", "")).lower() in ("active", "")  # noqa: E731
+    return {"roles": [{"id": r["id"], "name": r["name"]} for r in studio._rows(sctx, "role_templates") if active(r) and not r["skill_ids"]],
+            "templates": [{"id": r["id"], "name": r["title"]} for r in studio._rows(sctx, "task_templates") if active(r) and not r["skill_ids"]],
+            "skills": [{"id": r["id"], "name": r["name"], "description": r["description"]} for r in studio._rows(sctx, "skills") if active(r)]}
+
+
 def onboard(ctx, req: dict) -> dict:
     """`{employeeId, apps?}`: a person gives an active employee access to Chakra and Rita and to the other apps named. Attendance follows: Rita lists every active employee."""
     actor = dhi.actor_of(ctx, req, human=True)
@@ -121,4 +131,4 @@ def onboard(ctx, req: dict) -> dict:
     return {"employeeId": who, "given": given}
 
 
-COMMANDS = {("dhi", "hr"): hr, ("dhi", "onboard"): onboard}
+COMMANDS = {("dhi", "hr"): hr, ("dhi", "hr-gaps"): gaps, ("dhi", "onboard"): onboard}
