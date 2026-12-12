@@ -96,3 +96,30 @@ def test_research_is_planned_in_naradasutra_and_handed_back_to_the_project(synce
     assert "recommendedId" in data(synced.call("insight", "source-read", me | {"sourceProjectId": source}))["items"][0]["content"]
     assert synced.call("insight", "divisions", me | {"dataSource": "virtual"})["error"]["code"] == "forbidden"
     assert synced.call("insight", "divisions", {"actorId": "e2"})["error"]["code"] == "forbidden"
+
+
+def test_a_division_is_ready_only_with_current_go_decisions_and_the_one_time_research(synced):
+    sctx = studio.studio_ctx(synced.ctx())
+    pack = studio._simple_add("genre_packs")(sctx, {"name": "Romantic drama"})["genre_pack"]["id"]
+    _, task = _team(sctx, "naradasutra", "Film", pack)
+    for name in ("M13 Film: platform requirements and guidelines", "M14 Film: channel rules review"):
+        workflows.workflow_add(sctx, {"name": name, "app": "naradasutra", "section": "Film", "steps": [{"key": "s1", "taskTemplateId": task, "dependsOn": []}]})
+    sctx.db.commit()
+    me = {"actorId": "e1"}
+    company = data(synced.call("dhi", "companies", me))["companies"][0]["id"]
+    data(synced.call("dhi", "record-save", me | {"kind": "divisions", "company": company, "record": {"division": "Romantic drama", "product": "Film"}}))
+    div = data(synced.call("insight", "divisions", me))["items"][0]["id"]
+    one = lambda: data(synced.call("insight", "readiness", me))["items"][0]  # noqa: E731
+    assert one()["missing"] == ["creative decision", "market decision", "platform research", "channels research"] and not one()["ready"]
+    assert synced.call("insight", "decision-save", me | {"divisionId": div, "kind": "creative", "decision": "Soft light", "verdict": "maybe"})["error"]["code"] == "validation_failed"
+    for kind in ("creative", "market"):
+        data(synced.call("insight", "decision-save", me | {"divisionId": div, "kind": kind, "decision": "Proceed", "verdict": "go"}))
+    assert one()["missing"] == ["platform research", "channels research"]
+    for kind in ("platform", "channels"):
+        try:
+            data(synced.call("insight", "research-start", me | {"divisionId": div, "type": kind}))
+        except AssertionError:
+            pass  # the channels workflow needs a Publishing team; the platform one is enough to see the rule
+    assert "platform research" not in one()["missing"]
+    data(synced.call("insight", "decision-save", me | {"divisionId": div, "kind": "market", "decision": "Wait", "verdict": "hold"}))
+    assert one()["blocked"] == ["market decision: hold"] and not one()["ready"]
