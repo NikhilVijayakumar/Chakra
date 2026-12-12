@@ -16,7 +16,7 @@ def _fmt(line: str, row: dict) -> str:
 
 
 def _where(spec: dict, p, task: dict | None) -> dict:
-    sub = {"{project}": p.id, **{"{task.%s}" % k: str(v) for k, v in (task or {}).items()}}
+    sub = {"{project}": p.id if p else "", **{"{task.%s}" % k: str(v) for k, v in (task or {}).items()}}
     out = {}
     for k, v in (spec.get("where") or {}).items():
         out[k] = [sub.get(x, x) for x in v] if isinstance(v, list) else sub.get(v, v)
@@ -54,10 +54,16 @@ def _graph(sctx, p, spec: dict, task: dict | None) -> list[str]:
 def run(sctx, p, spec: dict, task: dict | None = None) -> str:
     """The text one tool gives for a project (and task, for the graph tools); empty when there is nothing."""
     prim, limit = spec["primitive"], int(spec.get("limit") or 50)
-    if prim == "memory":
+    if p is None and prim in ("memory", "rows", "count", "graph"):  # Dhi's design workflows have no project: only the studio's own data
+        return ""
+    if prim == "align":
+        from . import alignment
+        where = _where(spec, p, task)
+        lines = [_fmt(spec["line"], f) for f in alignment.run(sctx, where.get("app", ""), where.get("roleId", ""))][:limit]
+    elif prim == "memory":
         from . import studiodocs
         return studiodocs.memory_read(sctx, {"projectId": p.id}).strip()
-    if prim == "rows":
+    elif prim == "rows":
         where = _where(spec, p, task)
         lines = [_fmt(spec["line"], r) for r in p.rows(spec["tab"]) if _match(r, where)][:limit]
     elif prim == "content":

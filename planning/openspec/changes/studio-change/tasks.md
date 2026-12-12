@@ -1,3 +1,7 @@
 - [x] 1.1 `change.py`, proposal kind `change`; ran on a copy of the real Riddhi data (reject not-allowed table/field, unknown skill, duplicate skill, empty; approve applied add_skill, append and set).
 - [x] 1.2 `dhi.hr-gaps`; Dhi Fix gaps and Plans handle kind `change` (browser run on a copy).
 - [ ] 2.1 Approval by a person with the right Dharma role (stubbed in the test: the copy has no Dharma project); then tests, docs, archive.
+- [x] 3.1 alignment checks run on a copy of the real studio (898 findings over 658 roles after tuning; thresholds are data).
+- [x] 3.2 add_role / add_template with naming rules enforced (refused: bad role, task, skill names, unknown tool, unknown skill, missing role ref; applied: skill, role and task in one approval).
+- [x] 3.3 `dhi advise` with evidence tools and a `changes` answer, run on a copy with the model stubbed: evidence reached every step, the final answer became a change proposal.
+- [ ] 3.4 Real run with a model (LM Studio or a harness) on one role; owner reads the result; tune the task text in Samanvaya. Run scripts/dhi_design_seed.py on the real data first.
