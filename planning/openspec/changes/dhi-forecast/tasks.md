@@ -1,0 +1,3 @@
+- [x] 1.1 `dhiforecast.py`, op `dhi.forecast`; ran on a copy of the real Riddhi data (SPRJ004: 45 open, pace 38.9 a day, held by 2 blocked sign-offs).
+- [x] 1.2 Dhi Forecast tab.
+- [ ] 2.1 Owner verification; then tests (pace window, held, no_pace, release match), docs, archive.

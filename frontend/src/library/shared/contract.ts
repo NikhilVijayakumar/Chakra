@@ -299,6 +299,7 @@ export const OPS = {
   'dhi.export': ['dhi', 'export'],
   'dhi.import': ['dhi', 'import'],
   'dhi.dashboard': ['dhi', 'dashboard'],
+  'dhi.forecast': ['dhi', 'forecast'],
   'dhi.auditList': ['dhi', 'audit-list'],
   'dhi.sheetsPush': ['dhi', 'sheets-push'],
   'dhi.recordList': ['dhi', 'record-list'],
