@@ -46,6 +46,16 @@ def _find(cctx, ref: str) -> tuple[str, dict]:
     return pid, task
 
 
+def _look(cctx, ref: str) -> tuple[str, dict]:
+    """The person's task wherever it is: a finished one has moved to the archive, and is still the answer to 'who did this'."""
+    pid, tid = _ref(ref)
+    for tab in ("Backlog", "Archive"):
+        task = next((t for t in projects._rows(cctx, pid, tab) if t["id"] == tid), None)
+        if task:
+            return pid, task
+    raise ChakraError("not_found", f"no human task '{ref}'")
+
+
 def create(ctx, req: dict) -> dict:
     """`{projectId, taskId}`: hand a Riddhi task to a person. Repeating it finds the human task already made."""
     sctx, cctx = _ctxs(ctx)
@@ -118,7 +128,7 @@ def chain(ctx, req: dict) -> dict:
     human = None
     if task.get("link_ref"):
         try:
-            human = _find(cctx, task["link_ref"])[1]
+            human = _look(cctx, task["link_ref"])[1]
         except ChakraError:
             human = {"dangling": True, "ref": task["link_ref"]}
     return {"task": task, "humanTask": human}
@@ -131,22 +141,48 @@ def _counts(ctx, pid: str) -> dict:
     return {"open": len(rows), "waiting": sum(t["status"] == "waiting_on_human" for t in rows), "blocked": sum(t["status"] == "blocked" for t in rows)}
 
 
+def _ai_project(sctx, name) -> dict:
+    proj = next((r for r in studio._rows(sctx, "studio_projects") if r["name"].strip().lower() == str(name or "").strip().lower()), None)
+    if not proj:
+        raise ChakraError("not_found", "no such project")
+    return proj
+
+
 def chains(ctx, req: dict) -> dict:
     """`{name}`: the AI tasks of the named project that have a person's task, with that task's state (Dhi only)."""
     sctx, cctx = _ctxs(ctx)
-    proj = next((r for r in studio._rows(sctx, "studio_projects") if r["name"].strip().lower() == str(req.get("name") or "").strip().lower()), None)
-    if not proj:
-        raise ChakraError("not_found", "no such project")
     out = []
-    for t in projects._rows(sctx, proj["id"], "Backlog"):
+    for t in projects._rows(sctx, _ai_project(sctx, req.get("name"))["id"], "Backlog"):
         if t.get("link_ref"):
             try:
-                h = _find(cctx, t["link_ref"])[1]
+                h = _look(cctx, t["link_ref"])[1]
                 human = {"title": h["title"], "status": h["status"], "assignee": h["assignee_id"], "blocker": h["blocker_reason"]}
             except ChakraError:
                 human = {"dangling": True}
             out.append({"taskId": t["id"], "title": t["title"], "status": t["status"], "human": human})
     return {"chains": out}
+
+
+def graph(ctx, req: dict) -> dict:
+    """`{name}`: each AI task handed to a person, the person's task, and the AI tasks that wait on the first one, as nodes and edges (Dhi only)."""
+    sctx, cctx = _ctxs(ctx)
+    tasks = projects._rows(sctx, _ai_project(sctx, req.get("name"))["id"], "Backlog")
+    nodes: dict[str, dict] = {}
+    edges: list[dict] = []
+    add = lambda i, kind, label, state: nodes.setdefault(i, {"id": i, "kind": kind, "label": label[:80], "state": state})  # noqa: E731
+    for t in (t for t in tasks if t.get("link_ref")):
+        a, h = f"ai:{t['id']}", f"human:{t['link_ref']}"
+        add(a, "ai_task", t["title"], t["status"])
+        try:
+            person = _look(cctx, t["link_ref"])[1]
+            add(h, "human_task", f"{person['title']} ({person['assignee_id'] or 'unassigned'})", person["status"])
+        except ChakraError:
+            add(h, "human_task", "the person's task is missing", "dangling")
+        edges.append({"from": h, "to": a, "rel": "handed_from"})  # an edge runs from what needs to what is needed: the graph draws the needed one first
+        for d in (d for d in tasks if t["id"] in str(d.get("depends_on") or "").split(";")):  # what is held back until the AI task is done
+            add(f"ai:{d['id']}", "ai_task", d["title"], d["status"])
+            edges.append({"from": f"ai:{d['id']}", "to": h, "rel": "waits_for"})
+    return {"layout": "layers", "nodes": list(nodes.values()), "edges": edges}
 
 
 def projects_list(ctx, req: dict) -> dict:
@@ -160,4 +196,4 @@ def projects_list(ctx, req: dict) -> dict:
                          for k in sorted({*ai, *human})]}
 
 
-COMMANDS = {("handover", "chains"): chains, ("handover", "projects"): projects_list, ("handover", "create"): create, ("handover", "complete"): complete, ("handover", "decline"): decline, ("handover", "chain"): chain}
+COMMANDS = {("handover", "chains"): chains, ("handover", "graph"): graph, ("handover", "projects"): projects_list, ("handover", "create"): create, ("handover", "complete"): complete, ("handover", "decline"): decline, ("handover", "chain"): chain}

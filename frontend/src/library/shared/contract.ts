@@ -324,6 +324,7 @@ export const OPS = {
   'handover.complete': ['handover', 'complete'],
   'handover.decline': ['handover', 'decline'],
   'handover.chains': ['handover', 'chains'],
+  'handover.graph': ['handover', 'graph'],
   'review.start': ['review', 'start'],
   'review.heartbeat': ['review', 'heartbeat'],
   'review.pause': ['review', 'pause'],
