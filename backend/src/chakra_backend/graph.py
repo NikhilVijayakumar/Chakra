@@ -148,9 +148,9 @@ def _need(g: G, nid: str) -> str:
 def _g(ctx, req: dict, company: bool = True) -> G:
     """The graph of a project, built from its tables now (it is cheap, so it is never stale); the company part is built once, when missing."""
     project = str(req.get("projectId") or "")
+    if (company or not project) and not _db(ctx).execute("SELECT 1 FROM graph_node WHERE scope='company' LIMIT 1").fetchone():
+        rebuild(ctx, {"scope": "company"})
     if project:
-        if company and not _db(ctx).execute("SELECT 1 FROM graph_node WHERE scope='company' LIMIT 1").fetchone():
-            rebuild(ctx, {"scope": "company"})
         rebuild(ctx, {"scope": project})
     return G(ctx, project, company)
 
@@ -181,6 +181,14 @@ def show(ctx, req: dict) -> dict:
     nodes = [_line(g.node[i]) for i in sorted(keep) if i in used or len(keep) <= limit][:limit]
     return {"view": view["name"], "layout": view["data"].get("layout", "layers"), "nodes": nodes, "edges": [e for e in edges if e["from"] in {n["id"] for n in nodes} and e["to"] in {n["id"] for n in nodes}],
             "views": [v["name"] for v in policy.rows(db, "view", "")]}
+
+
+def groups(ctx, req: dict) -> dict:
+    """`{kind, rel}`: the nodes of a company-wide kind that others point at over `rel`, with how many do (divisions and their members), biggest first."""
+    _g(ctx, {})
+    rows = _db(ctx).execute("SELECT n.id, n.label, n.state, COUNT(*) AS n FROM graph_edge e JOIN graph_node n ON n.id=e.dst WHERE e.scope='company' AND e.rel=? AND n.kind=? GROUP BY n.id ORDER BY n DESC, n.label",
+                            (str(req.get("rel") or ""), str(req.get("kind") or ""))).fetchall()
+    return {"groups": [{"id": r["id"], "label": r["label"], "state": r["state"], "count": r["n"]} for r in rows]}
 
 
 def query(ctx, req: dict) -> dict:
@@ -333,4 +341,4 @@ def analyze(ctx, req: dict) -> dict:
                         "avgMapChars": round(sum(r["mapChars"] for r in ctxrows) / len(ctxrows)) if ctxrows else 0, "largest": sorted(ctxrows, key=lambda r: -r["directChars"])[:5]}}
 
 
-COMMANDS = {("graph", "rebuild"): rebuild, ("graph", "show"): show, ("graph", "query"): query, ("graph", "analyze"): analyze}
+COMMANDS = {("graph", "groups"): groups, ("graph", "rebuild"): rebuild, ("graph", "show"): show, ("graph", "query"): query, ("graph", "analyze"): analyze}
