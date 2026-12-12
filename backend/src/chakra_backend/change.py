@@ -1,7 +1,7 @@
 """Changes to the AI employees' own setup, proposed by anyone and applied only when a person approves (same decision as a workflow change).
 
 A change is a list of steps from a fixed set: `set` (fields of one role, task template or employee), `append` (one skill or tool onto a list field),
-`add_skill` (a new skill) and `hire` (one more employee in a division). Which tables and fields may be changed is `ALLOWED` below: a security boundary, so code.
+`add_skill` (a new skill), `add_output_template` (a shared output structure) and `hire` (one more employee in a division). Which tables and fields may be changed is `ALLOWED` below: a security boundary, so code.
 `add_role` and `add_template` make a new role with its tasks (skills by name; `ref` names a new role for later steps); names must follow the `naming` rules (alignment.py).
 Nothing is written while proposing; every step is checked then, and again when applied, so a stale proposal fails whole instead of half-applying.
 """
@@ -114,6 +114,13 @@ def _plan(sctx, steps) -> list[tuple]:
             if bad:
                 raise ChakraError("validation_failed", f"no tool '{bad[0]}'")
             out.append(("template", "task_templates", {**rec, "roleRef": ref or "", "roleId": rid or "", "tools": _list(s.get("tools")), "skills": _names(s.get("skills"), skills_by_name, new_skills)}))
+        elif op == "add_output_template":
+            name = _text(s.get("name"), "name")
+            if any(r["name"].lower() == name.lower() for r in policy.rows(sctx.db, "template")):
+                raise ChakraError("validation_failed", f"an output template named '{name}' exists")
+            data = {"sections": s.get("sections"), **({"tools": _list(s["tools"])} if s.get("tools") else {}), **({"skills": _list(s["skills"])} if s.get("skills") else {})}
+            policy.check(sctx.db, "template", data)
+            out.append(("otemplate", "", {"name": name, "data": data}))
         elif op == "hire":
             studio._get(sctx, "divisions", str(s.get("divisionId") or ""), "division")
             if s.get("roleRef") not in refs:
@@ -146,6 +153,8 @@ def approve(ctx, req: dict) -> dict:
             studio._simple_add("task_templates")(sctx, {"roleTemplateId": made.get(rec["roleRef"]) or rec["roleId"], "title": rec["title"], "objective": rec["objective"], "inputSpec": rec["inputSpec"],
                                                         "outputSchema": rec["outputSchema"], "acceptance": rec["acceptance"], "validationRules": rec["validationRules"], "skillIds": sk(rec["skills"]),
                                                         "tools": rec["tools"], "source": "design"})
+        elif kind == "otemplate":
+            policy.save(sctx, {"kind": "template", "name": rec["name"], "data": rec["data"], "dataSource": "virtual"})
         elif kind == "hire":
             studio.employee_hire(sctx, {"actorId": actor, "divisionId": rec["divisionId"], "roleTemplateId": made.get(rec["roleRef"]) or rec["roleTemplateId"]})
         else:

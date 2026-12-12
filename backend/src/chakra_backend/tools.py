@@ -60,6 +60,10 @@ def run(sctx, p, spec: dict, task: dict | None = None) -> str:
         from . import alignment
         where = _where(spec, p, task)
         lines = [_fmt(spec["line"], f) for f in alignment.run(sctx, where.get("app", ""), where.get("roleId", ""))][:limit]
+    elif prim == "policy":
+        from . import policy
+        lines = [_fmt(spec["line"], {"name": r["name"], **{k: v for k, v in r["data"].items() if isinstance(v, (str, int))}, "headings": ", ".join(x["heading"] for x in r["data"].get("sections", []) if isinstance(x, dict))})
+                 for r in policy.rows(sctx.db, spec["kind"])][:limit]
     elif prim == "memory":
         from . import studiodocs
         return studiodocs.memory_read(sctx, {"projectId": p.id}).strip()
