@@ -11,10 +11,13 @@ import json
 from collections import defaultdict
 from datetime import date
 
-from . import dhi, graph_analysis, handover, studio
+from . import dhi, graph_analysis, handover, studio, writes
+from . import db as dbm
+from .errors import ChakraError
 
 AWAY = ("leave", "absent", "loss of pay")
 LONG_DAY_H = 12.0  # hours one person logs in a day before it is flagged
+DEFAULT_APPS = ("Chakra", "Rita")  # every employee needs these; any other app is asked for
 SHOW = 5  # days or items named per person; the rest are counted
 
 
@@ -95,4 +98,27 @@ def hr(ctx, req: dict) -> dict:
     return {"human": people(cctx, y, m, date.today()), "ai": workforce(ctx, y, m)}
 
 
-COMMANDS = {("dhi", "hr"): hr}
+def onboard(ctx, req: dict) -> dict:
+    """`{employeeId, apps?}`: a person gives an active employee access to Chakra and Rita and to the other apps named. Attendance follows: Rita lists every active employee."""
+    actor = dhi.actor_of(ctx, req, human=True)
+    _, cctx = handover._ctxs(ctx)
+    who = str(req.get("employeeId") or "")
+    if not any(e["id"] == who and str(e.get("status", "")).lower() == "active" for e in dbm.effective_rows(cctx.db, cctx.registry.get("employees"))):
+        raise ChakraError("not_found", f"no active employee '{who}'")
+    apps = {a["name"].strip().lower(): a for a in dbm.effective_rows(cctx.db, cctx.registry.get("apps")) if str(a.get("status", "")).lower() == "active"}
+    content = cctx.registry.get("app_employees")
+    have = {r["app_id"] for r in dbm.effective_rows(cctx.db, content, {"employee_id": who}) if str(r.get("status", "")).lower() == "active"}
+    given = []
+    for name in dict.fromkeys([*DEFAULT_APPS, *map(str, req.get("apps") or [])]):
+        app = apps.get(name.strip().lower())
+        if not app:
+            raise ChakraError("validation_failed", f"no active app '{name}'")
+        if app["id"] not in have:
+            writes.store(cctx, content, {"employee_id": who, "app_id": app["id"], "status": "active"})
+            given.append(app["name"])
+    dhi.log(ctx, actor, "onboard", f"employee/{who}", ", ".join(given) or "nothing new")
+    dhi.db(ctx).commit()
+    return {"employeeId": who, "given": given}
+
+
+COMMANDS = {("dhi", "hr"): hr, ("dhi", "onboard"): onboard}
