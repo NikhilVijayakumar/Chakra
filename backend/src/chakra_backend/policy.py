@@ -99,7 +99,8 @@ DEFAULTS = [
     ("analysis:reporting_loops", "analysis", "employees who report to each other in a loop", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "cycles", "top": 10}),
     ("analysis:teams", "analysis", "clusters of employees and divisions", {"scope": "company", "kinds": ["employee", "division"], "rels": ["reports_to", "member_of"], "metric": "communities", "top": 10}),
     ("analysis:go_betweens", "analysis", "employees most work and reporting passes through", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "bottlenecks", "top": 10}),
-    ("view:work", "view", "work", {"kinds": ["task", "output"], "rels": ["depends_on", "produces"], "layout": "layers"}),
+    ("view:work", "view", "work", {"kinds": ["task"], "rels": ["depends_on"], "layout": "layers", "open_only": True}),  # unfinished tasks and what they wait on: the part a person acts on
+    ("view:everything", "view", "everything", {"kinds": ["task", "output"], "rels": ["depends_on", "produces"], "layout": "layers"}),
     ("view:planning", "view", "planning", {"kinds": ["milestone", "epic", "story", "task"], "rels": ["in", "implements"], "layout": "layers"}),
     ("view:people", "view", "people", {"kinds": ["employee", "division", "task"], "rels": ["reports_to", "member_of", "assigned_to"], "layout": "layers"}),
     ("view:workflow", "view", "workflow", {"kinds": ["step", "workflow", "template"], "rels": ["depends_on", "of", "uses"], "layout": "layers", "scope": "company"}),
