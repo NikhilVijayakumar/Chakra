@@ -19,3 +19,6 @@ Dhi's HR checks find AI employees missing a skill, a template or an owner, and p
 - `change.py` steps `add_role` and `add_template` (skills by name, `ref` for a role added earlier in the same change); names must follow the naming rules.
 - `dhi advise` reads each step's evidence from the template's tools, takes `target` (or an `RT…` id in the question), uses the final step's own output format when it is JSON, and turns a `changes` list in the final answer into a change proposal.
 - `scripts/dhi_design_seed.py`: Dhi's Design team (Persona Designer, Template Expert, Alignment Reviewer, Workforce Design Lead) and the workflows "Design a role" and "Improve a role". The prompts, rules, structure and examples are task-template text: edit them in Samanvaya.
+
+## Added: shared output templates
+Output templates (policy `template` rows) and tools are the shared part; personas and task objectives stay per role. Tool primitive `policy` (row kind) and tool `output_templates` show the design team what exists; change step `add_output_template` adds one (checked by `policy.check`, the same rules as saving). The design prompts (`SHARE`) tell the team to reuse a template/tool for same-shaped tasks (QA, brainstorm, backlog, epic, story, sprint) and never copy a persona.

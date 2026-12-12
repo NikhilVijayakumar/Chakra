@@ -22,15 +22,19 @@ LIMIT = " You propose; a person approves. Never apply a change yourself."
 
 NAMES = ("Names follow the studio's rules: a ROLE is 2 to 5 words each starting with a capital, saying the work and its level (Thriller Pacing Editor); a TASK is a short instruction "
          "starting with a verb and no full stop (Write the logline); a SKILL is lower case words joined by hyphens, at most 5 (cause-and-effect-chain). A person's name is given by the studio.")
+SHARE = ("Reuse what already exists, but never copy a persona. Output templates and tools are shared: when a task has the same shape as others (QA and review, brainstorming, backlog, epic, story or sprint planning, "
+         "research, populating a backstory), use an existing output template and tool from the evidence, or if none fits propose one with add_output_template so the next role can use it. "
+         "The persona and the task's objective stay specific to this role: a different person with their own goal, perspective and wording, because depth comes from that, not from the shared shape.")
 PERSONA = ("Design the persona like the best person in the world at this work. Say who that is in one line (the real-world expert it is modelled on) and what makes them excellent. "
            "GOAL: the outcome they own, as 3 to 5 numbered imperative steps a small model can follow. RESPONSIBILITY: what they own and what they do not own, so no other role overlaps. "
            "PERSPECTIVE (backstory): their experience, the standards they hold, the habits that make their work reliable, and what they never do. Specific beats grand: no 'passionate expert'. "
-           "For each line, be able to say why it makes the work better.")
+           "For each line, be able to say why it makes the work better. " + SHARE)
 TASKS = ("Define every task the role does. For each task give: TITLE (a verb phrase); OBJECTIVE (what to do in numbered steps; name the skills and tools the persona uses and say why each helps); "
          "INPUT (exactly what the task is given); OUTPUT (the exact structure, then one worked example); ACCEPTANCE (how anyone can tell it is good enough); VALIDATION (what code can check). "
          "One job per task: if it does two things, make two tasks. A task a small model can do in one answer is the goal.")
 CHANGES = ('Then give "changes": the steps that make this real. Steps, in order: {"op":"add_skill","name":"","description":""} for each skill that does not exist yet; '
            '{"op":"add_role","ref":"r","name":"","section":"","department":"","level":"specialist","app":"","goalTemplate":"","responsibility":"","rubric":"<the perspective>","skills":["skill-name"]}; '
+           'then, for each shared structure that does not exist yet, {"op":"add_output_template","name":"<the shape, not the role: Review findings, Brainstorm options, Epic plan>","sections":[{"heading":"","static":"","slot":true}]}; '
            'then one {"op":"add_template","roleRef":"r","title":"","objective":"","inputSpec":"","outputSchema":"<structure plus example>","acceptance":"","validationRules":"","skills":["skill-name"],"tools":["alignment"]} per task. '
            'To improve an existing role instead, give {"op":"set","table":"role_templates","id":"RT004","fields":{"goal_template":""}} or {"op":"set","table":"task_templates","id":"TT001","fields":{"objective":""}} '
            'or {"op":"append","table":"role_templates","id":"RT004","field":"skill_ids","value":"SK001"}. ' + NAMES)
@@ -40,15 +44,14 @@ FINAL = ('Answer with one JSON object with the string keys title, summary, evide
 # section roles: (role, responsibility, [(task title, kind, tools, objective, input, output, acceptance)])
 TEAM = [
     ("Persona Designer", "Design an AI employee's persona and tasks so a small model does excellent, reliable work.", [
-        ("Design the persona and its tasks", "", "role_definition;role_tasks;skill_catalog;alignment",
+        ("Design the persona and its tasks", "", "role_definition;role_tasks;skill_catalog;alignment;output_templates",
          PERSONA + " " + TASKS + " " + NAMES + " If the question names an existing role, start from its definition and its findings and change only what is wrong.",
          "The question, and the evidence on the role if it exists.", "A persona (goal, responsibility, perspective) and a list of tasks, each with the fields above.",
          "Every line of the persona is specific and says why it helps; every task has structure and an example.")]),
     ("Template Expert", "Make each task's expected output structured, checkable and shared wherever the same shape recurs.", [
-        ("Improve the tasks' templates", "", "role_tasks;alignment;skill_catalog",
+        ("Improve the tasks' templates", "", "role_tasks;alignment;skill_catalog;output_templates",
          "Read the persona designer's tasks. For each: is the output a fixed structure with an example a small model can copy? Can code validate it? Does the objective say which skill and tool to use and why? "
-         "Is any task two jobs? Does the same step shape appear in other roles (brainstorm, pick one, research, populate a backstory, plan a sprint, review)? If so say which shared template it should use instead of a new one. "
-         "Rewrite only what is weak. " + NAMES, "The persona designer's work and the evidence.", "The improved tasks, each with what you changed and why.",
+         "Is any task two jobs? " + SHARE + " Name the shared output template and tools each task should use, or the new one to add. Rewrite only what is weak. " + NAMES, "The persona designer's work and the evidence.", "The improved tasks, each with what you changed and why.",
          "Each task has a structure, an example, acceptance and something code can check.")]),
     ("Alignment Reviewer", "Find where the persona, skills, tasks and expected outputs disagree or confuse.", [
         ("Check the design for conflicts", "review", "alignment;role_definition;role_tasks",

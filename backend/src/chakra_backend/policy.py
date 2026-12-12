@@ -14,7 +14,7 @@ from .errors import ChakraError
 ACTIONS = ("view", "comment", "review", "edit", "approve_plan", "assign", "manage_members")  # what the code can ask `can` about
 KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset", "alignment")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
 SLOT_ACTIONS = ("create_tasks", "create_epics", "create_items")  # what a template slot's text may become in Yojana (`evolve.fill`); which slot does which is data
-TOOL_PRIMITIVES = ("rows", "content", "memory", "count", "graph", "align")  # what a `tool` row can do (tools.py); the tools themselves are data
+TOOL_PRIMITIVES = ("rows", "content", "memory", "count", "graph", "align", "policy")  # what a `tool` row can do (tools.py); the tools themselves are data
 GRAPH_QUERIES = ("upstream", "downstream", "why_blocked", "neighbours")
 QUESTION_TYPES = ("bool", "choice", "text")  # mostly true/false and choices; a few typed answers
 DEFAULT_ACTIONS = ("view", "comment", "review")  # a member whose role lists no actions is a reviewer
@@ -72,6 +72,7 @@ DEFAULTS = [
      "line": "- {title}: {objective} | Input: {input_spec} | Output: {output_schema} | Acceptance: {acceptance} | Validation: {validation_rules} | Skills: {skill_ids} | Tools: {tools}", "limit": 30, "max_chars": 12000}),
     ("tool:skill_catalog", "tool", "skill_catalog", {"title": "Skills that exist", "description": "every skill by name", "primitive": "content", "content": "skills", "line": "- {name}: {description}", "limit": 80}),
     ("tool:alignment", "tool", "alignment", {"title": "Where this role's persona, skills and tasks disagree", "description": "findings of the alignment checks", "primitive": "align", "where": {"roleId": "{task.target}"}, "line": "- [{severity}] {name}: {message}", "limit": 40}),
+    ("tool:output_templates", "tool", "output_templates", {"title": "Shared output templates that exist", "description": "each output template and the headings it gives an answer", "primitive": "policy", "kind": "template", "line": "- {name}: {headings}", "limit": 60}),
     # alignment: the checks of alignment.py, switched on or off with their numbers and word lists
     ("alignment:naming", "alignment", "naming", {"on": True, "rules": {
         "role": {"pattern": "[A-Z][A-Za-z&'-]*( [A-Z&][A-Za-z&'-]*){1,4}", "say": "2 to 5 words, each starting with a capital, saying the work and the level of it (Thriller Pacing Editor, Logline Writer)."},
@@ -181,11 +182,8 @@ def list_(ctx, req: dict) -> dict:
     return {"items": [x for k in KINDS for x in rows(db, k, str(req.get("scope") or ""))]}
 
 
-def save(ctx, req: dict) -> dict:
-    db, kind = _db(ctx, req), req.get("kind")
-    data, name = req.get("data"), str(req.get("name") or "").strip()
-    if kind not in KINDS or not name or not isinstance(data, dict):
-        raise ChakraError("validation_failed", "a rule needs a kind, a name and data")
+def check(db, kind: str, data: dict) -> None:
+    """The rules a row of a kind must follow, before it is saved (also used to check a proposed change without saving it)."""
     if kind == "questionnaire":
         qs = data.get("questions")
         if not isinstance(qs, list) or not qs or any(not isinstance(q, dict) or not q.get("text") or q.get("type") not in QUESTION_TYPES for q in qs):
@@ -208,7 +206,7 @@ def save(ctx, req: dict) -> dict:
                 raise ChakraError("validation_failed", "a placeholder source is `ai`, `task:<field>` or `tool:<name>`")
     if kind == "tool":
         prim = data.get("primitive")
-        if prim not in TOOL_PRIMITIVES or (prim in ("rows", "count") and not data.get("tab")) or (prim == "content" and not data.get("content")) or (prim == "graph" and data.get("query") not in GRAPH_QUERIES):
+        if prim not in TOOL_PRIMITIVES or (prim in ("rows", "count") and not data.get("tab")) or (prim == "content" and not data.get("content")) or (prim == "graph" and data.get("query") not in GRAPH_QUERIES) or (prim == "policy" and data.get("kind") not in KINDS):
             raise ChakraError("validation_failed", f"a tool has a primitive of {', '.join(TOOL_PRIMITIVES)} with its tab, content or graph query ({', '.join(GRAPH_QUERIES)})")
     if kind == "toolset":
         known = {r["name"] for r in rows(db, "tool")}
@@ -217,6 +215,14 @@ def save(ctx, req: dict) -> dict:
             raise ChakraError("validation_failed", f"a toolset has `match` (template, role, kind, section, level, department), `tools` from {', '.join(sorted(known))} and a scope of project or company")
     if kind == "checklist" and not isinstance(data.get("match"), dict):
         raise ChakraError("validation_failed", "a checklist item needs `match` (titleHas, roleHas or stage words) and a `suggest` text")
+
+
+def save(ctx, req: dict) -> dict:
+    db, kind = _db(ctx, req), req.get("kind")
+    data, name = req.get("data"), str(req.get("name") or "").strip()
+    if kind not in KINDS or not name or not isinstance(data, dict):
+        raise ChakraError("validation_failed", "a rule needs a kind, a name and data")
+    check(db, kind, data)
     scope = str(req.get("scope") or "")
     rid = str(req.get("id") or f"{kind}:{scope or 'default'}:{name.lower().replace(' ', '-')}")
     rows(db, kind)  # seed first, so a save cannot be undone by the seeding
