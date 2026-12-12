@@ -1,0 +1,214 @@
+"""Rules as data: which tasks need a person, what a notice says, what a review asks. Edited in Samanvaya (`policy.save`), read by the code.
+
+Roles are not here: a project's roles live in its own Roles tab in Yojana (Dharma's and Riddhi's separately), each with the `actions` it allows.
+The code knows only the ACTIONS it can check. Every binding (a handover rule, a message template, a questionnaire) is a row in `policy`, one table in each
+database. A row with `scope` set to a project id overrides the default (`scope` empty) for that project. Defaults are seeded once with fixed ids;
+editing or deleting them is a data change. A new action needs code once; who may do it, and what is said, never does.
+"""
+from __future__ import annotations
+
+import json
+
+from .errors import ChakraError
+
+ACTIONS = ("view", "comment", "review", "edit", "approve_plan", "assign", "manage_members")  # what the code can ask `can` about
+KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
+SLOT_ACTIONS = ("create_tasks", "create_epics", "create_items")  # what a template slot's text may become in Yojana (`evolve.fill`); which slot does which is data
+TOOL_PRIMITIVES = ("rows", "content", "memory", "count", "graph")  # what a `tool` row can do (tools.py); the tools themselves are data
+GRAPH_QUERIES = ("upstream", "downstream", "why_blocked", "neighbours")
+QUESTION_TYPES = ("bool", "choice", "text")  # mostly true/false and choices; a few typed answers
+DEFAULT_ACTIONS = ("view", "comment", "review")  # a member whose role lists no actions is a reviewer
+ASPECTS = ("Strategy", "Operations", "Commercial and Publishing", "Marketing", "Technology and R&D", "Finance", "Legal and Compliance", "Funding", "Director", "Review", "Status update")
+HUMAN_KINDS = ("vani_evidence", "vani_repair_evidence")  # they ask for a result id only a person has
+
+DEFAULTS = [
+    ("handover:human-runtime", "handover", "a task that runs on a human", {"field": "runtimes", "equals": "human"}),
+    ("handover:person-only-kinds", "handover", "kinds only a person can do", {"field": "kind", "in": list(HUMAN_KINDS)}),
+    ("notice:blocked", "notice", "blocked", {"text": "{n} task(s) in {project} are blocked: {tasks}"}),
+    ("notice:waiting_on_human", "notice", "waiting_on_human", {"text": "{n} task(s) in {project} need you: {tasks}"}),
+    ("notice:review_ready", "notice", "review_ready", {"text": "{n} task(s) in {project} are ready for your review: {tasks}"}),
+    ("notice:approved", "notice", "approved", {"text": "Approved in {project}: {tasks}"}),
+    ("notice:rejected", "notice", "rejected", {"text": "Rejected in {project}: {tasks}"}),
+    ("questionnaire:general", "questionnaire", "general", {"anchor": "none", "questions": [
+        {"text": "Does it meet the brief?", "type": "bool"},
+        {"text": "Could it be used as it is?", "type": "bool"},
+        {"text": "Overall quality", "type": "choice", "options": ["poor", "fair", "good", "excellent"]},
+        {"text": "What should change first?", "type": "text"}]}),
+    ("difficulty:weights", "difficulty", "weights", {"failed": 40, "retry": 20, "cutOff": 15, "warning": 5, "confusion": 5, "hard": 50}),
+    ("checklist:brainstorm", "checklist", "brainstorming", {"match": {"titleHas": ["brainstorm", "ideate"]}, "suggest": "Add a brainstorming step before the plan, so the ideas are consolidated first."}),
+    ("checklist:plan", "checklist", "planning", {"match": {"titleHas": ["plan"]}, "suggest": "Add a planning step that follows the plan template."}),
+    ("checklist:review", "checklist", "review", {"match": {"titleHas": ["review", "audit", "qa", "verify"]}, "suggest": "Add a review or audit step after the work it checks."}),
+    ("checklist:creative", "checklist", "creative team", {"match": {"roleHas": ["creative"], "titleHas": ["creative"]}, "suggest": "Involve the creative team: add a step for a creative role."}),
+    ("checklist:marketing", "checklist", "marketing", {"match": {"roleHas": ["marketing"], "titleHas": ["marketing", "publish"]}, "suggest": "Add a marketing or publishing step so the product reaches its audience."}),
+    # graph builders: one row turns table rows into nodes and edges. `to` names a field; `list` splits it on ; or ,. A project kind's id is kind:project/value; `global` drops the project.
+    ("graph:tasks", "graph", "tasks", {"source": {"tab": "Backlog"}, "node": {"kind": "task", "id": "{id}", "label": "{title}", "state": "{status}"}, "edges": [
+        {"rel": "depends_on", "to": "{depends_on}", "list": True, "kind": "task"}, {"rel": "assigned_to", "to": "{assignee_id}", "kind": "employee", "global": True},
+        {"rel": "implements", "to": "{item_id}", "kind": "story"}, {"rel": "produces", "to": "{output_ref}", "kind": "output"}, {"rel": "uses_template", "to": "{task_template_id}", "kind": "template", "global": True}]}),
+    ("graph:archive", "graph", "finished tasks", {"source": {"tab": "Archive"}, "node": {"kind": "task", "id": "{id}", "label": "{title}", "state": "{status}"}, "edges": [
+        {"rel": "depends_on", "to": "{depends_on}", "list": True, "kind": "task"}, {"rel": "assigned_to", "to": "{assignee_id}", "kind": "employee", "global": True}]}),
+    ("graph:stories", "graph", "stories", {"source": {"tab": "Items"}, "node": {"kind": "story", "id": "{id}", "label": "{title}", "state": "{status}"}, "edges": [
+        {"rel": "in", "to": "{epic_id}", "kind": "epic"}]}),
+    ("graph:epics", "graph", "epics", {"source": {"tab": "Epics"}, "node": {"kind": "epic", "id": "{id}", "label": "{title}", "state": "{status}"}, "edges": [
+        {"rel": "in", "to": "{milestone_id}", "kind": "milestone"}]}),
+    ("graph:milestones", "graph", "milestones", {"source": {"tab": "Milestones"}, "node": {"kind": "milestone", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": []}),
+    ("graph:artifacts", "graph", "outputs", {"source": {"artifacts": True}, "node": {"kind": "output", "id": "{path}", "label": "{path}", "state": "v{version}"}, "edges": []}),
+    ("graph:employees", "graph", "employees", {"scope": "company", "source": {"content": "virtual_employees"}, "node": {"kind": "employee", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": [
+        {"rel": "reports_to", "to": "{reports_to}", "kind": "employee", "global": True}, {"rel": "member_of", "to": "{division_id}", "kind": "division", "global": True}, {"rel": "has_role", "to": "{role_template_id}", "kind": "role", "global": True}]}),
+    ("graph:divisions", "graph", "divisions", {"scope": "company", "source": {"content": "divisions"}, "node": {"kind": "division", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": []}),
+    ("graph:steps", "graph", "workflow steps", {"scope": "company", "source": {"content": "workflows", "each": "steps"}, "node": {"kind": "step", "id": "{parent_id}/{key}", "label": "{key}", "state": ""}, "edges": [
+        {"rel": "depends_on", "to": "{parent_id}/{dependsOn}", "field": "dependsOn", "kind": "step", "global": True}, {"rel": "of", "to": "{parent_id}", "kind": "workflow", "global": True},
+        {"rel": "uses", "to": "{taskTemplateId}", "kind": "template", "global": True}]}),
+    ("graph:templates", "graph", "task templates", {"scope": "company", "source": {"content": "task_templates"}, "node": {"kind": "template", "id": "{id}", "label": "{title}", "state": "{status}"}, "edges": [{"rel": "for_role", "to": "{role_template_id}", "kind": "role", "global": True}, {"rel": "has_skill", "to": "{skill_ids}", "field": "skill_ids", "list": True, "kind": "skill", "global": True}]}),
+    ("graph:roles", "graph", "role templates", {"scope": "company", "source": {"content": "role_templates"}, "node": {"kind": "role", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": [{"rel": "has_skill", "to": "{skill_ids}", "field": "skill_ids", "list": True, "kind": "skill", "global": True}]}),
+    ("graph:skills", "graph", "skills", {"scope": "company", "source": {"content": "skills"}, "node": {"kind": "skill", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": []}),
+    ("graph:feedback", "graph", "feedback", {"scope": "company", "source": {"content": "feedback"}, "node": {"kind": "feedback", "id": "{id}", "label": "{text}", "state": "{status}"}, "edges": [{"rel": "about_template", "to": "{task_template_id}", "kind": "template", "global": True}, {"rel": "about_role", "to": "{role_template_id}", "kind": "role", "global": True}, {"rel": "about_employee", "to": "{employee_id}", "kind": "employee", "global": True}]}),
+    ("graph:workflows", "graph", "workflows", {"scope": "company", "source": {"content": "workflows"}, "node": {"kind": "workflow", "id": "{id}", "label": "{name}", "state": "{status}"}, "edges": []}),
+    # analyses: a fixed metric (graph_analysis.METRICS) over the nodes of `kinds` joined by `rels`. `group_by` runs it once per target of that relation (a step's workflow); `min` keeps groups whose value is at least that; `only_kind` limits what is listed.
+    # tools: read-only information for a brief or a template. `auto` tools go into every task's brief. {project} and {task.field} fill in; a list value means any of.
+    # toolsets: which tools (and analysis groups) go to whom (toolsets.py); the most specific matching row first, an empty match is the default
+    ("toolset:default", "toolset", "default", {"match": {}, "tools": ["upstream", "downstream", "blocked", "memory"], "analyses": [], "scope": "project", "max": 4}),
+    ("toolset:qa", "toolset", "qa", {"match": {"kind": ["qa_check", "qa_review", "qa_signoff"]}, "tools": ["upstream", "feedback", "tasks"], "analyses": [], "scope": "project"}),
+    ("toolset:audit", "toolset", "audit", {"match": {"kind": ["audit", "audit_report"]}, "tools": ["upstream", "feedback", "counts"], "analyses": ["fit"], "scope": "company"}),
+    ("toolset:hr", "toolset", "hr", {"match": {"kind": ["hr_evidence", "hr_report"]}, "tools": ["feedback", "counts"], "analyses": ["fit"], "scope": "company"}),
+    ("toolset:director", "toolset", "director", {"match": {"level": ["director", "head", "owner"]}, "tools": ["counts", "tasks", "blocked", "downstream", "upstream", "feedback"], "analyses": ["fit"], "scope": "company", "max": 8}),
+    ("tool:epics", "tool", "epics", {"description": "epics of the project", "primitive": "rows", "tab": "Epics", "line": "- {title}: {goal}", "limit": 60}),
+    ("tool:stories", "tool", "stories", {"description": "stories of the project", "primitive": "rows", "tab": "Items", "line": "- {title}", "limit": 80}),
+    ("tool:tasks", "tool", "tasks", {"description": "tasks of the project and their state", "primitive": "rows", "tab": "Backlog", "line": "- {title} ({status})", "limit": 80}),
+    ("tool:feedback", "tool", "feedback", {"description": "feedback still to act on", "primitive": "content", "content": "feedback", "where": {"project_id": "{project}", "status": ["open", "in_progress"]}, "line": "- {text}", "limit": 30}),
+    ("tool:memory", "tool", "memory", {"description": "the project's memory", "primitive": "memory"}),
+    ("tool:counts", "tool", "counts", {"description": "tasks by state", "primitive": "count", "tab": "Backlog", "by": "status"}),
+    ("tool:upstream", "tool", "upstream", {"description": "work upstream of this task", "primitive": "graph", "query": "upstream", "skip_direct": True, "min": 3, "auto": True, "title": "Work upstream of this task (one line each; the direct dependencies are given in full below)", "line": "- {label} ({state}) {output}", "max_chars": 3500}),
+    ("tool:downstream", "tool", "downstream", {"description": "work that waits on this task", "primitive": "graph", "query": "downstream", "line": "- {label} ({state})", "max_chars": 2000}),
+    ("tool:blocked", "tool", "blocked", {"description": "what holds this task up", "primitive": "graph", "query": "why_blocked", "line": "- {label} ({state}): {why}", "max_chars": 2000}),
+    # fit: is the setup right for the work, before any feedback? (group "fit": graph.metrics with {group: "fit"})
+    ("analysis:fit_roles_no_skills", "analysis", "roles with no skills", {"group": "fit", "scope": "company", "kinds": ["role", "skill"], "rels": ["has_skill"], "metric": "isolated", "only_kind": "role", "top": 30}),
+    ("analysis:fit_templates_no_skills", "analysis", "task templates with no skills", {"group": "fit", "scope": "company", "kinds": ["template", "skill"], "rels": ["has_skill"], "metric": "isolated", "only_kind": "template", "top": 30}),
+    ("analysis:fit_unused_skills", "analysis", "skills no role or template uses", {"group": "fit", "scope": "company", "kinds": ["role", "template", "skill"], "rels": ["has_skill"], "metric": "isolated", "only_kind": "skill", "top": 30}),
+    ("analysis:fit_feedback_by_template", "analysis", "task templates with the most feedback", {"group": "fit", "scope": "company", "kinds": ["feedback", "template"], "rels": ["about_template"], "metric": "most_connected", "only_kind": "template", "top": 10}),
+    ("analysis:fit_feedback_by_role", "analysis", "roles with the most feedback", {"group": "fit", "scope": "company", "kinds": ["feedback", "role"], "rels": ["about_role"], "metric": "most_connected", "only_kind": "role", "top": 10}),
+    ("analysis:fit_feedback_by_employee", "analysis", "employees with the most feedback", {"group": "fit", "scope": "company", "kinds": ["feedback", "employee"], "rels": ["about_employee"], "metric": "most_connected", "only_kind": "employee", "top": 10}),
+    ("analysis:fit_role_mismatch", "analysis", "tasks given to an employee whose role is not the template's role", {"group": "fit", "scope": "project", "kinds": ["task", "employee", "template", "role"], "rels": ["assigned_to", "uses_template", "has_role", "for_role"], "metric": "role_mismatch", "top": 30}),
+    ("analysis:workflow_depth", "analysis", "longest chain of steps in a workflow", {"scope": "company", "kinds": ["step"], "rels": ["depends_on"], "metric": "longest_path", "group_by": "of", "top": 10}),
+    ("analysis:workflow_endpoints", "analysis", "workflows with more than one final step", {"scope": "company", "kinds": ["step"], "rels": ["depends_on"], "metric": "sources", "group_by": "of", "min": 2, "top": 20}),
+    ("analysis:workflow_cycles", "analysis", "workflows whose steps wait on each other in a loop", {"scope": "company", "kinds": ["step"], "rels": ["depends_on"], "metric": "cycles", "group_by": "of", "min": 1, "top": 20}),
+    ("analysis:unused_templates", "analysis", "task templates no workflow step uses", {"scope": "company", "kinds": ["template", "step"], "rels": ["uses"], "metric": "isolated", "only_kind": "template", "top": 30}),
+    ("analysis:shared_templates", "analysis", "task templates used by the most steps", {"scope": "company", "kinds": ["template", "step"], "rels": ["uses"], "metric": "most_connected", "only_kind": "template", "top": 10}),
+    ("analysis:reporting_depth", "analysis", "longest reporting line", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "longest_path", "top": 10}),
+    ("analysis:span_of_control", "analysis", "employees with the most direct reports", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "most_connected", "top": 10}),
+    ("analysis:no_manager", "analysis", "employees nobody they report to", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "sinks", "top": 30}),
+    ("analysis:reporting_loops", "analysis", "employees who report to each other in a loop", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "cycles", "top": 10}),
+    ("analysis:teams", "analysis", "clusters of employees and divisions", {"scope": "company", "kinds": ["employee", "division"], "rels": ["reports_to", "member_of"], "metric": "communities", "top": 10}),
+    ("analysis:go_betweens", "analysis", "employees most work and reporting passes through", {"scope": "company", "kinds": ["employee"], "rels": ["reports_to"], "metric": "bottlenecks", "top": 10}),
+    ("view:work", "view", "work", {"kinds": ["task", "output"], "rels": ["depends_on", "produces"], "layout": "layers"}),
+    ("view:planning", "view", "planning", {"kinds": ["milestone", "epic", "story", "task"], "rels": ["in", "implements"], "layout": "layers"}),
+    ("view:people", "view", "people", {"kinds": ["employee", "division", "task"], "rels": ["reports_to", "member_of", "assigned_to"], "layout": "layers"}),
+    ("view:workflow", "view", "workflow", {"kinds": ["step", "workflow", "template"], "rels": ["depends_on", "of", "uses"], "layout": "layers", "scope": "company"}),
+    *((f"aspect:{a.lower().replace(' ', '-')}", "aspect", a, {}) for a in ASPECTS),
+    ("roleset:default", "roleset", "default", {"roles": [
+        {"name": "Editor", "actions": ["view", "comment", "review", "edit", "approve_plan", "assign"]},
+        {"name": "Reviewer", "actions": ["view", "comment", "review", "approve_plan"]},
+        {"name": "Viewer", "actions": ["view"]}]}),
+]
+
+
+def rows(db, kind: str, scope: str = "") -> list[dict]:
+    """The rows of one kind for a scope, the project's own first, then the defaults. Seeds the defaults the first time."""
+    db.executemany("INSERT OR IGNORE INTO policy (id, scope, kind, name, data) VALUES (?, '', ?, ?, ?)", [(i, k, n, json.dumps(d)) for i, k, n, d in DEFAULTS])
+    got = db.execute("SELECT id, scope, kind, name, data FROM policy WHERE kind=? AND scope IN (?, '') ORDER BY scope DESC, name", (kind, scope)).fetchall()
+    return [{"id": r["id"], "scope": r["scope"], "kind": r["kind"], "name": r["name"], "data": json.loads(r["data"])} for r in got]
+
+
+def actions_of(db, project_id: str, role: str) -> set[str]:
+    """What a role may do in a project: the `actions` of that role's row in the project's Roles tab (Yojana); a role that lists none is a reviewer."""
+    for r in db.execute("SELECT data FROM project_rows WHERE project_id=? AND tab='Roles' AND is_deleted=0", (project_id,)):
+        d = json.loads(r["data"])
+        if d.get("name", "").lower() == (role or "").lower() and d.get("actions"):
+            return {a for a in d["actions"].split(";") if a}
+    return set(DEFAULT_ACTIONS)
+
+
+def can(db, project_id: str, role: str, action: str) -> bool:
+    return action in actions_of(db, project_id, role)
+
+
+def needs_person(db, task: dict) -> bool:
+    """Does any handover rule match the task? A rule names a task field and what it must equal (or be one of)."""
+    for r in rows(db, "handover"):
+        d, v = r["data"], str(task.get(r["data"].get("field", ""), ""))
+        if ("equals" in d and v == d["equals"]) or ("in" in d and v in d["in"]):
+            return True
+    return False
+
+
+def template(db, event: str) -> str:
+    """The notice text for an event (`blocked:<kind>` uses `blocked`)."""
+    base = event.split(":")[0]
+    found = [r for r in rows(db, "notice") if r["name"] == base]
+    return found[0]["data"].get("text", "") if found else "{n} task(s) in {project}: {tasks}"
+
+
+# ---- the operations Samanvaya uses
+def _db(ctx, req: dict):
+    from . import studio
+    return studio.studio_db(ctx) if req.get("dataSource") == "virtual" else studio.company(ctx)
+
+
+def list_(ctx, req: dict) -> dict:
+    db = _db(ctx, req)
+    return {"items": [x for k in KINDS for x in rows(db, k, str(req.get("scope") or ""))]}
+
+
+def save(ctx, req: dict) -> dict:
+    db, kind = _db(ctx, req), req.get("kind")
+    data, name = req.get("data"), str(req.get("name") or "").strip()
+    if kind not in KINDS or not name or not isinstance(data, dict):
+        raise ChakraError("validation_failed", "a rule needs a kind, a name and data")
+    if kind == "questionnaire":
+        qs = data.get("questions")
+        if not isinstance(qs, list) or not qs or any(not isinstance(q, dict) or not q.get("text") or q.get("type") not in QUESTION_TYPES for q in qs):
+            raise ChakraError("validation_failed", f"a questionnaire needs questions with text and a type of {', '.join(QUESTION_TYPES)}")
+    if kind == "roleset":
+        rs = data.get("roles")
+        if not isinstance(rs, list) or not rs or any(not isinstance(r, dict) or not r.get("name") or not isinstance(r.get("actions"), list) or set(r["actions"]) - set(ACTIONS) for r in rs):
+            raise ChakraError("validation_failed", f"a role set needs roles with a name and actions from {', '.join(ACTIONS)}")
+    if kind == "template" and (not isinstance(data.get("sections"), list) or not data["sections"] or any(not isinstance(s, dict) or not s.get("heading") for s in data["sections"])):
+        raise ChakraError("validation_failed", "a template needs sections, each with a heading")
+    if kind == "template" and any(s.get("action") and s["action"] not in SLOT_ACTIONS for s in data["sections"]):
+        raise ChakraError("validation_failed", f"a slot action is one of {', '.join(SLOT_ACTIONS)}")
+    if kind == "template":
+        known = {r["name"] for r in rows(db, "tool")}
+        if set(data.get("tools") or []) - known:
+            raise ChakraError("validation_failed", f"template tools are from {', '.join(sorted(known))}")
+        for ph in (data.get("placeholders") or {}).values():
+            src = str((ph or {}).get("source", "ai"))
+            if src != "ai" and not (src.startswith("task:") and len(src) > 5) and not (src.startswith("tool:") and src[5:] in known):
+                raise ChakraError("validation_failed", "a placeholder source is `ai`, `task:<field>` or `tool:<name>`")
+    if kind == "tool":
+        prim = data.get("primitive")
+        if prim not in TOOL_PRIMITIVES or (prim in ("rows", "count") and not data.get("tab")) or (prim == "content" and not data.get("content")) or (prim == "graph" and data.get("query") not in GRAPH_QUERIES):
+            raise ChakraError("validation_failed", f"a tool has a primitive of {', '.join(TOOL_PRIMITIVES)} with its tab, content or graph query ({', '.join(GRAPH_QUERIES)})")
+    if kind == "toolset":
+        known = {r["name"] for r in rows(db, "tool")}
+        match = data.get("match")
+        if not isinstance(match, dict) or set(match) - {"template", "role", "kind", "section", "level", "department"} or set(data.get("tools") or []) - known or data.get("scope", "project") not in ("project", "company"):
+            raise ChakraError("validation_failed", f"a toolset has `match` (template, role, kind, section, level, department), `tools` from {', '.join(sorted(known))} and a scope of project or company")
+    if kind == "checklist" and not isinstance(data.get("match"), dict):
+        raise ChakraError("validation_failed", "a checklist item needs `match` (titleHas, roleHas or stage words) and a `suggest` text")
+    scope = str(req.get("scope") or "")
+    rid = str(req.get("id") or f"{kind}:{scope or 'default'}:{name.lower().replace(' ', '-')}")
+    rows(db, kind)  # seed first, so a save cannot be undone by the seeding
+    db.execute("INSERT OR REPLACE INTO policy (id, scope, kind, name, data) VALUES (?,?,?,?,?)", (rid, scope, kind, name, json.dumps(data)))
+    db.commit()
+    return {"id": rid}
+
+
+def delete(ctx, req: dict) -> dict:
+    db = _db(ctx, req)
+    done = db.execute("DELETE FROM policy WHERE id=?", (str(req.get("id") or ""),)).rowcount
+    db.commit()
+    if not done:
+        raise ChakraError("not_found", "no such rule")
+    return {"deleted": True}
+
+
+COMMANDS = {("policy", "list"): list_, ("policy", "save"): save, ("policy", "delete"): delete}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import sys
 import time
@@ -115,9 +116,27 @@ def serve() -> int:
     return create_application(default_context, name="chakra").run(persistent=True)
 
 
+def ask_main(argv: list[str]) -> int:
+    """`chakra ask <what> [words] [--project P] [--task T]`: plain text for an AI employee that can run commands (see ask.py)."""
+    flags, words = {}, []
+    it = iter(argv)
+    for a in it:
+        if a in ("--project", "--task"):
+            flags[a[2:]] = next(it, "")
+        else:
+            words.append(a)
+    req = {"verb": words[0] if words else "help", "args": words[1:], "projectId": flags.get("project") or os.environ.get("CHAKRA_PROJECT", ""),
+           "taskId": flags.get("task") or os.environ.get("CHAKRA_TASK", "")}
+    out, code = run(["ask", "run"], json.dumps(req))
+    sys.stdout.write((out["data"]["text"] if out["ok"] else "error: " + out["error"]["message"]) + "\n")
+    return code
+
+
 def main() -> None:
     if sys.argv[1:] == ["--persistent"]:
         sys.exit(serve())
+    if sys.argv[1:2] == ["ask"]:
+        sys.exit(ask_main(sys.argv[2:]))
     out, code = run(sys.argv[1:], "" if sys.stdin.isatty() else sys.stdin.read())
     sys.stdout.write(json.dumps(out))
     sys.exit(code)

@@ -1,0 +1,163 @@
+"""AI to human to AI: a task that needs a person waits in Riddhi and becomes a self-contained task in the Dharma project of the same name.
+
+The two stores (Riddhi's studio database, Dharma's company database) are linked only by `link_ref`, an opaque id each side keeps for the other:
+`<project>:<task>`. A Dharma user sees the packet below and nothing of the AI project. This runs in the backend, which may open both stores;
+the apps never do. See planning change human-ai-handover-and-review.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+from datetime import date
+
+from . import db as dbm
+from . import policy, projects, studio, studioprojects, writes
+from .errors import ChakraError
+
+PACKET = ("objective", "acceptance", "output_schema")  # what the person needs to know; inputs and the AI's own notes stay in Riddhi
+
+
+def _ctxs(ctx):
+    """(studio context, company context) from either one."""
+    s = studio.studio_ctx(ctx)
+    return dataclasses.replace(s, space=studioprojects.STUDIO), dataclasses.replace(s, db=s.cdb, cdb=None, space=projects.COMPANY)
+
+
+def _project(cctx, name: str) -> dict:
+    rows = dbm.effective_rows(cctx.db, cctx.registry.get("projects"))
+    row = next((r for r in rows if r["name"].strip().lower() == name.strip().lower() and projects._is_active(r)), None)
+    if not row:
+        raise ChakraError("project_missing", f"no Dharma project named '{name}': a human must approve creating it first")
+    return row
+
+
+def _ref(ref: str) -> tuple[str, str]:
+    pid, _, tid = str(ref or "").partition(":")
+    if not pid or not tid:
+        raise ChakraError("validation_failed", "not a handover reference")
+    return pid, tid
+
+
+def _find(cctx, ref: str) -> tuple[str, dict]:
+    pid, tid = _ref(ref)
+    task = next((t for t in projects._rows(cctx, pid, "Backlog") if t["id"] == tid), None)
+    if not task:
+        raise ChakraError("not_found", f"no human task '{ref}'")
+    return pid, task
+
+
+def create(ctx, req: dict) -> dict:
+    """`{projectId, taskId}`: hand a Riddhi task to a person. Repeating it finds the human task already made."""
+    sctx, cctx = _ctxs(ctx)
+    p = studioprojects._p(sctx, req)
+    task = p.need("Backlog", req.get("taskId"), "task in the backlog")
+    if task["status"] == "waiting_on_human" and task.get("link_ref"):
+        return {"taskId": task["id"], "humanTaskRef": task["link_ref"], "created": False}
+    proj = _project(cctx, p.row["name"])
+    packet = "\n\n".join(x for x in (task["title"], *(task.get(c, "") for c in PACKET)) if x)[:4000]
+    tid = projects._next(cctx, proj["id"], "T", "Backlog", "Archive")
+    row = {c: "" for c in projects.BACKLOG} | {"id": tid, "title": task["title"][:200], "description": packet, "status": "todo", "created_by": "dhi",
+                                                 "created_at": date.fromtimestamp(ctx.now()).isoformat(), "link_ref": f"{p.id}:{task['id']}", "review_sheet": task.get("review_sheet", "")}
+    projects._put(cctx, proj["id"], "Backlog", row)
+    ref = f"{proj['id']}:{tid}"
+    studioprojects.task_update(sctx, {"projectId": p.id, "taskId": task["id"], "record": {"status": "waiting_on_human", "link_ref": ref}})
+    return {"taskId": task["id"], "humanTaskRef": ref, "created": True}
+
+
+def _may_act(cctx, pid: str, actor: str, action: str) -> None:
+    """The role's permissions are data (policy.py). The project's creator may do anything; a caller with no actor is the backend itself."""
+    if not actor:
+        return
+    proj = next((r for r in dbm.effective_rows(cctx.db, cctx.registry.get("projects")) if r["id"] == pid), None)
+    member = next((m for m in projects._pm(cctx, pid) if m["employee_id"] == actor and projects._active(m)), None)
+    if not (proj and (proj["creator_id"] == actor or member)):
+        raise ChakraError("forbidden", "you are not a member of this project")
+    if proj["creator_id"] == actor:
+        return
+    role = next((r["name"] for r in projects._rows(cctx, pid, "Roles") if r["id"] == member.get("role_id")), "")
+    if not policy.can(cctx.db, pid, role, action):
+        raise ChakraError("forbidden", f"your role may not {action.replace('_', ' ')} here")
+
+
+def complete(ctx, req: dict) -> dict:
+    """`{humanTaskRef, result, actorId?}`: the person finished. The result goes back to Riddhi as a feedback row and the AI task can run again."""
+    sctx, cctx = _ctxs(ctx)
+    actor = str(req.get("actorId") or "")
+    pid, task = _find(cctx, req.get("humanTaskRef"))
+    _may_act(cctx, pid, actor, "review")
+    result = str(req.get("result") or "").strip()[:4000]
+    done = {**task, "status": "done", "review_done": "yes", "completed_at": date.fromtimestamp(ctx.now()).isoformat()}
+    projects._put(cctx, pid, "Archive", done, commit=False)
+    projects._put(cctx, pid, "Backlog", task, deleted=True, commit=False)
+    cctx.db.commit()
+    spid, stid = _ref(task["link_ref"])
+    p = studioprojects._p(sctx, {"projectId": spid}, write=False)
+    ai = p.need("Backlog", stid, "task in the backlog")
+    if result and p.row.get("division_id"):  # an operational project has no app: its verdict stays on the task
+        fid = writes.next_id(sctx.db, sctx.registry.get("feedback"))
+        app = studio._get(sctx, "divisions", p.row["division_id"], "division")["app"]
+        studio._save(sctx, "feedback", {"id": fid, "app": app, "project_id": spid, "task_id": stid, "source": "human", "author": actor or "owner",
+                                        "text": result, "status": "submitted", "created_at": date.fromtimestamp(ctx.now()).isoformat()})
+    studioprojects.task_update(sctx, {"projectId": spid, "taskId": ai["id"], "record": {"status": "todo", "review_done": "yes"}})
+    return {"taskId": stid, "status": "todo"}
+
+
+def decline(ctx, req: dict) -> dict:
+    """`{humanTaskRef, reason, actorId?}`: the person cannot do it. The human task is blocked (the trigger tells Dhi's users); the AI task keeps waiting."""
+    _, cctx = _ctxs(ctx)
+    pid, task = _find(cctx, req.get("humanTaskRef"))
+    _may_act(cctx, pid, str(req.get("actorId") or ""), "review")
+    projects._put(cctx, pid, "Backlog", {**task, "status": "blocked", "blocker_kind": "human", "blocker_reason": str(req.get("reason") or "declined")[:500]})
+    return {"recorded": True}
+
+
+def chain(ctx, req: dict) -> dict:
+    """`{projectId, taskId}`: the AI task with its human task (Dhi only)."""
+    sctx, cctx = _ctxs(ctx)
+    task = studioprojects._p(sctx, req, write=False).need("Backlog", req.get("taskId"), "task in the backlog")
+    human = None
+    if task.get("link_ref"):
+        try:
+            human = _find(cctx, task["link_ref"])[1]
+        except ChakraError:
+            human = {"dangling": True, "ref": task["link_ref"]}
+    return {"task": task, "humanTask": human}
+
+
+def _counts(ctx, pid: str) -> dict:
+    """Open tasks of one project by status, and how many are blocked (counts only: the detail stays in the project's own app)."""
+    rows = [json.loads(r[0]) for r in ctx.db.execute("SELECT data FROM project_rows WHERE project_id=? AND tab='Backlog' AND is_deleted=0", (pid,))]
+    rows = [t for t in rows if t["status"] != "done"]
+    return {"open": len(rows), "waiting": sum(t["status"] == "waiting_on_human" for t in rows), "blocked": sum(t["status"] == "blocked" for t in rows)}
+
+
+def chains(ctx, req: dict) -> dict:
+    """`{name}`: the AI tasks of the named project that have a person's task, with that task's state (Dhi only)."""
+    sctx, cctx = _ctxs(ctx)
+    proj = next((r for r in studio._rows(sctx, "studio_projects") if r["name"].strip().lower() == str(req.get("name") or "").strip().lower()), None)
+    if not proj:
+        raise ChakraError("not_found", "no such project")
+    out = []
+    for t in projects._rows(sctx, proj["id"], "Backlog"):
+        if t.get("link_ref"):
+            try:
+                h = _find(cctx, t["link_ref"])[1]
+                human = {"title": h["title"], "status": h["status"], "assignee": h["assignee_id"], "blocker": h["blocker_reason"]}
+            except ChakraError:
+                human = {"dangling": True}
+            out.append({"taskId": t["id"], "title": t["title"], "status": t["status"], "human": human})
+    return {"chains": out}
+
+
+def projects_list(ctx, req: dict) -> dict:
+    """Every project of both suites, matched by name (Dhi only). A side that does not exist yet is null."""
+    sctx, cctx = _ctxs(ctx)
+    ai = {r["name"].strip().lower(): r for r in studio._rows(sctx, "studio_projects")}
+    human = {r["name"].strip().lower(): r for r in dbm.effective_rows(cctx.db, cctx.registry.get("projects"))}
+    return {"projects": [{"name": (ai.get(k) or human[k])["name"],
+                          "riddhi": {"id": ai[k]["id"], "status": ai[k]["status"], **_counts(sctx, ai[k]["id"])} if k in ai else None,
+                          "dharma": {"id": human[k]["id"], "status": human[k]["status"], **_counts(cctx, human[k]["id"])} if k in human else None}
+                         for k in sorted({*ai, *human})]}
+
+
+COMMANDS = {("handover", "chains"): chains, ("handover", "projects"): projects_list, ("handover", "create"): create, ("handover", "complete"): complete, ("handover", "decline"): decline, ("handover", "chain"): chain}

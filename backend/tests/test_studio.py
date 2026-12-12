@@ -711,7 +711,7 @@ def test_run_when_lm_studio_is_down_logs_and_returns_the_task(st, monkeypatch):
     out = call(st, "task-run", {"projectId": pid, "taskId": task["id"]})
     assert not out["ok"] and "cannot reach the local model server" in out["error"]["message"]
     row = next(t for t in call(st, "task-list", {"projectId": pid, "scope": "all"})["data"]["tasks"] if t["id"] == task["id"])
-    assert row["status"] == "todo"
+    assert row["status"] == "blocked" and row["blocker_kind"] == "ai_unavailable"  # a failed model run blocks the task; the next run tries again
     assert call(st, "worklog-list", {"projectId": pid})["data"]["entries"][0]["outcome"] == "failed"
 
 

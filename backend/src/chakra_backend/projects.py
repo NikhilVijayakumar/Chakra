@@ -16,15 +16,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-from . import appfeatures, writes
+from . import appfeatures, policy, writes
 from . import db as dbm
 from . import sync as sync_mod
 from .errors import ChakraError
 
 FEATURE = "projects"
-BACKLOG = ["id", "title", "description", "role_id", "assignee_id", "estimate_h", "priority", "sprint_id", "status", "created_by", "created_at"]
+BACKLOG = ["id", "title", "description", "role_id", "assignee_id", "estimate_h", "priority", "sprint_id", "status", "created_by", "created_at",
+           "progress", "blocker_reason", "blocker_kind", "review_ready", "review_done", "link_ref", "review_sheet"]  # review_sheet: the questionnaire this task is reviewed with (a policy row name, set by the workflow step); the five before it: the app-to-Dhi contract; link_ref is the other suite's opaque task id
 TABS = {
-    "Roles": ["id", "name"],
+    "Roles": ["id", "name", "actions"],  # actions: what the role allows, `;`-separated (policy.ACTIONS); empty means a reviewer
     "Members": ["employee_id", "role_id"],
     "Sprints": ["id", "name", "start", "end", "goal", "status"],
     "Backlog": BACKLOG,
@@ -33,10 +34,11 @@ TABS = {
 }
 KEY = {"Members": "employee_id"}
 PUSH_ORDER = ["Archive", "Roles", "Members", "Sprints", "Backlog", "TimeLog"]  # a completed task is appended to Archive before it leaves Backlog
-STATUSES = ("todo", "doing", "blocked", "done")
+BLOCKER_KINDS = ("human", "ai_unavailable", "other")  # why a task is blocked; ai_unavailable (any reason the AI cannot work) clears on its own
+STATUSES = ("todo", "doing", "blocked", "waiting_on_human", "done")
 REASONS = ("completed", "on_hold", "abandoned")
 ALLOCATION = (25, 100)  # percent of a person's time given to one project
-TASK_EDIT = ("title", "description", "role_id", "assignee_id", "estimate_h", "priority", "status")
+TASK_EDIT = ("title", "description", "role_id", "assignee_id", "estimate_h", "priority", "status", "progress", "blocker_reason", "blocker_kind", "review_ready", "review_done", "link_ref", "review_sheet")
 
 
 @dataclass(frozen=True)
@@ -527,9 +529,24 @@ def role_add(ctx, req: dict) -> dict:
     p = P(ctx, req, manager=True)
     name = _text(req, "name", limit=60)
     _unique_role(p, name)
-    rec = {"id": _next(ctx, p.id, "R", "Roles"), "name": name}
+    rec = {"id": _next(ctx, p.id, "R", "Roles"), "name": name, "actions": _actions(req)}
     p.put("Roles", rec)
     return {"role": rec}
+
+
+def _actions(req: dict) -> str:
+    got = req.get("actions") or []
+    bad = [a for a in got if a not in policy.ACTIONS]
+    if not isinstance(got, list) or bad:
+        raise ChakraError("validation_failed", f"actions must be a list of: {', '.join(policy.ACTIONS)}")
+    return ";".join(dict.fromkeys(got))
+
+
+def role_set_actions(ctx, req: dict) -> dict:
+    p = P(ctx, req, manager=True)
+    cur = p.need("Roles", req.get("roleId"), "role")
+    p.put("Roles", {**cur, "actions": _actions(req)})
+    return {"role": {**cur, "actions": _actions(req)}}
 
 
 def role_rename(ctx, req: dict) -> dict:
@@ -653,6 +670,19 @@ def _task_fields(p: P, rec: dict, cur: dict | None = None) -> dict:
         if rec["status"] not in STATUSES:
             raise ChakraError("validation_failed", f"status must be one of {', '.join(STATUSES)}")
         out["status"] = rec["status"]
+    if "progress" in rec:
+        v = _text(rec, "progress", required=False)
+        out["progress"] = str(int(_num(v, "progress", low=0, high=100))) if v else ""
+    if "blocker_kind" in rec:
+        if rec["blocker_kind"] and rec["blocker_kind"] not in BLOCKER_KINDS:
+            raise ChakraError("validation_failed", f"blocker_kind must be one of {', '.join(BLOCKER_KINDS)}")
+        out["blocker_kind"] = rec["blocker_kind"] or ""
+    for col in ("blocker_reason", "link_ref", "review_sheet"):
+        if col in rec:
+            out[col] = _text(rec, col, required=False, limit=500)
+    for col in ("review_ready", "review_done"):
+        if col in rec:
+            out[col] = "yes" if str(rec[col]).lower() in ("yes", "true", "1") else ""
     extra = _sp(p.ctx).task_fields
     return out | (extra(p, rec, cur) if extra else {})
 
@@ -844,7 +874,7 @@ def report_sprint(ctx, req: dict) -> dict:
 COMMANDS = {
     ("project", "list"): list_, ("project", "create"): create, ("project", "prepare"): prepare, ("project", "update"): update, ("project", "sync"): sync,
     ("project", "members"): members, ("project", "index"): index, ("project", "set-member"): set_member, ("project", "remove-member"): remove_member,
-    ("role", "list"): roles, ("role", "add"): role_add, ("role", "rename"): role_rename, ("role", "remove"): role_remove,
+    ("role", "list"): roles, ("role", "add"): role_add, ("role", "rename"): role_rename, ("role", "set-actions"): role_set_actions, ("role", "remove"): role_remove,
     ("sprint", "list"): sprints, ("sprint", "create"): sprint_create, ("sprint", "update"): sprint_update,
     ("sprint", "start"): sprint_start, ("sprint", "close"): sprint_close,
     ("task", "list"): tasks, ("task", "add"): task_add, ("task", "update"): task_update, ("task", "plan"): task_plan,

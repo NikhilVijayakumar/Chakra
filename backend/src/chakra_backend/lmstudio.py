@@ -238,7 +238,7 @@ def run_task(ctx, req: dict) -> dict:
         _save_run(ctx, p, log)
         studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rt, "model": model, "outcome": "failed", "blockers": e.message, "inputVersions": brief["promptVersion"],
                                               "durationS": f"{time.monotonic() - started:.3f}", "retries": str(max(0, n - 1)), **_sheet(log, began)})
-        studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "todo"}})
+        studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "blocked", "blocker_kind": "ai_unavailable", "blocker_reason": e.message[:300]}})
         raise
     if deviated:
         studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rt, "model": used, "outcome": "blocked", "outputRef": path, "blockers": answer.strip()[:1000],

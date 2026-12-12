@@ -16,7 +16,7 @@ from .errors import ChakraError
 MAX_FIELD = 20000  # characters in one text field of a task
 STUDIO_TASK = ["task_template_id", "objective", "depends_on", "inputs", "output_schema", "acceptance", "validation_rules", "runtimes",
                "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id", "plan_for",
-               "brainstorm_workflow_id", "workflow_step_key"]
+               "brainstorm_workflow_id", "workflow_step_key", "output_template"]  # output_template: the policy template this output follows (evolve.py)
 WORKLOG = ["id", "task_id", "employee_id", "runtime", "model", "input_versions", "output_ref", "validation", "retries", "duration_s", "tokens", "blockers", "at", "note",
            "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out", "quality"]
 REVIEWS = ["id", "task_id", "artifact_path", "version", "reviewer_id", "verdict", "notes", "at"]
@@ -27,7 +27,7 @@ ITEMS = ["id", "milestone_id", "title", "description", "acceptance", "status", "
 MILESTONE_STATUS = ("open", "done")
 ITEM_STATUS = ("draft", "ready", "approved", "done")  # ready: expanded and given to a team lead
 # what a virtual employee may change on its own task (the rest is the owner's)
-SELF_EDIT = ("status", "attempts", "output_ref", "runtime", "model")
+SELF_EDIT = ("status", "attempts", "output_ref", "runtime", "model", "blocker_kind", "blocker_reason")
 LONG = ("objective", "inputs", "output_schema", "acceptance", "validation_rules")
 VERDICTS = ("approved", "rejected")
 OUTCOMES = ("success", "failed", "needs_fix", "blocked", "abandoned")

@@ -57,7 +57,7 @@ def build(onefile: bool = False) -> None:
          "--add-data", f"src/chakra_backend/contents.json{';' if sys.platform == 'win32' else ':'}chakra_backend",
          "--add-data", f"src/chakra_backend/studio_names.json{';' if sys.platform == 'win32' else ':'}chakra_backend",
          "--hidden-import", "openpyxl",
-         "--collect-submodules", FRAMEWORK_MODULE,
+         "--collect-submodules", FRAMEWORK_MODULE, "--collect-submodules", "networkx",
          "--hidden-import", "agentmail", "chakra_entry.py"],
         cwd=BACKEND,
         check=True,

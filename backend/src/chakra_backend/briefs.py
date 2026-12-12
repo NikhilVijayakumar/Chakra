@@ -11,7 +11,7 @@ import re
 
 from pathlib import Path
 
-from . import messages, planframe, qa, studio, studiodocs, studioprojects, vfs
+from . import messages, planframe, qa, studio, studiodocs, studioprojects, toolsets, vfs
 from .errors import ChakraError
 
 CONTEXT_TOKENS = 40000  # what the local models are run with
@@ -136,6 +136,8 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     pack = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")
     tpl = next((t for t in studio._rows(ctx, "task_templates") if t["id"] == task["task_template_id"]), None)
     skill_ids = list(dict.fromkeys(i for i in (role["skill_ids"] + ";" + (tpl["skill_ids"] if tpl else "")).split(";") if i))
+    from . import evolve
+    skill_ids = list(dict.fromkeys([*skill_ids, *evolve.template_skills(ctx, task.get("output_template", ""))]))  # the template brings the skills to use it
     skills = {s["id"]: s for s in studio._rows(ctx, "skills")}
     warnings: list[str] = []
     values = {"genre": pack["name"], "role": role["name"], "department": emp["department"], "name": emp["name"], **(req.get("variables") or {})}
@@ -174,6 +176,9 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": dep["output_ref"]})["content"]
         earlier.append([f"{dep['title']} ({dep['output_ref']})", text])
 
+    info = evolve.task_info(ctx, p, task)  # the upstream map and what the template's tools fetch from the project
+    if info:
+        earlier.append(["Information about this task", info])
     independent = task.get("kind") == "brainstorm_ideate" or (task.get("brainstorm_workflow_id") and not task.get("depends_on"))
     memory = "" if independent else studiodocs.memory_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id}).strip()
     lessons = [] if independent else qa.lessons(ctx, emp["id"], task.get("task_template_id", ""), task["id"])
@@ -200,6 +205,12 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     if kind in PLAN_SKILLS:
         title, text = PLAN_SKILLS[kind]
         skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, kind)) or text).strip(), kind])
+
+    lookup = ""  # a harness that can run commands is told how to look things up; the local model cannot call anything
+    if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:
+        rs = toolsets.resolve(ctx, task, role)
+        lookup = (f"You can look things up about this project by running `chakra ask <what>` (project {p.id}, task {task['id']}; set CHAKRA_PROJECT and CHAKRA_TASK or pass --project and --task). "
+                  f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
 
     sections: dict = {}  # what each part of the prompt is and how long, for the run log
 
@@ -237,6 +248,9 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         for title, text in earlier_t:
             out += f"\n# Earlier work: {title}\n{text}\n"
             sections["user"].append([f"Earlier work: {title}", len(text)])
+        if lookup:
+            out += f"\n# Looking things up\n{lookup}\n"
+            sections["user"].append(["Looking things up", len(lookup)])
         if parts["output_schema"]:
             out += f"\n# Output format\n{parts['output_schema']}\n"
             sections["user"].append(["Output format", len(parts["output_schema"])])
