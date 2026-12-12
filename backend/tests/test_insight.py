@@ -123,3 +123,21 @@ def test_a_division_is_ready_only_with_current_go_decisions_and_the_one_time_res
     assert "platform research" not in one()["missing"]
     data(synced.call("insight", "decision-save", me | {"divisionId": div, "kind": "market", "decision": "Wait", "verdict": "hold"}))
     assert one()["blocked"] == ["market decision: hold"] and not one()["ready"]
+
+
+def test_a_division_team_writes_its_direction_again_and_again(synced):
+    sctx = studio.studio_ctx(synced.ctx())
+    pack = studio._simple_add("genre_packs")(sctx, {"name": "Romantic drama"})["genre_pack"]["id"]
+    _, task = _team(sctx, "naradasutra", "Film", pack)
+    workflows.workflow_add(sctx, {"name": "M12 Film: product definition and creative direction", "app": "naradasutra", "section": "Film", "steps": [{"key": "s1", "taskTemplateId": task, "dependsOn": []}]})
+    sctx.db.commit()
+    me = {"actorId": "e1"}
+    company = data(synced.call("dhi", "companies", me))["companies"][0]["id"]
+    data(synced.call("dhi", "record-save", me | {"kind": "divisions", "company": company, "record": {"division": "Romantic drama", "product": "Film"}}))
+    div = data(synced.call("insight", "divisions", me))["items"][0]["id"]
+    data(synced.call("insight", "decision-save", me | {"divisionId": div, "kind": "creative", "decision": "Soft light", "verdict": "go"}))
+    first = data(synced.call("insight", "research-start", me | {"divisionId": div, "type": "direction", "notes": "Now: warm tones"}))["projectId"]
+    data(synced.call("insight", "research-start", me | {"divisionId": div, "type": "direction"}))  # direction is rewritten whenever it changes
+    sctx = studio.studio_ctx(synced.ctx())
+    inputs = " ".join(t["inputs"] for t in studioprojects._p(sctx, {"projectId": first, "actorId": "e1"}).rows("Backlog"))
+    assert "creative and marketing direction" in inputs and "warm tones" in inputs and "Soft light" in inputs

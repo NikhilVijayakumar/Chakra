@@ -30,6 +30,9 @@ ADVICE = "Brainstorm advice: market and creative"
 ONCE = {"platform": ("", "platform requirements and guidelines", "Platform research {product} {division}"),
         "channels": ("Publishing", "Channel rules review", "Channel rules {division}")}
 VALID_DAYS = 90
+DIRECTION = "direction"  # a division's team writes its creative and marketing direction; repeatable, so it is not one of ONCE
+WRITE = {"Plot": "Genre and product marketing direction"}  # a genre's direction (the plot division) is written by NaradaSutra's Direction team; a product's by its own team
+WRITE_PRODUCT = "product definition and creative direction"
 PLOT = "Plot"  # not a product anyone sells, but every product is built from it
 TEAM_SECTION = {PLOT: "Direction"}  # NaradaSutra has no plot team: the genre's direction team does it
 _TABLES = """
@@ -229,13 +232,17 @@ def source_read(ctx, req: dict) -> dict:
 def research_start(ctx, req: dict) -> dict:
     """`{divisionId, type?, sourceProjectId?, brainstormId?, title?, setting?, premise?, notes?}`. With a source project, its core
     idea (title, setting, premise) is needed, or the brainstorming whose options want advice. Without a project, it is the periodic
-    research of the division itself. `type` platform or channels is the research done once."""
+    research of the division itself. `type` platform or channels is the research done once; `direction` has the division's team write its creative and marketing direction (`notes`: the direction now in force)."""
     sctx, actor = _open(ctx, req)
     division = _division(sctx, actor, req.get("divisionId"))
-    once = req.get("type")
-    if once and (once not in ONCE or division["product"] == PLOT):
-        raise ChakraError("validation_failed", "type is platform or channels, for a product that is published")
-    section, wanted, title = ONCE[once] if once else ("", ADVICE if req.get("brainstormId") else WORKFLOW, "")
+    once, writing = req.get("type"), req.get("type") == DIRECTION
+    if once and not writing and (once not in ONCE or division["product"] == PLOT):
+        raise ChakraError("validation_failed", "type is platform, channels or direction, for a product that is published")
+    if writing:
+        once = None
+        section, wanted, title = "", WRITE.get(division["product"], WRITE_PRODUCT), ""
+    else:
+        section, wanted, title = ONCE[once] if once else ("", ADVICE if req.get("brainstormId") else WORKFLOW, "")
     team, flow = _team(sctx, division, wanted, section)
     source = None
     if req.get("sourceProjectId"):
@@ -245,6 +252,13 @@ def research_start(ctx, req: dict) -> dict:
     if once:
         name = title.format(**division)
         brief = f"{flow['name']}: {division['product']}, {division['division']}. Done once: platforms, their rules, formats and the APIs they offer."
+    elif writing:
+        brief = (f"Write the creative and marketing direction: {division['product']}, {division['division']}.\n"
+                 "Say audience, promise, hook, tone, what to include and leave out, content warnings and the marketing angle. "
+                 "Tie each choice to evidence, or mark it a hypothesis. Keep it in line with the decisions below and the direction now in force, which you may improve but not contradict without saying why.")
+        name = f"Direction {division['product']} {division['division']} {_today().isoformat()}"
+        again = sum(r["name"].startswith(name) for r in studio._rows(sctx, "studio_projects"))  # written again the same day
+        name += f" ({again + 1})" if again else ""
     elif req.get("brainstormId"):
         session = next((b for b in _brainstorms(sctx, actor, source["id"]) if b["id"] == req["brainstormId"]), None) if source else None
         if not session:
