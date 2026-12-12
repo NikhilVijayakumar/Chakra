@@ -362,6 +362,7 @@ export const OPS = {
   'insight.divisions': ['insight', 'divisions'],
   'insight.decisionSave': ['insight', 'decision-save'],
   'insight.decisionList': ['insight', 'decision-list'],
+  'insight.readiness': ['insight', 'readiness'],
   'insight.sourceProjects': ['insight', 'source-projects'],
   'insight.sourceRead': ['insight', 'source-read'],
   'insight.researchStart': ['insight', 'research-start'],

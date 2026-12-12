@@ -31,3 +31,7 @@
 |---|---|---|
 | Creative, direction, brief in Naradasutra | pass | 117 pass, 27 expected failures: 26 were ported from KathaSutra where they already fail (release types film became film-2d/film-3d; listed in `tests/known_stale.txt`) and 1 waits for the market modules. Three argparse CLI tests replaced by `test_commands.py`. |
 | No MCP: skills list no tools | pass | owner decision: agents work through the CLI from the step's own prompt. `tools:` removed from the 8 skill files and from `creative.skills` output; the MCP-name test replaced by `assert "tools" not in fm`; the golden test strips `tools` (the one intended difference). 117 pass, 27 expected failures. |
+
+## 5. Readiness (go gate)
+- [x] 5.1 `insight.decision-save` takes a verdict (go, hold, stop); `insight.readiness` lists, per product division, what is missing (current creative and market decision, platform and channel research) or blocked (hold, stop). Dhi shows it as Products > Ready to build.
+- [ ] 5.2 Story apps (KathaSutra etc.) check `insight.readiness` before starting a build (waits for the KathaSutra move, 3.x).
