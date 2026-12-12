@@ -266,6 +266,10 @@ def run_schedules(ctx) -> list[str]:
         key = f"due:{o['id']}:{o['due_date']}:{today}"  # once a day until done
         scope = dhi.scope_of(o)
         dhi.notify(ctx, person, text, key, scope) if person else dhi.notify_all(ctx, key, text, scope)
+    for f in dhi.rows(ctx, "funding"):  # an opportunity that closes soon and has not been applied for
+        if f["status"] in ("applied", "closed") or f["eligibility"] == "not_eligible" or not f["closes"] or (date.fromisoformat(f["closes"]) - today).days > REMIND_DAYS:
+            continue
+        dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", f"Funding reminder: {f['opportunity']} closes {f['closes']}. Eligibility: {f['eligibility']}. Dhi has applied for nothing.", dhi.scope_of(f))
     try:
         notices.flush(ctx)
         dhiwatch.digest(ctx)
