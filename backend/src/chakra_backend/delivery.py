@@ -11,13 +11,12 @@ studio's own work log; a task with no history is "unknown", never zero.
 """
 from __future__ import annotations
 
-from . import hr, kickoff, lmstudio, messages, planning, projects, qa, studio, studioprojects, vfs
+from . import handover, policy, hr, kickoff, lmstudio, messages, planning, projects, qa, studio, studioprojects, vfs
 from .errors import ChakraError
 
 MAX_CORRECTIONS = 3
 CORRECTION, VERIFICATION = "correction", "verification"
 
-NEEDS_PERSON = ("vani_evidence", "vani_repair_evidence")  # they ask for a result id only a person has
 HARNESS_ORDER = ("lmstudio", "opencode", "agy", "claude", "codex")  # the local model first
 AUTO = ("quality", "time")  # let the history choose the harness
 REVIEW_KINDS = ("consult", "plan_approval", "qa_review", "qa_signoff", "audit", "audit_report", VERIFICATION)
@@ -163,8 +162,8 @@ def _per_task(history: dict, kind: str, harness: str) -> dict | None:
             "firstTimeRate": sum(b["success"] for b in got) / runs, "quality": _average([q for b in got for q in b["quality"]]), "tasks": tasks}
 
 
-def needs_person(task: dict) -> bool:
-    return task.get("kind") in NEEDS_PERSON or task.get("runtimes") == "human"
+def needs_person(ctx, task: dict) -> bool:
+    return policy.needs_person(ctx.db, task)  # the handover rules are data (policy.py)
 
 
 def choose(task: dict, cfg: dict, history: dict) -> tuple[str, str]:
@@ -259,7 +258,7 @@ def sprint_estimate(ctx, req: dict) -> dict:
     for t in sorted(p.rows("Backlog"), key=planning._number):
         if t.get("sprint_id") != sprint["id"] or t["status"] == "done":
             continue
-        harness = "person" if needs_person(t) else choose(t, cfg, history)[0]
+        harness = "person" if needs_person(ctx, t) else choose(t, cfg, history)[0]
         want = None if harness == "person" else _expected(t, harness, history)
         unknown += want is None and harness != "person"
         for k in LIMITS:
@@ -284,7 +283,8 @@ def sprint_run(ctx, req: dict) -> dict:
     while len(ran) < limit and not stopped:
         tasks = _tasks(p)
         ready = [t for t in sorted(p.rows("Backlog"), key=planning._number)
-                 if t.get("sprint_id") == sprint["id"] and t["status"] in ("todo", "doing") and t["id"] not in tried  # "doing" here was left by a run that was cut off
+                 if t.get("sprint_id") == sprint["id"] and (t["status"] in ("todo", "doing") or (t["status"] == "blocked" and t.get("blocker_kind") == "ai_unavailable"))  # the AI could not work (limit, no internet, client down): try again on the next run
+                 and t["id"] not in tried  # "doing" here was left by a run that was cut off
                  # ponytail: assumes one runner per project; add a run lock if two machines or processes ever run the same project
                  and all(tasks.get(d, {}).get("status") == "done" for d in t.get("depends_on", "").split(";") if d)]
         if not ready:
@@ -295,8 +295,12 @@ def sprint_run(ctx, req: dict) -> dict:
             continue
         task = ready[0]
         tried.add(task["id"])
-        if needs_person(task):
-            waiting[task["id"]] = f"{task['title']}: needs you"
+        if needs_person(ctx, task):
+            try:
+                handover.create(ctx, _base(req, p) | {"taskId": task["id"]})
+                waiting[task["id"]] = f"{task['title']}: handed to a person"
+            except ChakraError as e:  # no Dharma project of that name yet: it still waits for a person
+                waiting[task["id"]] = f"{task['title']}: needs you ({e.message})"
             continue
         harness, model = choose(task, cfg, history)
         used, want = _used(p, sprint["id"]), _expected(task, harness, history) or {}

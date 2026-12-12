@@ -11,6 +11,31 @@ SCHEMA_VERSION = 2  # 2: sync/dirty/deleted columns, quarantine; pending_updates
 KEEP = ('otp', 'app_registry', 'external_app', 'data_root', 'human_workflow')
 
 
+# Deterministic notices: a task row that becomes blocked, waiting on a human or review-ready queues one `notice` row, with no AI and no sending
+# (the bot service sends, see notices.py). `notice_state` remembers the last event per task, so a save that changes nothing queues nothing and
+# a task that is blocked again later does. Rows are written with INSERT OR REPLACE, so the trigger runs on insert and compares with that state.
+_EVENT = """(SELECT CASE WHEN json_extract(NEW.data,'$.status')='blocked' THEN 'blocked:'||COALESCE(NULLIF(json_extract(NEW.data,'$.blocker_kind'),''),'other')
+    WHEN json_extract(NEW.data,'$.status')='waiting_on_human' THEN 'waiting_on_human'
+    WHEN json_extract(NEW.data,'$.review_ready')='yes' THEN 'review_ready' ELSE '' END AS ev)"""
+NOTICE_SQL = f"""
+CREATE TABLE IF NOT EXISTS policy (id TEXT PRIMARY KEY, scope TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);  -- rules as data, see policy.py
+CREATE TABLE IF NOT EXISTS graph_node (id TEXT PRIMARY KEY, scope TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', at TEXT NOT NULL DEFAULT '');  -- derived (graph.py): rebuilt per scope, never edited
+CREATE TABLE IF NOT EXISTS graph_edge (scope TEXT NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, rel TEXT NOT NULL, PRIMARY KEY (scope, src, dst, rel));
+CREATE INDEX IF NOT EXISTS graph_edge_dst ON graph_edge (dst);
+CREATE TABLE IF NOT EXISTS review_segment (id INTEGER PRIMARY KEY, task_ref TEXT NOT NULL, user TEXT NOT NULL, started INTEGER NOT NULL, last_beat INTEGER NOT NULL, ended INTEGER);  -- one stretch of a review; the total is the sum
+CREATE TABLE IF NOT EXISTS notice (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, event TEXT NOT NULL,
+    created_at INTEGER NOT NULL, sent_at INTEGER);
+CREATE TABLE IF NOT EXISTS notice_state (project_id TEXT NOT NULL, task_id TEXT NOT NULL, last TEXT NOT NULL, PRIMARY KEY (project_id, task_id));
+DROP TRIGGER IF EXISTS project_rows_notice;
+CREATE TRIGGER project_rows_notice AFTER INSERT ON project_rows WHEN NEW.tab='Backlog' AND NEW.is_deleted=0 AND NEW.is_dirty=1 BEGIN  -- local writes only: a pull from Sheets must not notify
+    INSERT INTO notice (project_id, task_id, event, created_at)
+        SELECT NEW.project_id, NEW.row_id, ev, strftime('%s','now') FROM {_EVENT}
+        WHERE ev<>'' AND ev <> COALESCE((SELECT last FROM notice_state WHERE project_id=NEW.project_id AND task_id=NEW.row_id), '');
+    INSERT OR REPLACE INTO notice_state (project_id, task_id, last) SELECT NEW.project_id, NEW.row_id, ev FROM {_EVENT};
+END;
+"""
+
+
 def connect(path: Path, registry: Registry) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(path)
@@ -36,6 +61,7 @@ def connect(path: Path, registry: Registry) -> sqlite3.Connection:
             details TEXT, sheets_data TEXT NOT NULL, local_data TEXT, status TEXT NOT NULL DEFAULT 'pending', created_at INTEGER NOT NULL);
         """
     )
+    db.executescript(NOTICE_SQL)
     for c in registry.contents.values():
         cols = ", ".join(f"{x} TEXT" for x in c.columns)
         db.execute(
@@ -82,6 +108,7 @@ def connect_studio(path: Path, registry: Registry, company: sqlite3.Connection |
             reason TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (project_id, path, version));
         """
     )
+    db.executescript(NOTICE_SQL)
     for c in registry.local().values():
         cols = ", ".join(f"{x} TEXT" for x in c.columns)
         db.execute(f"CREATE TABLE IF NOT EXISTS c_{c.id} ({cols}, sync INTEGER, is_dirty INTEGER NOT NULL DEFAULT 0, "

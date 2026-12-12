@@ -1,0 +1,16 @@
+- [x] 1.1 `policy` kinds `checklist`, `difficulty`, `template` with defaults and validation.
+- [x] 1.2 `evolve.py`: `difficulty`, `audit`, `propose`, `approve`, `template_from_run`, `skeleton`, `check`, `with_template`.
+- [x] 1.3 Workflow step key `template`; `workflows.py` adds the skeleton to the task's output description.
+- [x] 1.4 Shell allowlist (`workflow.*`, `template.*`), proposal route generalised (`proposal.post`).
+- [x] 2.1 Samanvaya: audit button, output template picker per step, new policy kinds.
+- [x] 2.2 Dhi: Plans to approve handles workflow changes.
+- [ ] 3.1 Owner verifies with a real workflow and a real saved output.
+- [ ] 3.2 Tests for audit, propose/approve refusal, template extraction and difficulty.
+- [x] 4.1 Samanvaya Difficulty screen (by model and template section).
+- [x] 4.2 `workflow.suggest` and `workflow.proposeFixes`: audit findings that need no judgement become one proposal; the rest is listed for a person. Samanvaya button.
+- [x] 4.3 `template.fill`: one model call per slot, fixed text copied, saved as the task's output; a slot's `action` (`create_tasks`, `create_epics`, `create_items`) creates Yojana items, stories linked to the epic above them.
+- [x] 5.1 Templates keep static text apart from `{{placeholders}}` and slots; `template.fromRun` takes several outputs (`taskIds`) and fixes what they share.
+- [x] 5.2 Template `skills` and `tools` (`policy.TEMPLATE_TOOLS`): briefs add the skills and the tools' information; the human packet carries the structure; `template.fill` resolves placeholders (`ai`, `task:`, `tool:`).
+- [x] 5.3 Task column `output_template`, set from the workflow step.
+- [x] 6.1 Samanvaya Output templates editor (sections, fixed text, slots, `{{placeholders}}` with source, skills, tools, slot action, make from outputs) and `template.options`.
+- [x] 6.2 Output format on a template (`markdown` or `json`): a JSON output keeps its schema (no markdown skeleton added) and cannot be filled slot by slot.

@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from datetime import date
 
-from . import dhi, dhichat, dhipeople, dhiwatch, studio
+from . import dhi, dhichat, dhipeople, dhiretry, dhiwatch, net, notices, studio
 from .errors import ChakraError
 
 CODE_TTL = 3600
@@ -138,6 +138,8 @@ def _tap(ctx, token: str, tap: dict) -> None:
     chat_id = str((msg.get("chat") or {}).get("id") or "")
     row = dhi.db(ctx).execute("SELECT person FROM links WHERE chat_id=?", (chat_id,)).fetchone() if chat_id and (msg.get("chat") or {}).get("type") == "private" else None
     verdict, _, card_id = data.partition(":")
+    if row and verdict in ("r", "h", "m", "g"):
+        return _fix(ctx, token, chat_id, tap, data)
     if not row or verdict not in ("approve", "reject") or not card_id:
         return
     try:
@@ -147,6 +149,21 @@ def _tap(ctx, token: str, tap: dict) -> None:
         said = "Already answered." if "waiting for an answer" in e.message else f"Not done: {e.message}"
     api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
     api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
+
+
+def _fix(ctx, token: str, chat_id: str, tap: dict, data: str) -> None:
+    """The retry buttons on a blocked-task message: retry as before, or choose another harness, then a model."""
+    kind, *a = data.split(":")
+    api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": "Working on it" if kind in ("r", "g") else ""})
+    try:
+        if kind in ("h", "m"):
+            text, keys = dhiretry.harness_menu(ctx, a[0]) if kind == "h" else dhiretry.model_menu(ctx, a[0], int(a[1]))
+            api(token, "sendMessage", {"chat_id": chat_id, "text": text if keys else "No harness is available right now.", "reply_markup": {"inline_keyboard": keys}})
+            return
+        text = dhiretry.retry(ctx, a[0]) if kind == "r" else dhiretry.go(ctx, a[0], int(a[1]), int(a[2]))
+    except (ChakraError, IndexError, ValueError) as e:
+        text = f"Not done: {getattr(e, 'message', 'that choice is no longer available')}"
+    api(token, "sendMessage", {"chat_id": chat_id, "text": text})
 
 
 def _talk(ctx, token: str, msg: dict) -> None:
@@ -216,7 +233,10 @@ def _flush(ctx, token: str) -> int:
                 ctx.mailer.send(active[person], "[Dhi] " + m["text"].split("\n")[0][:120], m["text"])
             else:
                 body = {"chat_id": chats[person], "text": m["text"]}
-                if str(m["key"] or "").startswith(dhichat.APPROVAL_KEY):  # the card id sits between the purpose and the person
+                if str(m["key"] or "").startswith(notices.RETRY_KEY):  # the project id sits between the purpose and the notice number
+                    pid = m["key"][len(notices.RETRY_KEY):].split(":")[0]
+                    body["reply_markup"] = {"inline_keyboard": [[{"text": "Retry", "callback_data": f"r:{pid}"}, {"text": "Another harness", "callback_data": f"h:{pid}"}]]}
+                elif str(m["key"] or "").startswith(dhichat.APPROVAL_KEY):  # the card id sits between the purpose and the person
                     card_id = m["key"][len(dhichat.APPROVAL_KEY):].rsplit(":", 1)[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"approve:{card_id}"}, {"text": "Reject", "callback_data": f"reject:{card_id}"}]]}
                 shown = api(token, "sendMessage", body)
@@ -247,6 +267,7 @@ def run_schedules(ctx) -> list[str]:
         scope = dhi.scope_of(o)
         dhi.notify(ctx, person, text, key, scope) if person else dhi.notify_all(ctx, key, text, scope)
     try:
+        notices.flush(ctx)
         dhiwatch.digest(ctx)
     except Exception as e:  # noqa: BLE001  the watch must never stop the schedules below
         dhi.log(ctx, "scheduler", "failed", "watch", str(e))
@@ -272,9 +293,11 @@ def tick(ctx, req: dict) -> dict:
     """One round: take link codes, run what is due, send what is queued. `{waitSeconds?}` waits that long for a code."""
     dhi.actor_of(ctx, req)
     token = _ready(ctx)
+    if not net.track(ctx):  # nothing can be sent or read: the messages wait in the outbox
+        return {"online": False, "received": 0, "ran": [], "sent": 0}
     received = _poll(ctx, token, max(0, min(int(req.get("waitSeconds") or 0), 50))) if token else 0
     ran = run_schedules(ctx) if not req.get("appId") else []  # model runs take minutes: the bot does them, not a screen
-    return {"received": received, "ran": ran, "sent": _flush(ctx, token)}
+    return {"online": True, "received": received, "ran": ran, "sent": _flush(ctx, token)}
 
 
 def bot(ctx, req: dict) -> dict:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import kickoff, planning, projects, story, studio, studioprojects, vfs, writes
+from . import evolve, kickoff, planning, projects, story, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 
@@ -46,7 +46,7 @@ def _steps(ctx, req: dict, app: str) -> list[dict]:
         if any(d not in seen for d in deps):
             raise ChakraError("validation_failed", f"step '{key}' depends on a step that does not come before it")
         seen.add(key)
-        out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note", "stage", "objective", "output") if s.get(k)},
+        out.append({"key": key, "taskTemplateId": tid, "dependsOn": deps, **{k: str(s[k]) for k in ("title", "note", "stage", "objective", "output", "sheet", "template") if s.get(k)},
                     **({"assigneeId": assignee} if assignee else {}),
                     **({"covers": [str(c) for c in s["covers"]]} if s.get("covers") else {})})  # covers: tasks this step does as well
     return out
@@ -212,7 +212,11 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
             made += added
         t = templates[s["taskTemplateId"]]
         record = {"assignee_id": who[s["key"]]["id"], "depends_on": [*(plans[group] if group else []), *(ids[d] for d in s["dependsOn"]), *(() if s["dependsOn"] else earlier)],
-                  "inputs": "\n\n".join(x for x in inputs(s) if x), **(extra or {}), **overrides(s)}
+                  "inputs": "\n\n".join(x for x in inputs(s) if x), **(extra or {}), **overrides(s),
+                  **({"review_sheet": s["sheet"]} if s.get("sheet") else {})}  # the step names the questionnaire its output is reviewed with
+        if s.get("template"):  # the output's fixed structure (a `template` policy row) goes into the task's output description
+            record["output_template"] = s["template"]
+            record["output_schema"] = evolve.with_template(ctx, record.get("output_schema") or t.get("output_schema", ""), s["template"])
         if brainstorm_workflow_id:
             record |= {"brainstorm_workflow_id": brainstorm_workflow_id, "workflow_step_key": s["key"]}
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
