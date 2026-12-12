@@ -329,6 +329,7 @@ export const OPS = {
   'review.comment': ['review', 'comment'],
   'review.finish': ['review', 'finish'],
   'project.proposals': ['project', 'proposals'],
+  'graph.groups': ['graph', 'groups'],
   'graph.rebuild': ['graph', 'rebuild'],
   'graph.show': ['graph', 'show'],
   'graph.query': ['graph', 'query'],
