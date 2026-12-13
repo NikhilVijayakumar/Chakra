@@ -221,6 +221,7 @@ export const OPS = {
   'studio.portraitGenerate': ['studio', 'portrait-generate'],
   'studio.workflowList': ['studio', 'workflow-list'],
   'studio.projectStart': ['studio', 'project-start'],
+  'studio.reviewPoints': ['studio', 'review-points'],
   'studio.partAdd': ['studio', 'part-add'],
   'studio.storyHandover': ['studio', 'story-handover'],
   'studio.storyList': ['studio', 'story-list'],

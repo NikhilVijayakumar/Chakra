@@ -146,7 +146,8 @@ DEFAULTS = [
     ("notice:dhi-chat-message", "notice", "dhi-chat-message", {"text": "{who}: {text}\n\nReply here to answer; the full message is in Dhi, under Chat."}),
     ("notice:dhi-chat-approval", "notice", "dhi-chat-approval", {"text": "{who} asks you to approve: {title}\n\n{brief}\n\nThe full details are in Dhi, under Chat."}),
     # planning: how a team plans. `default` applies everywhere; a section's own row (named by the section, lower case) overrides it key by key.
-    ("planning:default", "planning", "default", {"max_rounds": 3, "max_audit_rounds": 3, "backlog": False}),  # rounds of a plan before it goes up a level; audit rounds before the owner decides; backlog: plan milestones, epics and stories first
+    ("planning:default", "planning", "default", {"max_rounds": 3, "max_audit_rounds": 3, "backlog": False,
+        "review_title": "Owner reviews: {stage}", "review_objective": "The owner reviews the work of the stage {stage} and approves, rejects or changes it. The AI continues after the review is finished; a rejection sends the stage back with the owner's comment."}),  # rounds of a plan before it goes up a level; audit rounds before the owner decides; backlog: plan milestones, epics and stories first
     ("planning:plot", "planning", "plot", {"backlog": True, "brief": "No idea or story was given, on purpose: nothing is missing and nobody will supply one. Invent an original {genre} story. "
         "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
         "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote."}),

@@ -11,7 +11,7 @@ import json
 from datetime import date
 
 from . import db as dbm
-from . import policy, projects, studio, studioprojects, vfs, writes
+from . import policy, projects, reviewpoints, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 PACKET = ("objective", "acceptance", "output_schema")  # what the person needs to know; inputs and the AI's own notes stay in Riddhi
@@ -131,6 +131,11 @@ def complete(ctx, req: dict) -> dict:
         app = studio._get(sctx, "divisions", p.row["division_id"], "division")["app"]
         studio._save(sctx, "feedback", {"id": fid, "app": app, "project_id": spid, "task_id": stid, "source": "human", "author": actor or "owner",
                                         "text": result, "status": "submitted", "created_at": date.fromtimestamp(ctx.now()).isoformat()})
+    if policy.needs_person(sctx.db, ai):  # a task only a person can do: the person's work is the task
+        if req.get("verdict") == "rejected" and ai.get("kind") == reviewpoints.KIND:
+            return {"taskId": stid, "status": "todo", "sentBack": reviewpoints.reject(sctx, p, ai, result, actor)}
+        studioprojects.task_update(sctx, {"projectId": spid, "taskId": ai["id"], "record": {"status": "done", "review_done": "yes"}})
+        return {"taskId": stid, "status": "done"}
     studioprojects.task_update(sctx, {"projectId": spid, "taskId": ai["id"], "record": {"status": "todo", "review_done": "yes"}})
     return {"taskId": stid, "status": "todo"}
 

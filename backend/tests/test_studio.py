@@ -1891,6 +1891,49 @@ def test_how_teams_plan_is_a_samanvaya_policy_row(st):
     assert planning.rule(s, "Plot")["backlog"] and planning.rule(s, "Plot")["max_rounds"] == 3 and not planning.rule(s, "Strategy")["backlog"]
     ok = st.call("policy", "save", {"dataSource": "virtual", "id": "planning:strategy", "kind": "planning", "name": "strategy", "data": {"backlog": True, "max_rounds": 2}})
     assert ok["ok"], ok
-    assert planning.rule(s, "Strategy") == {"max_rounds": 2, "max_audit_rounds": 3, "backlog": True}
+    got = planning.rule(s, "Strategy")
+    assert (got["max_rounds"], got["max_audit_rounds"], got["backlog"]) == (2, 3, True)
     bad = st.call("policy", "save", {"dataSource": "virtual", "kind": "planning", "name": "x", "data": {"max_rounds": 0}})
     assert bad["error"]["code"] == "validation_failed"
+
+
+def test_owner_review_points_stop_after_a_stage_and_can_be_switched_off(st):
+    from chakra_backend import reviewpoints
+    d = make(st)["data"]
+    emps = {e["role_template_id"]: e for e in d["employees"]}
+    s1 = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 1, "name": "Pitch", "description": "g", "output": "o"})["data"]["stage"]["id"]
+    s2 = call(st, "stage-add", {"app": "kathasutra", "section": "Plot", "position": 2, "name": "Bible", "description": "g", "output": "o"})["data"]["stage"]["id"]
+    tts = [call(st, "tasktemplate-add", {"roleTemplateId": r, "title": f"T{r}", "objective": "o", "runtimes": "claude;lmstudio"})["data"]["task_template"]["id"] for r in list(emps)[:2]]
+    wf = call(st, "workflow-add", {"name": "Two stages", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tts[0], "stage": s1}, {"key": "b", "taskTemplateId": tts[1], "dependsOn": ["a"], "stage": s2}]})["data"]["workflow"]["id"]
+    out = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Reviewed", "reviewAfter": [s1]})["data"]
+    rows = lambda: {t["id"]: t for t in call(st, "task-list", {"projectId": out["projectId"], "scope": "all"})["data"]["tasks"]}  # noqa: E731
+    t = rows()
+    rev = next(x for x in t.values() if x["kind"] == "owner_review")
+    a, b = t[out["tasks"]["a"]], t[out["tasks"]["b"]]
+    assert rev["title"] == "Owner reviews: Pitch" and rev["runtimes"] == "human" and a["id"] in rev["depends_on"].split(";") and rev["id"] in b["depends_on"].split(";")
+    assert call(st, "review-points", {"projectId": out["projectId"]})["data"]["after"] == [s1]
+    gone = call(st, "review-points", {"projectId": out["projectId"], "stages": []})["data"]
+    assert gone["removed"] == [rev["id"]] and rev["id"] not in rows()[b["id"]]["depends_on"].split(";") and rows()[rev["id"]]["status"] == "done"
+    again = call(st, "review-points", {"projectId": out["projectId"], "stages": [s1]})["data"]
+    new = next(x for x in rows().values() if x["id"] in again["added"])
+    # a rejected review sends the stage back with the owner's comment
+    sc = studio.studio_ctx(st.ctx())
+    sctx = studioprojects._p(sc, {"projectId": out["projectId"], "appId": "app1", "actorId": "e1"})
+    studioprojects.task_update(sc, {"projectId": out["projectId"], "appId": "app1", "actorId": "e1", "taskId": a["id"], "record": {"status": "done"}})
+    back = reviewpoints.reject(sc, sctx, rows()[new["id"]], "Pitch is too thin", "e1")
+    assert back == [a["id"]] and rows()[a["id"]]["status"] == "todo" and any(f["text"] == "Pitch is too thin" for f in studio._rows(sc, "feedback"))
+
+
+def test_a_task_only_a_person_can_do_is_done_when_the_person_finishes(st):
+    from chakra_backend import handover
+    st.settings.set("projects_local_only", True)
+    d = make(st)["data"]
+    emps = {e["role_template_id"]: e for e in d["employees"]}
+    r = list(emps)[0]
+    tt = call(st, "tasktemplate-add", {"roleTemplateId": r, "title": "Owner approves", "objective": "o", "runtimes": "human"})["data"]["task_template"]["id"]
+    wf = call(st, "workflow-add", {"name": "Human step", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tt}]})["data"]["workflow"]["id"]
+    out = call(st, "project-start", {"divisionId": d["divisionId"], "workflowId": wf, "name": "Human flow"})["data"]
+    assert st.call("project", "create", {"appId": "app1", "actorId": "e1", "name": "Human flow"})["ok"]
+    made = handover.create(studio.studio_ctx(st.ctx()), {"projectId": out["projectId"], "taskId": out["tasks"]["a"], "appId": "app1", "actorId": "e1"})
+    done = handover.complete(st.ctx(), {"humanTaskRef": made["humanTaskRef"], "result": "ok", "actorId": "e1"})
+    assert done["status"] == "done"  # it is not asked again
