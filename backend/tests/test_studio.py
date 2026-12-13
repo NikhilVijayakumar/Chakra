@@ -1866,3 +1866,31 @@ def test_planning_team_gives_an_app_its_planners_once(st):
     again = call(st, "planning-team", {"app": "kathasutra"})["data"]
     assert again["employees"] == [] and again["roleTemplateIds"] == first["roleTemplateIds"]  # nothing twice
     assert not call(st, "planning-team", {"app": "nope"})["ok"]
+
+
+def test_a_riddhi_project_stays_paired_with_its_dharma_project_when_either_is_renamed(st):
+    from chakra_backend import dhi, handover
+    st.settings.set("projects_local_only", True)
+    d = make(st)
+    pid = call(st, "project-create", {"name": "DHI-CODE", "divisionId": d["data"]["divisionId"]})["data"]["projectId"]
+    made = st.call("project", "create", {"appId": "app1", "actorId": "e1", "name": "DHI-CODE"})
+    assert made["ok"], made
+    sctx, cctx = handover._ctxs(st.ctx())
+    assert handover._project(cctx, "DHI-CODE", sctx, pid)["id"] == made["data"]["projectId"]  # first use pairs them by name
+    assert handover.pair_of(sctx, pid) == made["data"]["projectId"]
+    ren = st.call("project", "update", {"appId": "app1", "actorId": "e1", "projectId": made["data"]["projectId"], "name": "Real name"})
+    assert ren["ok"], ren
+    assert handover._project(cctx, "DHI-CODE", sctx, pid)["name"] == "Real name"  # found by the pair, not by the old name
+    row = next(x for x in handover.projects_list(st.ctx(), {})["projects"] if x["riddhi"] and x["riddhi"]["id"] == pid)
+    assert row["dharma"]["name"] == "Real name"
+
+
+def test_how_teams_plan_is_a_samanvaya_policy_row(st):
+    from chakra_backend import planning
+    s = st.ctx()
+    assert planning.rule(s, "Plot")["backlog"] and planning.rule(s, "Plot")["max_rounds"] == 3 and not planning.rule(s, "Strategy")["backlog"]
+    ok = st.call("policy", "save", {"dataSource": "virtual", "id": "planning:strategy", "kind": "planning", "name": "strategy", "data": {"backlog": True, "max_rounds": 2}})
+    assert ok["ok"], ok
+    assert planning.rule(s, "Strategy") == {"max_rounds": 2, "max_audit_rounds": 3, "backlog": True}
+    bad = st.call("policy", "save", {"dataSource": "virtual", "kind": "planning", "name": "x", "data": {"max_rounds": 0}})
+    assert bad["error"]["code"] == "validation_failed"

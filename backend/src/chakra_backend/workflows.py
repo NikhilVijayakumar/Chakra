@@ -315,14 +315,13 @@ def project_start(ctx, req: dict) -> dict:
     if len(brief) > MAX_INPUT:
         raise ChakraError("validation_failed", f"the input is {len(brief):,} characters; a task can carry at most {MAX_INPUT:,}. Split the story and start a project per part")
     genre = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"]
-    if not brief.strip() and not tale and wf["section"].lower() == "plot" and wf.get("kind") in ("", "generate"):
-        brief = (f"No idea or story was given, on purpose: nothing is missing and nobody will supply one. Invent an original {genre} story. "
-                 "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
-                 "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote.")
+    plan = planning.rule(ctx, wf["section"])  # Policy `planning` in Samanvaya: whether this section plans a backlog first, and what to say when no input was given
+    if not brief.strip() and not tale and plan.get("brief") and wf.get("kind") in ("", "generate"):
+        brief = plan["brief"].format(genre=genre)
     made = studioprojects.project_create(ctx, {**req, "name": studio._t(req, "name", required=True, limit=80), "divisionId": div["id"]})
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": made["projectId"]}
     # a plot is planned first (brainstorm, milestones, epics, stories); its teams plan sprint by sprint after that
-    staged = (wf["section"].lower() == "plot" and wf.get("kind") in ("", "generate") and not tale
+    staged = (bool(plan.get("backlog")) and wf.get("kind") in ("", "generate") and not tale
               and len({s.get("stage") or templates[s["taskTemplateId"]].get("stage", "") for s in steps}) > 1)
     try:
         start = date.today()
