@@ -150,6 +150,9 @@ DEFAULTS = [
     ("planning:plot", "planning", "plot", {"backlog": True, "brief": "No idea or story was given, on purpose: nothing is missing and nobody will supply one. Invent an original {genre} story. "
         "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
         "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote."}),
+    # the common project of each Dhi section: the operational project (an `aspect`) that holds its recurring work in Riddhi and in Dharma
+    *((f"planning:{s}", "planning", s, {"project": a}) for s, a in (("strategy", "Strategy"), ("commercial", "Commercial and Publishing"), ("operations", "Operations"),
+                                                                   ("technology", "Technology and R&D"), ("finance", "Finance"), ("legal", "Legal and Compliance"), ("funding", "Funding"))),
     # Dhi: what its advisors may read, what they are told, and the checks that run by themselves. Edited here; dhipeople.py and dhi.py only read them.
     ("access:default", "access", "default", {"areas": ["company"]}),  # a section with no row of its own reads the company profile only
     ("access:strategy", "access", "strategy", {"areas": ["company", "strategy", "operations", "intelligence"]}),
@@ -263,7 +266,7 @@ def check(db, kind: str, data: dict) -> None:
         if not isinstance(match, dict) or set(match) - {"template", "role", "kind", "section", "level", "department"} or set(data.get("tools") or []) - known or data.get("scope", "project") not in ("project", "company"):
             raise ChakraError("validation_failed", f"a toolset has `match` (template, role, kind, section, level, department), `tools` from {', '.join(sorted(known))} and a scope of project or company")
     if kind == "planning" and any(k in data and (not isinstance(data[k], int) or data[k] < 1) for k in ("max_rounds", "max_audit_rounds")):
-        raise ChakraError("validation_failed", "a planning row has `max_rounds` and `max_audit_rounds` of 1 or more, `backlog` true or false, and optionally a `brief` text with {genre}")
+        raise ChakraError("validation_failed", "a planning row has `max_rounds` and `max_audit_rounds` of 1 or more, `backlog` true or false, and optionally a `brief` text with {genre} and a `project` (the name of the common project of the section)")
     if kind == "access" and (not isinstance(data.get("areas"), list) or any(not isinstance(a, str) for a in data["areas"])):
         raise ChakraError("validation_failed", "an access row needs `areas`, a list of Dhi data areas")
     if kind == "advice" and not (str(data.get("text") or data.get("role") or "").strip()):

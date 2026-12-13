@@ -493,3 +493,20 @@ def test_dhi_messages_come_from_samanvaya(d):
     assert dhi.say(d.ctx(), "dhi-not-recorded", why="x") == "Not recorded: x"
     assert d.call("policy", "save", {"dataSource": "virtual", "id": "notice:dhi-not-recorded", "kind": "notice", "name": "dhi-not-recorded", "data": {"text": "Nope: {why}"}})["ok"]
     assert dhi.say(d.ctx(), "dhi-not-recorded", why="x") == "Nope: x"
+
+
+def test_dhi_phases_are_workflow_data(d):
+    spec = importlib.util.spec_from_file_location("dhi_phases_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_phases_seed.py")
+    phases = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(phases)
+    s = studio.studio_ctx(d.ctx())
+    seed.seed(s)
+    assert len(phases.seed(s)) == 8 and phases.seed(s) == []  # every workflow once; again changes nothing
+    tpl = {t["id"]: t for t in studio._rows(s, "task_templates")}
+    for wf in (w for w in studio._rows(s, "workflows") if w["app"] == "dhi"):
+        steps = json.loads(wf["steps"])
+        keys = [x["key"] for x in steps]
+        assert keys[:3] == ["propose", "permit", "plan"] and keys[-2:] == ["audit", "owner_review"], keys
+        human = [x["key"] for x in steps if tpl[x["taskTemplateId"]]["runtimes"] == "human"]
+        assert human == ["permit", "owner_review"] and all(x.get("stage") for x in steps)
+        assert all(x["dependsOn"] == ["plan"] for x in steps if x["key"].startswith("s"))
