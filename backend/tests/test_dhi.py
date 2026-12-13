@@ -46,6 +46,17 @@ def test_only_a_person_decides(d):
     assert code(d, "record-save", APP | {"kind": "monthly_plans", "record": {"month": "x", "product": "90", "rnd": "20"}}) == "validation_failed"
 
 
+def test_external_work_is_the_signed_in_persons(d):
+    me = dhi.employees(d.ctx())["e1"]
+    row = ok(d, "record-save", APP | {"kind": "external_work", "record": {"what": "Drafted the pitch in an assistant", "person": "Someone Else", "hours": "3",
+                                                                            "division": "KathaSutra Plot - Romantic drama", "tool": "assistant", "why_outside": "no_tool_yet"}})["row"]
+    assert row["person"] == me and row["status"] == "in_progress" and row["brought_back"] == "no"  # not who the form said
+    again = ok(d, "record-save", APP | {"kind": "external_work", "id": row["id"], "record": {"what": row["what"], "person": "Another", "status": "done"}})["row"]
+    assert again["person"] == me and again["status"] == "done" and again["hours"] == "3"
+    assert code(d, "record-save", APP | {"kind": "external_work", "record": {"what": "x", "hours": "many"}}) == "validation_failed"
+    assert code(d, "record-save", APP | {"kind": "external_work", "record": {"what": "x", "tool": "magic"}}) == "validation_failed"
+
+
 def test_own_database(d):
     ok(d, "record-save", APP | {"kind": "profile", "record": {"attribute": "State", "value": "Kerala"}})
     assert (dhi.root(d.ctx()) / "dhi.sqlite").is_file()

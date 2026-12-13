@@ -51,6 +51,12 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "divisions": ("strategy", "Product divisions", [_f("division"), _f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("notes", "long"), _s("proposed", "active", "research", "deferred")]),
     "monthly_plans": ("strategy", "Monthly plans", [_f("month"), _f("product", "number"), _f("rnd", "number"), _f("marketing", "number"), _f("operations", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
     "capacity": ("operations", "Human capacity", [_f("person"), _f("week"), _f("hours", "number"), _f("commitments", "long"), _f("skills")]),
+    # work a person did outside our tools for a division's workflow step: it still counts toward progress and hours (hours reach Kaala later)
+    "external_work": ("operations", "External work", [_f("what", "long"), _f("person"), _f("date", "date"), _f("division"), _f("workflow_step"),
+                                                     _f("tool", options=["assistant", "spreadsheet", "document", "design_tool", "manual", "other"]), _f("tool_name"),
+                                                     _f("hours", "number"), _f("output"), _s("in_progress", "done", "needs_review", "handed_to_ai"),
+                                                     _f("why_outside", options=["tool_lacks_feature", "tool_failed", "faster_elsewhere", "no_tool_yet", "other"]),
+                                                     _f("brought_back", options=["no", "yes"])]),
     "releases": ("operations", "Release calendar", [_f("product"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
     "rnd": ("strategy", "R&D portfolio", [_f("experiment"), _f("hours_limit", "number"), _f("outcome", "long"), _f("business_value", "long"), _s("proposed", APPROVED, "running", "done", "dropped")]),
     "operations_log": ("operations", "Operations log", [_f("entry", "long"), _f("type", options=["progress", "blocker", "intervention"]), _f("person"), _f("date", "date"), _s("open", "closed")]),
@@ -295,6 +301,8 @@ def record_save(ctx, req: dict) -> dict:
     old = get_for(ctx, who, kind, rid) if rid else {}
     if not rid and not record.get("person") and any(f["name"] == "person" for f in KINDS[kind][2]):
         record = {**record, "person": employees(ctx).get(who, "")}  # what a person adds is theirs
+    if kind == "external_work":  # whose work it was comes from who is signed in, never from what is typed; it cannot be moved to someone else later
+        record = {**record, "person": old.get("person") or employees(ctx).get(who, "")}
     data = _clean(kind, {**{f["name"]: old[f["name"]] for f in KINDS[kind][2] if f["name"] in old}, **record})  # last_run and the like are not fields
     human = APPROVED in (old.get("status"), data.get("status")) or kind == "schedules"
     actor = actor_of(ctx, req, human=human)
