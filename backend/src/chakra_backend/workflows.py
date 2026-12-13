@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import evolve, kickoff, planning, projects, story, studio, studioprojects, vfs, writes
+from . import evolve, kickoff, planning, projects, reviewpoints, story, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 
@@ -338,6 +338,8 @@ def project_start(ctx, req: dict) -> dict:
     except BaseException:  # a half-made project would keep the name and hold orphan tasks
         studioprojects.discard(ctx, made["projectId"])
         raise
+    if req.get("reviewAfter"):  # stages after which the owner also reviews (default: only at the end)
+        reviewpoints.set_points(ctx, base | {"stages": req["reviewAfter"]})
     return {"projectId": made["projectId"], "sprintId": sprint["id"], "tasks": ids}
 
 

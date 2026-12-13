@@ -1,7 +1,7 @@
 """Command table: (group, command) -> handler(ctx, request) -> data."""
 from __future__ import annotations
 
-from . import __version__, brainstorming, briefs, change, appfeatures, appregistry, attendance, audit, auth, benchmarks, bundle, delivery, dhi, dhihr, dhifinance, dhiforecast, dhichat, dhicompanies, dhiexternal, dhipeople, dhitelegram, dhiwatch, execution, handover, policy, proposal, review, evolve, graph, graph_analysis, ask, flows, insight, googleuser, hr, lmstudio, localmode, messages, planning, plotbench, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, studioprojects, sync, virtual, workflows, writes
+from . import __version__, brainstorming, briefs, change, appfeatures, appregistry, attendance, audit, auth, benchmarks, bundle, delivery, dhi, dhihr, dhifinance, dhiforecast, dhichat, dhicompanies, dhiexternal, dhipeople, dhitelegram, dhiwatch, execution, handover, policy, proposal, review, evolve, graph, graph_analysis, ask, flows, insight, googleuser, hr, lmstudio, localmode, messages, planning, plotbench, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, reviewpoints, studioprojects, sync, virtual, workflows, writes
 from .errors import ChakraError
 from .settings import KEYS, SECRET_KEYS
 
@@ -69,7 +69,7 @@ COMMANDS = {
     ("project", "item-save"): studioprojects.item_save, ("project", "epic-save"): studioprojects.epic_save,
     **{k: studio.scoped(v) for k, v in brainstorming.COMMANDS.items()},
     # every studio command runs confined to the calling app's own studio (the CLI on this machine, with no app, is unconfined)
-    **{k: studio.scoped(v) for k, v in {**studio.COMMANDS, **studioprojects.COMMANDS, **studiodocs.COMMANDS, **profile.COMMANDS, **qa.COMMANDS, **audit.COMMANDS, **execution.COMMANDS, **hr.COMMANDS, **porting.COMMANDS, **workflows.COMMANDS, **briefs.COMMANDS, **lmstudio.COMMANDS, **portraits.COMMANDS, **story.COMMANDS, **bundle.COMMANDS, **planning.COMMANDS, **messages.COMMANDS, **delivery.COMMANDS, **benchmarks.COMMANDS, **plotbench.COMMANDS}.items()},
+    **{k: studio.scoped(v) for k, v in {**studio.COMMANDS, **studioprojects.COMMANDS, **reviewpoints.COMMANDS, **studiodocs.COMMANDS, **profile.COMMANDS, **qa.COMMANDS, **audit.COMMANDS, **execution.COMMANDS, **hr.COMMANDS, **porting.COMMANDS, **workflows.COMMANDS, **briefs.COMMANDS, **lmstudio.COMMANDS, **portraits.COMMANDS, **story.COMMANDS, **bundle.COMMANDS, **planning.COMMANDS, **messages.COMMANDS, **delivery.COMMANDS, **benchmarks.COMMANDS, **plotbench.COMMANDS}.items()},
     ("config", "get"): config_get, ("config", "set"): config_set,
     ("prefs", "get"): prefs.get, ("prefs", "set"): prefs.set_,
     ("registry", "app-list"): appregistry.app_list, ("registry", "app-register"): appregistry.app_register, ("registry", "app-set-cli"): appregistry.app_set_cli,

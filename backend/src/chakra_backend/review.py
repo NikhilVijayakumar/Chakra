@@ -111,7 +111,7 @@ def comment(ctx, req: dict) -> dict:
 
 
 def finish(ctx, req: dict) -> dict:
-    """`{humanTaskRef, actorId, result?, answers?}`: close the segment, then hand the result and answers back to the AI task."""
+    """`{humanTaskRef, actorId, result?, answers?, verdict?}`: close the segment, then hand the result and answers back to the AI task."""
     _, cctx = handover._ctxs(ctx)
     user, ref = _who(req), str(req.get("humanTaskRef") or "")
     if (seg := _open(cctx.db, ref, user)):
