@@ -202,6 +202,26 @@ def test_sync_pushes_the_project_row_then_the_project_tabs(proj):
     assert "skipped" not in ok(call(proj, "project", "sync", DEV, projectId=p, maxAgeSeconds=300))
 
 
+def test_local_only_mode_sends_nothing_of_projects_to_google(proj):
+    p = proj.pid
+    t = ok(call(proj, "task", "add", DEV, projectId=p, record={"title": "Login"}))["task"]["id"]
+    ok(call(proj, "time", "log", DEV, projectId=p, taskId=t, date="2026-01-05", hours=3))
+    proj.settings.set("projects_local_only", True)
+    proj.sheets.writes.clear()
+    proj.drive.calls.clear()
+    out = ok(proj.call("sync", "run"))
+    assert out["pushed"] == 0 and proj.sheets.writes == []  # the project's master rows wait here
+    synced = ok(call(proj, "project", "sync", DEV, projectId=p))
+    assert synced["skipped"] and synced["localOnly"] and synced["pendingLeft"] >= 1 and proj.sheets.writes == []
+    assert ok(call(proj, "project", "index", ASHA))["localOnly"] and ok(call(proj, "project", "prepare", ASHA, projectId=p))["localOnly"]
+    new = ok(call(proj, "project", "create", ASHA, name="Beta"))  # no Drive folder, no sheet: a workbook on this machine
+    assert new["spreadsheetId"] == f"local:projects/{new['projectId']}/project.xlsx" and new["folderId"] == ""
+    assert proj.drive.calls == []
+    ok(call(proj, "task", "add", ASHA, projectId=new["projectId"], record={"title": "Local work"}))  # it works as before
+    proj.settings.set("projects_local_only", False)
+    assert ok(proj.call("sync", "run"))["pushed"] >= 1  # turned off: the waiting rows go
+
+
 def test_completion_pushes_archive_before_backlog_and_a_half_pushed_task_keeps_one_row(proj):
     p = proj.pid
     t = ok(call(proj, "task", "add", DEV, projectId=p, record={"title": "Login"}))["task"]["id"]

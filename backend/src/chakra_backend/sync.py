@@ -197,7 +197,7 @@ def _sync(ctx, ids: list[str], *, local: bool = False) -> dict:
             if c.ensure:
                 ctx.sheets.ensure_tab(sid, c.tab, [*c.columns, "sync"])
             if c.writable:
-                pushed = _push(ctx, sid, c)
+                pushed = 0 if cid in localmode.PROJECT_CONTENTS and localmode.projects_local(ctx) else _push(ctx, sid, c)
                 total += pushed
                 n = _merge(ctx, sid, c)
             else:

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-from . import appfeatures, policy, writes
+from . import appfeatures, localmode, policy, writes
 from . import db as dbm
 from . import sync as sync_mod
 from .errors import ChakraError
@@ -251,7 +251,11 @@ def create(ctx, req: dict) -> dict:
     po = _person(ctx, po_id, "product owner")
     alloc = _alloc(req.get("allocation", ALLOCATION[1]))
     link = req.get("link")
-    if isinstance(link, str) and link.strip():
+    content = ctx.registry.get(_sp(ctx).projects)
+    pid = writes.next_id(ctx.db, content)
+    if localmode.projects_local(ctx):  # nothing goes to Google: the tracker is a workbook on this machine
+        sid, folder = f"local:projects/{pid}/project.xlsx", ""
+    elif isinstance(link, str) and link.strip():
         sid, folder = link.strip(), ""
     else:
         ctx.drive.require()
@@ -259,8 +263,6 @@ def create(ctx, req: dict) -> dict:
         sid = ctx.drive.create_spreadsheet(f"{name} Tracker", folder)
         emails = list(dict.fromkeys(e for e in (ctx.sheets.service_email(), me.get("email"), po.get("email")) if e and "@" in e))
         ctx.drive.share(sid, emails)
-    content = ctx.registry.get(_sp(ctx).projects)
-    pid = writes.next_id(ctx.db, content)
     writes.store(ctx, content, {"id": pid, "name": name, "spreadsheet_id": sid, "folder_id": folder, "creator_id": actor, "status": "active", "reason": "", "comment": ""})
     _store_member(ctx, {"project_id": pid, "employee_id": po_id, "is_product_owner": "TRUE", "allocation": alloc, "status": "active"})
     _put(ctx, pid, "Members", {"employee_id": po_id, "role_id": ""})
@@ -273,8 +275,15 @@ def create(ctx, req: dict) -> dict:
     return out
 
 
+def _remote(ctx, sid: str) -> bool:
+    """A Google tracker that local-only mode must not touch."""
+    return localmode.projects_local(ctx) and not sid.startswith("local:")
+
+
 def prepare(ctx, req: dict) -> dict:
     p = P(ctx, req, manager=True)
+    if _remote(ctx, p.sid):
+        return {"projectId": p.id, "created": [], "skipped": True, "localOnly": True}
     return {"projectId": p.id, "created": _prepare_tabs(ctx, p.sid)}
 
 
@@ -305,6 +314,8 @@ def update(ctx, req: dict) -> dict:
 def sync(ctx, req: dict) -> dict:
     p = P(ctx, req, write=False)
     dirty = ctx.db.execute("SELECT COUNT(*) FROM project_rows WHERE project_id=? AND is_dirty=1", (p.id,)).fetchone()[0]
+    if _remote(ctx, p.sid):  # its changes wait here, marked changed, until local-only mode is turned off
+        return {"projectId": p.id, "pushed": 0, "errors": [], "pendingLeft": dirty, "skipped": True, "localOnly": True}
     if not dirty and sync_mod.fresh(ctx, [f"project:{p.id}"], req.get("maxAgeSeconds")):
         return {"projectId": p.id, "pushed": 0, "errors": [], "pendingLeft": 0, "skipped": True}
     pushed, errors = 0, []
@@ -452,7 +463,7 @@ def refresh_index(ctx, owner_email: str = "") -> dict:
 
 def _mirror(ctx, actor: str = "") -> None:
     """After a change: update the index, quietly (offline or signed out just leaves it for the next change)."""
-    if not _sp(ctx).uses_drive:
+    if not _sp(ctx).uses_drive or localmode.projects_local(ctx):
         return
     try:
         refresh_index(ctx, _employees(ctx).get(actor, {}).get("email", ""))
@@ -461,6 +472,8 @@ def _mirror(ctx, actor: str = "") -> None:
 
 
 def index(ctx, req: dict) -> dict:
+    if localmode.projects_local(ctx):
+        return {"skipped": True, "localOnly": True}
     return refresh_index(ctx, _employees(ctx).get(_gate(ctx, req), {}).get("email", ""))
 
 
