@@ -73,6 +73,8 @@ def _replace(ctx, sid: str, content) -> int:
 def _push(ctx, sid: str, content) -> int:
     """Send dirty rows to the sheet; clear a dirty flag only for rows that were actually sent."""
     dirty = ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE is_dirty=1").fetchall()
+    if content.id in localmode.PROJECT_CONTENTS:  # a project that is not enabled for Google keeps its master rows here
+        dirty = [d for d in dirty if localmode.may_push(ctx, d[localmode.PROJECT_CONTENTS[content.id]])]
     if not dirty:
         return 0
     rows = ctx.sheets.read(sid, content.tab)
@@ -197,7 +199,7 @@ def _sync(ctx, ids: list[str], *, local: bool = False) -> dict:
             if c.ensure:
                 ctx.sheets.ensure_tab(sid, c.tab, [*c.columns, "sync"])
             if c.writable:
-                pushed = 0 if cid in localmode.PROJECT_CONTENTS and localmode.projects_local(ctx) else _push(ctx, sid, c)
+                pushed = _push(ctx, sid, c)
                 total += pushed
                 n = _merge(ctx, sid, c)
             else:

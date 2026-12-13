@@ -222,6 +222,32 @@ def test_local_only_mode_sends_nothing_of_projects_to_google(proj):
     assert ok(proj.call("sync", "run"))["pushed"] >= 1  # turned off: the waiting rows go
 
 
+def test_a_manager_enables_one_project_for_google(proj):
+    p = proj.pid
+    t = ok(call(proj, "task", "add", DEV, projectId=p, record={"title": "Login"}))["task"]["id"]
+    proj.settings.set("projects_local_only", True)
+    proj.sheets.writes.clear()
+    new = ok(call(proj, "project", "create", ASHA, name="Beta"))["projectId"]
+    ok(call(proj, "task", "add", ASHA, projectId=new, record={"title": "Local work"}))
+    listed = {x["id"]: x["remote"] for x in ok(call(proj, "project", "list", ASHA))["projects"]}
+    assert listed == {p: False, new: False}  # local by default, the old Google tracker included
+    assert code(call(proj, "project", "set-remote", DEV, projectId=new, on=True)) == "project_forbidden"  # a manager decides
+    ok(call(proj, "project", "set-remote", RAVI, projectId=p, on=True))  # a project that already has a Google tracker: just enabled
+    out = ok(call(proj, "project", "sync", RAVI, projectId=p))
+    assert "skipped" not in out and out["pushed"] >= 1 and proj.sheets.tabs["Backlog"][1][0] == t
+    on = ok(call(proj, "project", "set-remote", ASHA, projectId=new, on=True))  # a local one: Drive folder and sheet made, every row queued
+    assert on["remote"] and on["pending"] >= 2 and proj.drive.calls[-1][0] == "share"
+    listed = {x["id"]: x["remote"] for x in ok(call(proj, "project", "list", ASHA))["projects"]}
+    assert listed == {p: True, new: True}
+    out = ok(call(proj, "project", "sync", ASHA, projectId=new))
+    assert out["errors"] == [] and out["pushed"] >= 2 and out["pendingLeft"] == 0
+    ok(proj.call("sync", "run"))
+    assert proj.sheets.cell("Project", new, "name") == "Beta"  # its master row goes once enabled
+    ok(call(proj, "project", "set-remote", ASHA, projectId=new, on=False))
+    ok(call(proj, "task", "add", ASHA, projectId=new, record={"title": "Later"}))
+    assert ok(call(proj, "project", "sync", ASHA, projectId=new))["localOnly"]  # off again: changes wait
+
+
 def test_completion_pushes_archive_before_backlog_and_a_half_pushed_task_keeps_one_row(proj):
     p = proj.pid
     t = ok(call(proj, "task", "add", DEV, projectId=p, record={"title": "Login"}))["task"]["id"]
