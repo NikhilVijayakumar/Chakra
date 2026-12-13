@@ -136,7 +136,9 @@ def team(ctx, req: dict) -> dict:
 
 
 def advise(ctx, req: dict) -> dict:
-    """`{workflow, question, harness?, model?, web?}`: run a Dhi workflow step by step; the result is a proposed recommendation."""
+    """`{workflow, question, product?, harness?, model?, web?}`: start a Dhi workflow as tasks of its project (Riddhi, tracked in Yojana) and run it until it needs a person.
+    A finished run returns the proposed recommendation; a run that waits returns what it waits for (the owner decides in Dhi or on Telegram, then it goes on)."""
+    from . import dhirun  # dhirun uses this module's helpers
     actor = dhi.actor_of(ctx, req)
     company = dhi.company_of(ctx, req, actor)
     scope = {company} if company else dhi.allowed(ctx, actor)
@@ -146,37 +148,8 @@ def advise(ctx, req: dict) -> dict:
     wf = next((w for w in studio._rows(s, "workflows") if w["app"] == APP and w["status"] == "active" and wanted in (w["id"], w["name"])), None)
     if not wf:
         raise ChakraError("not_found", f"no active Dhi workflow '{wanted}' (define it in Samanvaya, or run scripts/dhi_studio_seed.py)")
-    div = next((d for d in studio._rows(s, "divisions") if d["app"] == APP and d["status"] == "active" and studio.division_section(s, d) == wf["section"]), None)
-    if not div:
-        raise ChakraError("validation_failed", f"no Dhi division for the {wf['section']} section")
-    steps = json.loads(wf["steps"])
-    templates = {t["id"]: t for t in studio._rows(s, "task_templates")}
-    roles = _roles(s)
-    who = workflows.assign_steps(steps, templates, studio.team_of(s, div))
-    data = dhi._snapshot(ctx, _areas(s, wf["section"]), scope)
-    final = next((x["key"] for x in reversed(steps) if templates[x["taskTemplateId"]]["kind"] != "review"), steps[-1]["key"])
-    target = str(req.get("target") or (re.search(r"\bRT\d+\b", question) or [""])[0])  # the role a design workflow is about, named in the request or the question
-    final_format = next((t["output_schema"] for x in steps if x["key"] == final and "JSON" in (t := templates[x["taskTemplateId"]])["output_schema"]), _advice(s, "format")["text"])  # the final step's own format is data
-    done: dict[str, str] = {}
-    reviews = []
-    for step in steps:
-        t, e = templates[step["taskTemplateId"]], who[step["key"]]
-        upstream = "\n\n".join(f"## From {who[k]['name']}\n{done[k][:dhi.MAX_TEXT]}" for k in step["dependsOn"])
-        evidence = evolve.retrieve(s, None, studio._split(t["tools"]), {"target": target, "question": question})  # the tools the task's template names (tool rows: data)
-        user = "\n\n".join(x for x in (
-            f"Today is {date.today()}.", f"# Company data\n{data}", f"# Colleagues' work\n{upstream}" if upstream else "", f"# Question\n{question}",
-            f"# Evidence\n{evidence}" if evidence else "",
-            f"# Your task\n{step.get('title') or t['title']}: {step.get('objective') or t['objective']}", final_format if step["key"] == final else "") if x)
-        done[step["key"]] = dhi.model_answer(ctx, _runtime(req, t), str(req.get("model") or ""), _persona(s, e, roles.get(e["role_template_id"], {})), user,
-                                             bool(req.get("web")) and t["kind"] != "review")
-        if t["kind"] == "review":
-            reviews.append(done[step["key"]])
-    got = dhi._parse(done[final])
-    got |= {"title": got["title"] or question[:120], "summary": got["summary"] or done[final][:dhi.MAX_TEXT]}
-    row = dhi.propose(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, **got}, advisor=who[final]["name"], scope=sorted(scope))["recommendation"]
-    if reviews:
-        row = dhi.save(ctx, "recommendations", row["id"], {**row, "review": "\n\n".join(reviews)[:dhi.MAX_TEXT]}, "workflow", "review")
-    return {"recommendation": row} | _changes(ctx, done[final], row)
+    run = dhirun.start(s, req, wf, question, sorted(scope), actor, str(req.get("product") or ""))
+    return dhirun.advance(ctx, run["id"], req)
 
 
 def _changes(ctx, answer: str, rec: dict) -> dict:

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from . import dhi, handover, policy, reviewpoints, studio, studioprojects
+from . import dhi, dhirun, handover, policy, reviewpoints, studio, studioprojects
 from .errors import ChakraError
 
 KEY = "review:"  # the purpose of the message goes in its key; the project and the task follow
@@ -54,7 +54,9 @@ def _decide(ctx, actor: str, project_id: str, task_id: str, decision: str, comme
         out = reviewpoints.decide_task(s, p, task, VERDICTS[decision], comment, actor)
     dhi.log(ctx, actor, f"review:{decision}", f"{project_id}:{task_id}", comment[:200])
     dhi.db(ctx).commit()
-    return out | {"title": item["title"], "project": item["project"]}
+    run = dhirun.run_of(ctx, project_id, task)
+    went = dhirun.advance(ctx, run["id"], {}) if run and run["status"] == "running" else {}  # the owner decided: the run goes on (or redoes the step)
+    return out | {"title": item["title"], "project": item["project"], "run": went.get("run", {}).get("id", "") or (went.get("recommendation") or {}).get("id", "")}
 
 
 def decide(ctx, req: dict) -> dict:

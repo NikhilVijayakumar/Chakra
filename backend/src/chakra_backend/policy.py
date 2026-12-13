@@ -148,14 +148,13 @@ DEFAULTS = [
     ("notice:dhi-chat-message", "notice", "dhi-chat-message", {"text": "{who}: {text}\n\nReply here to answer; the full message is in Dhi, under Chat."}),
     ("notice:dhi-chat-approval", "notice", "dhi-chat-approval", {"text": "{who} asks you to approve: {title}\n\n{brief}\n\nThe full details are in Dhi, under Chat."}),
     # planning: how a team plans. `default` applies everywhere; a section's own row (named by the section, lower case) overrides it key by key.
-    ("planning:default", "planning", "default", {"max_rounds": 3, "max_audit_rounds": 3, "backlog": False,
+    ("planning:default", "planning", "default", {"max_rounds": 3, "max_audit_rounds": 3, "backlog": False, "result_stage": "Implement",
         "review_title": "Owner reviews: {stage}", "review_objective": "The owner reviews the work of the stage {stage} and approves, rejects or changes it. The AI continues after the review is finished; a rejection sends the stage back with the owner's comment."}),  # rounds of a plan before it goes up a level; audit rounds before the owner decides; backlog: plan milestones, epics and stories first
     ("planning:plot", "planning", "plot", {"backlog": True, "brief": "No idea or story was given, on purpose: nothing is missing and nobody will supply one. Invent an original {genre} story. "
         "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
         "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote."}),
-    # the common project of each Dhi section: the operational project (an `aspect`) that holds its recurring work in Riddhi and in Dharma
-    *((f"planning:{s}", "planning", s, {"project": a}) for s, a in (("strategy", "Strategy"), ("commercial", "Commercial and Publishing"), ("operations", "Operations"),
-                                                                   ("technology", "Technology and R&D"), ("finance", "Finance"), ("legal", "Legal and Compliance"), ("funding", "Funding"))),
+    # the common project of each Dhi section, by code name (renamed later in Yojana): it holds the recurring work in Riddhi and in Dharma
+    *((f"planning:{s}", "planning", s, {"project": f"DHI-{s.upper()}"}) for s in ("strategy", "commercial", "operations", "technology", "finance", "legal", "funding")),
     # Dhi: what its advisors may read, what they are told, and the checks that run by themselves. Edited here; dhipeople.py and dhi.py only read them.
     ("access:default", "access", "default", {"areas": ["company"]}),  # a section with no row of its own reads the company profile only
     ("access:strategy", "access", "strategy", {"areas": ["company", "strategy", "operations", "intelligence"]}),
