@@ -169,6 +169,7 @@ export const OPS = {
   'project.sync': ['project', 'sync'],
   'project.members': ['project', 'members'],
   'project.setMember': ['project', 'set-member'],
+  'project.setRemote': ['project', 'set-remote'],
   'project.removeMember': ['project', 'remove-member'],
   'project.propose': ['project', 'propose'],
   'project.approve': ['project', 'approve'],
@@ -397,7 +398,7 @@ export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
 )
 /** Operations only the Chakra window may run (never an embedded app). */
 export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local'])
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.setRemote', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart'])
 
 export interface ChakraApi {
   cli: {

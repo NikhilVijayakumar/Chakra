@@ -24,13 +24,24 @@ def login_off() -> bool:
     return _off("CHAKRA_LOGIN")
 
 
-PROJECT_CONTENTS = ("projects", "project_members")  # the master rows of Yojana and Kaala projects
+PROJECT_CONTENTS = {"projects": "id", "project_members": "project_id"}  # the master rows of Yojana and Kaala projects -> the column holding the project id
 
 
 def projects_local(ctx) -> bool:
-    """Setting `projects_local_only` (or CHAKRA_PROJECTS_LOCAL_ONLY): the Dharma projects, with their tasks (Yojana) and time (Kaala), stay on this machine.
-    Nothing of them is created, read, written or mirrored in Google Drive or the sheets; their rows wait here, marked changed, until the setting is turned off."""
+    """Setting `projects_local_only` (or CHAKRA_PROJECTS_LOCAL_ONLY): Dharma projects, with their tasks (Yojana) and time (Kaala), are local by default.
+    A local project is created, read and written on this machine only. One goes to Google Drive and the sheets only when a manager enables it in Yojana
+    (`project.set-remote`), which adds it to the setting `projects_remote`. Changes to a project that is not enabled wait here, marked changed."""
     return str(ctx.settings.get("projects_local_only") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def remote_projects(ctx) -> list[str]:
+    got = ctx.settings.get("projects_remote") or []
+    return [x.strip() for x in got.split(",") if x.strip()] if isinstance(got, str) else [str(x) for x in got]
+
+
+def may_push(ctx, pid: str) -> bool:
+    """False while projects are local by default and this one has not been enabled for Google."""
+    return not projects_local(ctx) or pid in remote_projects(ctx)
 
 
 def mode(_ctx, _req: dict) -> dict:

@@ -233,7 +233,8 @@ def list_(ctx, req: dict) -> dict:
         out.append({"id": r["id"], "name": r["name"], "status": "active" if _is_active(r) else "inactive", "reason": r.get("reason", ""), "comment": r.get("comment", ""),
                     "creatorId": r["creator_id"], "isManager": manager, "isProductOwner": bool(mine and _truthy(mine["is_product_owner"])),
                     "allocation": int(float(mine["allocation"])) if mine and str(mine["allocation"]).strip() else None,
-                    "role": names.get(tab.get(actor, ""), ""), "members": len(pm)})
+                    "role": names.get(tab.get(actor, ""), ""), "members": len(pm),
+                    "remote": not str(r.get("spreadsheet_id", "")).startswith("local:") and localmode.may_push(ctx, r["id"])})
     return {"projects": out}
 
 
@@ -253,7 +254,7 @@ def create(ctx, req: dict) -> dict:
     link = req.get("link")
     content = ctx.registry.get(_sp(ctx).projects)
     pid = writes.next_id(ctx.db, content)
-    if localmode.projects_local(ctx):  # nothing goes to Google: the tracker is a workbook on this machine
+    if localmode.projects_local(ctx) and req.get("remote") is not True:  # nothing goes to Google: the tracker is a workbook on this machine
         sid, folder = f"local:projects/{pid}/project.xlsx", ""
     elif isinstance(link, str) and link.strip():
         sid, folder = link.strip(), ""
@@ -263,6 +264,8 @@ def create(ctx, req: dict) -> dict:
         sid = ctx.drive.create_spreadsheet(f"{name} Tracker", folder)
         emails = list(dict.fromkeys(e for e in (ctx.sheets.service_email(), me.get("email"), po.get("email")) if e and "@" in e))
         ctx.drive.share(sid, emails)
+    if localmode.projects_local(ctx) and not sid.startswith("local:"):  # asked for Google from the start
+        ctx.settings.set("projects_remote", [*localmode.remote_projects(ctx), pid])
     writes.store(ctx, content, {"id": pid, "name": name, "spreadsheet_id": sid, "folder_id": folder, "creator_id": actor, "status": "active", "reason": "", "comment": ""})
     _store_member(ctx, {"project_id": pid, "employee_id": po_id, "is_product_owner": "TRUE", "allocation": alloc, "status": "active"})
     _put(ctx, pid, "Members", {"employee_id": po_id, "role_id": ""})
@@ -275,14 +278,38 @@ def create(ctx, req: dict) -> dict:
     return out
 
 
-def _remote(ctx, sid: str) -> bool:
-    """A Google tracker that local-only mode must not touch."""
-    return localmode.projects_local(ctx) and not sid.startswith("local:")
+def _remote(ctx, p) -> bool:
+    """A Google tracker that is not enabled for Google: local-by-default mode must not touch it."""
+    return not p.sid.startswith("local:") and not localmode.may_push(ctx, p.id)
+
+
+def set_remote(ctx, req: dict) -> dict:
+    """`{projectId, on}`: a manager sends this project to Google (on) or stops (off). On a local project it makes the Drive folder and sheet and queues every row."""
+    p = P(ctx, req, manager=True)
+    on = req.get("on")
+    if not isinstance(on, bool):
+        raise ChakraError("invalid_request", "on must be true or false")
+    ids = [i for i in localmode.remote_projects(ctx) if i != p.id]
+    if on and p.sid.startswith("local:"):
+        ctx.drive.require()
+        me = _person(ctx, p.actor, "you")
+        folder = ctx.drive.create_folder(p.row["name"], ctx.drive.root_folder())
+        sid = ctx.drive.create_spreadsheet(f"{p.row['name']} Tracker", folder)
+        emails = list(dict.fromkeys(e for e in (ctx.sheets.service_email(), me.get("email")) if e and "@" in e))
+        ctx.drive.share(sid, emails)
+        _prepare_tabs(ctx, sid)
+        writes.store(ctx, ctx.registry.get(_sp(ctx).projects), {**{k: p.row.get(k, "") for k in ("id", "name", "creator_id", "status", "reason", "comment")}, "spreadsheet_id": sid, "folder_id": folder})
+        ctx.db.execute("UPDATE project_rows SET is_dirty=1 WHERE project_id=?", (p.id,))  # every row goes into the new sheet
+        ctx.db.commit()
+    if on:
+        ids.append(p.id)
+    ctx.settings.set("projects_remote", ids)
+    return {"projectId": p.id, "remote": on and True, "pending": ctx.db.execute("SELECT COUNT(*) FROM project_rows WHERE project_id=? AND is_dirty=1", (p.id,)).fetchone()[0]}
 
 
 def prepare(ctx, req: dict) -> dict:
     p = P(ctx, req, manager=True)
-    if _remote(ctx, p.sid):
+    if _remote(ctx, p):
         return {"projectId": p.id, "created": [], "skipped": True, "localOnly": True}
     return {"projectId": p.id, "created": _prepare_tabs(ctx, p.sid)}
 
@@ -314,7 +341,7 @@ def update(ctx, req: dict) -> dict:
 def sync(ctx, req: dict) -> dict:
     p = P(ctx, req, write=False)
     dirty = ctx.db.execute("SELECT COUNT(*) FROM project_rows WHERE project_id=? AND is_dirty=1", (p.id,)).fetchone()[0]
-    if _remote(ctx, p.sid):  # its changes wait here, marked changed, until local-only mode is turned off
+    if _remote(ctx, p):  # its changes wait here, marked changed, until local-only mode is turned off
         return {"projectId": p.id, "pushed": 0, "errors": [], "pendingLeft": dirty, "skipped": True, "localOnly": True}
     if not dirty and sync_mod.fresh(ctx, [f"project:{p.id}"], req.get("maxAgeSeconds")):
         return {"projectId": p.id, "pushed": 0, "errors": [], "pendingLeft": 0, "skipped": True}
@@ -885,7 +912,7 @@ def report_sprint(ctx, req: dict) -> dict:
 
 
 COMMANDS = {
-    ("project", "list"): list_, ("project", "create"): create, ("project", "prepare"): prepare, ("project", "update"): update, ("project", "sync"): sync,
+    ("project", "list"): list_, ("project", "create"): create, ("project", "set-remote"): set_remote, ("project", "prepare"): prepare, ("project", "update"): update, ("project", "sync"): sync,
     ("project", "members"): members, ("project", "index"): index, ("project", "set-member"): set_member, ("project", "remove-member"): remove_member,
     ("role", "list"): roles, ("role", "add"): role_add, ("role", "rename"): role_rename, ("role", "set-actions"): role_set_actions, ("role", "remove"): role_remove,
     ("sprint", "list"): sprints, ("sprint", "create"): sprint_create, ("sprint", "update"): sprint_update,
