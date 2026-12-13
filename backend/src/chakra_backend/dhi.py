@@ -16,7 +16,7 @@ import time
 from datetime import date
 from pathlib import Path
 
-from . import appfeatures, harness, lmstudio, modellist, studio, studioprojects
+from . import appfeatures, harness, lmstudio, modellist, policy, studio, studioprojects
 from .errors import ChakraError
 
 APP_NAME = "Dhi"
@@ -71,20 +71,6 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "schedules": ("company", "Monitoring schedules", [_f("name"), _f("frequency", options=["daily", "weekly", "monthly", "quarterly", "annually"]), _f("action", options=["remind", "advise"]), _f("workflow"), _f("web", options=["no", "yes"]), _f("message", "long"), _s("off", "on")]),
 }
 
-_SCHEDULES = (  # name, frequency, action, workflow (defined in Samanvaya), message. All start off: a person turns each one on.
-    ("Availability and blockers", "weekly", "remind", "", "Please send your available hours this week with /hours <number>, and any blocker with /blocker <text>."),
-    ("Product progress analysis", "daily", "advise", "Delivery and release forecast", "Analyse product progress and name what is at risk."),
-    ("Release forecast", "weekly", "advise", "Delivery and release forecast", "Forecast the release dates from capacity and remaining effort."),
-    ("Financial expenditure review", "weekly", "advise", "Financial review", "Review expenditure against budget."),
-    ("Funding discovery", "weekly", "advise", "Funding discovery", "Find funding opportunities open now for this company."),
-    ("Regulatory change monitoring", "weekly", "advise", "Compliance review", "Report regulatory changes that may apply."),
-    ("Marketing performance", "weekly", "advise", "Commercial review", "Review marketing performance."),
-    ("Licence change monitoring", "monthly", "advise", "Licensing assessment", "Check whether the licences in the register changed."),
-    ("Resource allocation", "monthly", "advise", "Monthly company plan", "Recommend this month's allocation across product, R&D, marketing and operations."),
-    ("Strategy review", "quarterly", "advise", "Monthly company plan", "Review the business strategy."),
-    ("Vision review", "annually", "remind", "", "Time for the annual review of the company vision."),
-)
-
 _OPEN: dict[Path, sqlite3.Connection] = {}
 
 
@@ -110,8 +96,9 @@ def db(ctx) -> sqlite3.Connection:
             """
         )
         if not c.execute("SELECT 1 FROM kv WHERE k='seeded'").fetchone():
-            for i, (name, freq, action, workflow, message) in enumerate(_SCHEDULES, 1):
-                _put(c, "schedules", f"SCH{i:03d}", {"name": name, "frequency": freq, "action": action, "workflow": workflow, "web": "no", "message": message, "status": "off"}, "dhi")
+            for i, r in enumerate(policy.rows(studio.studio_db(ctx), "schedule"), 1):  # the schedules are defined in Samanvaya (Policy); all start off: a person turns each one on
+                d = r["data"]
+                _put(c, "schedules", f"SCH{i:03d}", {"name": r["name"], "frequency": d["frequency"], "action": d["action"], "workflow": d.get("workflow", ""), "web": "no", "message": d.get("message", ""), "status": "off"}, "dhi")
             c.execute("INSERT INTO kv VALUES ('seeded', '1')")
         if not c.execute("SELECT 1 FROM kv WHERE k='companies'").fetchone():
             n = 0
