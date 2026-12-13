@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 
-from . import dhi, dhichat, dhipeople, dhiretry, dhiwatch, net, notices, studio
+from . import dhi, dhichat, dhiexternal, dhipeople, dhiretry, dhiwatch, net, notices, studio
 from .errors import ChakraError
 
 CODE_TTL = 3600
@@ -58,9 +58,20 @@ def ask_hours(ctx) -> None:
         if person not in dhi.linked(ctx) or name in have:
             continue
         text = (f"{name}, how many hours will you work this week (Sun {week} to Sat {end})? Reply with a number, or enter it in Dhi. "
-                "It is a plan, not a promise: part time is fine.")
+                "It is a plan, not a promise: part time is fine. Anything done outside our tools last week? Send /ext to log it, or reply none.")
         for slot in (1, 2) if now.hour >= 17 else (1,):
             dhi.notify(ctx, person, text if slot == 1 else "Reminder: " + text, f"{HOURS_KEY}{week}:{slot}:{person}")
+
+
+def _ext(ctx, token: str, chat: dict, text: str) -> bool:
+    """`/ext` and its questions, and `none` to Sunday's question about work outside our tools; for a linked private chat only."""
+    row = dhi.db(ctx).execute("SELECT person FROM links WHERE chat_id=?", (str(chat["id"]),)).fetchone()
+    if not row:
+        return False  # a stranger's /ext is not read
+    if text.strip().lower() == "none" and dhi.db(ctx).execute("SELECT 1 FROM outbox WHERE key LIKE ?", (f"{HOURS_KEY}%:{row['person']}",)).fetchone():
+        api(token, "sendMessage", {"chat_id": str(chat["id"]), "text": "Noted: nothing outside our tools."})
+        return True
+    return dhiexternal.chat(ctx, api, token, str(chat["id"]), row["person"], text)
 
 
 def _hours(ctx, token: str, chat: dict, text: str) -> bool:
@@ -247,6 +258,8 @@ def _receive(ctx, token: str, update: dict) -> None:
         return _tap(ctx, token, update["callback_query"])
     msg = update.get("message") or {}
     chat, text = msg.get("chat") or {}, msg.get("text") or ""
+    if chat.get("type") == "private" and _ext(ctx, token, chat, text):
+        return
     if chat.get("type") == "private" and _hours(ctx, token, chat, text):
         return
     if chat.get("type") == "private" and text and not text.startswith("/"):
