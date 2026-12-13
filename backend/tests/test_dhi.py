@@ -533,3 +533,27 @@ def test_owner_decisions_on_dhi_work_in_dhi_and_on_telegram(d, monkeypatch):
     studioprojects.task_update(s, base | {"taskId": work, "record": {"status": "done"}})
     assert dhireview.decide_by(d.ctx(), "e1", pid, own, "approve")["status"] == "done"  # from the linked Telegram chat
     assert code(d, "review-decide", APP | {"projectId": pid, "taskId": own, "decision": "approve"}) == "validation_failed"  # once
+
+
+def test_a_dhi_run_is_tasks_in_yojana_and_waits_for_the_owner(d, monkeypatch):
+    from chakra_backend import dhirun, projects
+    spec = importlib.util.spec_from_file_location("dhi_phases_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_phases_seed.py")
+    phases = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(phases)
+    s = studio.studio_ctx(d.ctx())
+    seed.seed(s)
+    phases.seed(s)
+    ok(d, "record-save", APP | {"kind": "finance", "record": {"description": "SECRET-GPU", "amount": "5"}})
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: json.dumps({"title": "T", "summary": "S", "risks": ["a", "b"]}))
+    out = ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
+    run = out["run"]
+    assert "recommendation" not in out and out["waiting"]  # stops at the owner's permission
+    rows = projects._rows(s, run["project_id"], "Backlog")
+    assert {t["title"] for t in rows} >= {"Propose and justify", "Owner permission to start", "Owner reviews the result"}
+    assert "SECRET-GPU" not in json.dumps(rows) and next(t for t in rows if t["title"] == "Propose and justify")["status"] == "done"
+    assert not any(t["status"] == "done" for t in rows if t["title"] in ("Owner permission to start", "Plan the work as epics, stories and tasks"))
+    for _ in range(2):  # permission, then the final review: each is the owner's decision in Dhi
+        item = ok(d, "review-list", APP)["items"][0]
+        ok(d, "review-decide", APP | {"projectId": item["projectId"], "taskId": item["taskId"], "decision": "approve"})
+    fin = dhi.get(d.ctx(), "runs", run["id"])
+    assert fin["status"] == "finished" and dhi.get(d.ctx(), "recommendations", fin["recommendation"])["status"] == "proposed"
