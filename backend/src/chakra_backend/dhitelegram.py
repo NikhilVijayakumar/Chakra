@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 
-from . import dhi, dhichat, dhiexternal, dhipeople, dhiretry, dhiwatch, net, notices, studio
+from . import dhi, dhichat, dhiexternal, dhipeople, dhireview, dhiretry, dhiwatch, net, notices, studio
 from .errors import ChakraError
 
 CODE_TTL = 3600
@@ -209,6 +209,8 @@ def _tap(ctx, token: str, tap: dict) -> None:
     chat_id = str((msg.get("chat") or {}).get("id") or "")
     row = dhi.db(ctx).execute("SELECT person FROM links WHERE chat_id=?", (chat_id,)).fetchone() if chat_id and (msg.get("chat") or {}).get("type") == "private" else None
     verdict, _, card_id = data.partition(":")
+    if row and verdict in ("va", "vr"):
+        return _decided(ctx, token, chat_id, tap, row["person"], card_id, "approve" if verdict == "va" else "reject")
     if row and verdict in ("r", "h", "m", "g"):
         return _fix(ctx, token, chat_id, tap, data)
     if not row or verdict not in ("approve", "reject") or not card_id:
@@ -218,6 +220,19 @@ def _tap(ctx, token: str, tap: dict) -> None:
         said = ("Approved" if verdict == "approve" else "Rejected") + ": " + done["card"]["title"]
     except ChakraError as e:
         said = "Already answered." if "waiting for an answer" in e.message else f"Not done: {e.message}"
+    api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
+    api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
+
+
+def _decided(ctx, token: str, chat_id: str, tap: dict, person: str, ref: str, decision: str) -> None:
+    """Approve or Reject on an owner-review message: the linked chat is the person, once per task."""
+    pid, _, tid = ref.partition(":")
+    try:
+        done = dhireview.decide_by(ctx, person, pid, tid, decision)
+        said = dhi.say(ctx, "dhi-review-decided", verdict="Approved" if decision == "approve" else "Rejected", title=done["title"], project=done["project"])
+    except ChakraError as e:
+        said = "Already decided." if "nothing is waiting" in e.message else f"Not done: {e.message}"
+    msg = tap.get("message") or {}
     api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
     api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
 
@@ -311,6 +326,9 @@ def _flush(ctx, token: str) -> int:
                 if str(m["key"] or "").startswith(notices.RETRY_KEY):  # the project id sits between the purpose and the notice number
                     pid = m["key"][len(notices.RETRY_KEY):].split(":")[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Retry", "callback_data": f"r:{pid}"}, {"text": "Another harness", "callback_data": f"h:{pid}"}]]}
+                elif str(m["key"] or "").startswith(dhireview.KEY):  # project and task sit between the purpose and the person
+                    ref = m["key"][len(dhireview.KEY):].rsplit(":", 1)[0]
+                    body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"va:{ref}"}, {"text": "Reject", "callback_data": f"vr:{ref}"}]]}
                 elif str(m["key"] or "").startswith(dhichat.APPROVAL_KEY):  # the card id sits between the purpose and the person
                     card_id = m["key"][len(dhichat.APPROVAL_KEY):].rsplit(":", 1)[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"approve:{card_id}"}, {"text": "Reject", "callback_data": f"reject:{card_id}"}]]}
@@ -345,6 +363,10 @@ def run_schedules(ctx) -> list[str]:
             continue
         dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", dhi.say(ctx, "dhi-funding-closes", opportunity=f["opportunity"], closes=f["closes"], eligibility=f["eligibility"]), dhi.scope_of(f))
     ask_hours(ctx)
+    try:
+        dhireview.announce(ctx)  # what waits for the owner, once per task
+    except ChakraError as e:  # no studio yet: nothing waits
+        dhi.log(ctx, "scheduler", "review-announce-failed", "", e.message)
     try:
         notices.flush(ctx)
         dhiwatch.digest(ctx)

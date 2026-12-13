@@ -327,6 +327,8 @@ export const OPS = {
   'dhi.mailPrefer': ['dhi', 'mail-prefer'],
   'dhi.messageList': ['dhi', 'message-list'],
   'dhi.tick': ['dhi', 'tick'],
+  'dhi.reviewList': ['dhi', 'review-list'],
+  'dhi.reviewDecide': ['dhi', 'review-decide'],
   'handover.create': ['handover', 'create'],
   'handover.link': ['handover', 'link'],
   'handover.complete': ['handover', 'complete'],

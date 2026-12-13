@@ -510,3 +510,26 @@ def test_dhi_phases_are_workflow_data(d):
         human = [x["key"] for x in steps if tpl[x["taskTemplateId"]]["runtimes"] == "human"]
         assert human == ["permit", "owner_review"] and all(x.get("stage") for x in steps)
         assert all(x["dependsOn"] == ["plan"] for x in steps if x["key"].startswith("s"))
+
+
+def test_owner_decisions_on_dhi_work_in_dhi_and_on_telegram(d, monkeypatch):
+    from chakra_backend import dhireview, projects, studioprojects
+    seed.seed(studio.studio_ctx(d.ctx()))
+    s = studio.studio_ctx(d.ctx())
+    tpl = next(t for t in studio._rows(s, "task_templates") if t["title"] == "Independent review")
+    emp = next(e for e in studio._rows(s, "virtual_employees") if e["app"] == "dhi" and e["role_template_id"] == tpl["role_template_id"])
+    div = next(x for x in studio._rows(s, "divisions") if x["app"] == "dhi")
+    pid = studioprojects.project_create(s, {"name": "DHI-TEST", "divisionId": div["id"], "appId": "app1", "actorId": "e1"})["projectId"]
+    base = {"projectId": pid, "appId": "app1", "actorId": "e1"}
+    work = studioprojects.task_add(s, base | {"record": {"title": "Draft", "assignee_id": emp["id"], "status": "todo"}})["task"]["id"]
+    studioprojects.task_update(s, base | {"taskId": work, "record": {"status": "done"}})
+    own = studioprojects.task_add(s, base | {"record": {"title": "Owner reviews", "kind": "owner_review", "runtimes": "human", "assignee_id": emp["id"], "depends_on": work}})["task"]["id"]
+    assert [i["taskId"] for i in dhireview.waiting(d.ctx())] == [own]
+    assert ok(d, "review-list", APP)["items"][0]["work"][0]["title"] == "Draft"
+    assert code(d, "review-decide", {"projectId": pid, "taskId": own, "decision": "maybe", **APP}) == "validation_failed"
+    out = ok(d, "review-decide", APP | {"projectId": pid, "taskId": own, "decision": "reject", "comment": "Too thin"})
+    assert out["sentBack"] == [work]
+    assert next(t for t in projects._rows(s, pid, "Backlog") if t["id"] == work)["status"] == "todo" and dhireview.waiting(d.ctx()) == []
+    studioprojects.task_update(s, base | {"taskId": work, "record": {"status": "done"}})
+    assert dhireview.decide_by(d.ctx(), "e1", pid, own, "approve")["status"] == "done"  # from the linked Telegram chat
+    assert code(d, "review-decide", APP | {"projectId": pid, "taskId": own, "decision": "approve"}) == "validation_failed"  # once

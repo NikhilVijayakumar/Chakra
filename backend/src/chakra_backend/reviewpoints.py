@@ -72,6 +72,14 @@ def set_points(ctx, req: dict) -> dict:
     return {"after": wanted, "added": added, "removed": removed}
 
 
+def decide_task(ctx, p, task: dict, verdict: str, comment: str, author: str) -> dict:
+    """A person's verdict on a person-only task of a Riddhi project: approved finishes it; rejected sends the work it waited on back, with the comment."""
+    if verdict == "rejected":
+        return {"taskId": task["id"], "status": "todo", "sentBack": reject(ctx, p, task, comment, author)}
+    studioprojects.task_update(ctx, {"projectId": p.id, "taskId": task["id"], "record": {"status": "done", "review_done": "yes", "link_ref": task.get("link_ref", "")}})
+    return {"taskId": task["id"], "status": "done"}
+
+
 def reject(ctx, p, task: dict, comment: str, author: str) -> list[str]:
     """The owner rejected the review `task`: the tasks it waited on run again with the comment as feedback; the review waits for them again."""
     base = {"projectId": p.id}
