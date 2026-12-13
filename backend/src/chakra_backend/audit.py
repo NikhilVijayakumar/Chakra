@@ -21,7 +21,6 @@ from .errors import ChakraError
 
 KINDS = ("audit", "audit_report")
 SEVERITIES = ("high", "medium", "low")
-MAX_ROUNDS = 3
 IMPORT_FACTS = "TT098"  # the first step of the import workflow: the facts of an existing story
 FIXES = re.compile(r"^Fixes: (\S+)", re.M)
 
@@ -139,8 +138,9 @@ def start(ctx, req: dict) -> dict:
     open_ = [i for r in data["rounds"] for i in r["tasks"] if tasks.get(i, {}).get("status") != "done"]
     if open_ and not req.get("force"):
         raise ChakraError("validation_failed", f"the last audit round still has open tasks: {', '.join(open_[:8])}")
-    if len(data["rounds"]) >= MAX_ROUNDS and not req.get("force"):
-        raise ChakraError("validation_failed", f"{MAX_ROUNDS} audit rounds are done; the owner decides what is left (force=true runs another)")
+    limit = planning.rule(ctx, planning.section_of(ctx, p))["max_audit_rounds"]  # Policy `planning`, edited in Samanvaya
+    if len(data["rounds"]) >= limit and not req.get("force"):
+        raise ChakraError("validation_failed", f"{limit} audit rounds are done; the owner decides what is left (force=true runs another)")
     n = len(data["rounds"]) + 1
     targets = None
     if vani_quality.is_project(ctx, p):  # a Vani audit is paired with its workflow, starts only on finished work, and is bound to those versions

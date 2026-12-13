@@ -64,7 +64,10 @@ def ensure_operational(ctx, req: dict | None = None) -> dict:
             writes.store(sctx, sctx.registry.get("studio_projects"), {"id": pid, "name": a["name"], "spreadsheet_id": "", "division_id": "", "creator_id": "", "status": "active", "reason": "", "comment": ""})
             made.append(a["name"])
         if actor and not any(r["name"] == a["name"] for r in projects.dbm.effective_rows(cctx.db, cctx.registry.get("projects"))):
-            _dharma_project(cctx, a["name"], actor, _default_roles(cctx), [])
+            hid = _dharma_project(cctx, a["name"], actor, _default_roles(cctx), [])
+            ai = next((r for r in studio._rows(sctx, "studio_projects") if r["name"] == a["name"]), None)
+            if ai:
+                handover.pair_set(sctx, ai["id"], hid)
     return {"created": made}
 
 
@@ -140,6 +143,7 @@ def approve(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", f"roles need a name and actions from {', '.join(policy.ACTIONS)}")
     ai = studioprojects.project_create(sctx, {"name": name, "divisionId": req.get("divisionId")})
     human = _dharma_project(cctx, name, actor, roles, list(req.get("members") or []))
+    handover.pair_set(sctx, ai["projectId"], human)
     _close(sctx, p, t, "Approved: the project now exists.", "approved")
     return {"riddhiProjectId": ai["projectId"], "dharmaProjectId": human}
 

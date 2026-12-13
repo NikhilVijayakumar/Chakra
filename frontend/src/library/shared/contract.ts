@@ -327,6 +327,7 @@ export const OPS = {
   'dhi.messageList': ['dhi', 'message-list'],
   'dhi.tick': ['dhi', 'tick'],
   'handover.create': ['handover', 'create'],
+  'handover.link': ['handover', 'link'],
   'handover.complete': ['handover', 'complete'],
   'handover.decline': ['handover', 'decline'],
   'handover.chains': ['handover', 'chains'],

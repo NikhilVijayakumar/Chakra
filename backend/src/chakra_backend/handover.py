@@ -11,7 +11,7 @@ import json
 from datetime import date
 
 from . import db as dbm
-from . import policy, projects, studio, studioprojects, writes
+from . import policy, projects, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 PACKET = ("objective", "acceptance", "output_schema")  # what the person needs to know; inputs and the AI's own notes stay in Riddhi
@@ -23,12 +23,35 @@ def _ctxs(ctx):
     return dataclasses.replace(s, space=studioprojects.STUDIO), dataclasses.replace(s, db=s.cdb, cdb=None, space=projects.COMPANY)
 
 
-def _project(cctx, name: str) -> dict:
-    rows = dbm.effective_rows(cctx.db, cctx.registry.get("projects"))
-    row = next((r for r in rows if r["name"].strip().lower() == name.strip().lower() and projects._is_active(r)), None)
+def pair_of(sctx, ai_id: str) -> str:
+    """The Dharma project paired with a Riddhi project: stored by id, so renaming either one keeps them together."""
+    return str((vfs.read_json(sctx, f"projects/{ai_id}/pair.json") or {}).get("dharma") or "")
+
+
+def pair_set(sctx, ai_id: str, dharma_id: str) -> None:
+    vfs.write_json(sctx, f"projects/{ai_id}/pair.json", {"dharma": dharma_id})
+
+
+def _project(cctx, name: str, sctx=None, ai_id: str = "") -> dict:
+    """The Dharma project of a Riddhi project: its stored pair, else the one of the same name (and that is stored, so a later rename is safe)."""
+    rows = [r for r in dbm.effective_rows(cctx.db, cctx.registry.get("projects")) if projects._is_active(r)]
+    wanted = pair_of(sctx, ai_id) if sctx and ai_id else ""
+    row = next((r for r in rows if r["id"] == wanted), None) if wanted else next((r for r in rows if r["name"].strip().lower() == name.strip().lower()), None)
     if not row:
-        raise ChakraError("project_missing", f"no Dharma project named '{name}': a human must approve creating it first")
+        raise ChakraError("project_missing", f"no Dharma project {'paired with this one' if wanted else 'named ' + repr(name)}: a human must approve creating it first")
+    if sctx and ai_id and not wanted:
+        pair_set(sctx, ai_id, row["id"])
     return row
+
+
+def link(ctx, req: dict) -> dict:
+    """`{projectId, dharmaProjectId}`: pair a Riddhi project with a Dharma project whatever their names are."""
+    sctx, cctx = _ctxs(ctx)
+    ai = studioprojects._p(sctx, req, manager=True)
+    if not any(r["id"] == req.get("dharmaProjectId") for r in dbm.effective_rows(cctx.db, cctx.registry.get("projects"))):
+        raise ChakraError("not_found", "no such Dharma project")
+    pair_set(sctx, ai.id, req["dharmaProjectId"])
+    return {"projectId": ai.id, "dharmaProjectId": req["dharmaProjectId"]}
 
 
 def _ref(ref: str) -> tuple[str, str]:
@@ -63,7 +86,7 @@ def create(ctx, req: dict) -> dict:
     task = p.need("Backlog", req.get("taskId"), "task in the backlog")
     if task["status"] == "waiting_on_human" and task.get("link_ref"):
         return {"taskId": task["id"], "humanTaskRef": task["link_ref"], "created": False}
-    proj = _project(cctx, p.row["name"])
+    proj = _project(cctx, p.row["name"], sctx, p.id)
     packet = "\n\n".join(x for x in (task["title"], *(task.get(c, "") for c in PACKET)) if x)[:4000]
     tid = projects._next(cctx, proj["id"], "T", "Backlog", "Archive")
     row = {c: "" for c in projects.BACKLOG} | {"id": tid, "title": task["title"][:200], "description": packet, "status": "todo", "created_by": "dhi",
@@ -186,14 +209,19 @@ def graph(ctx, req: dict) -> dict:
 
 
 def projects_list(ctx, req: dict) -> dict:
-    """Every project of both suites, matched by name (Dhi only). A side that does not exist yet is null."""
+    """Every project of both suites, matched by the stored pair, else by name (Dhi only). A side that does not exist yet is null."""
     sctx, cctx = _ctxs(ctx)
-    ai = {r["name"].strip().lower(): r for r in studio._rows(sctx, "studio_projects")}
-    human = {r["name"].strip().lower(): r for r in dbm.effective_rows(cctx.db, cctx.registry.get("projects"))}
-    return {"projects": [{"name": (ai.get(k) or human[k])["name"],
-                          "riddhi": {"id": ai[k]["id"], "status": ai[k]["status"], **_counts(sctx, ai[k]["id"])} if k in ai else None,
-                          "dharma": {"id": human[k]["id"], "status": human[k]["status"], **_counts(cctx, human[k]["id"])} if k in human else None}
-                         for k in sorted({*ai, *human})]}
+    humans = {r["id"]: r for r in dbm.effective_rows(cctx.db, cctx.registry.get("projects"))}
+    by_name = {r["name"].strip().lower(): r["id"] for r in humans.values()}
+    rows, used = [], set()
+    for a in sorted(studio._rows(sctx, "studio_projects"), key=lambda r: r["name"].lower()):
+        hid = pair_of(sctx, a["id"]) or by_name.get(a["name"].strip().lower(), "")
+        h = humans.get(hid)
+        used.add(hid)
+        rows.append({"name": a["name"], "riddhi": {"id": a["id"], "status": a["status"], **_counts(sctx, a["id"])},
+                     "dharma": {"id": h["id"], "status": h["status"], "name": h["name"], **_counts(cctx, h["id"])} if h else None})
+    rows += [{"name": h["name"], "riddhi": None, "dharma": {"id": h["id"], "status": h["status"], "name": h["name"], **_counts(cctx, h["id"])}} for i, h in sorted(humans.items(), key=lambda x: x[1]["name"].lower()) if i not in used]
+    return {"projects": rows}
 
 
-COMMANDS = {("handover", "chains"): chains, ("handover", "graph"): graph, ("handover", "projects"): projects_list, ("handover", "create"): create, ("handover", "complete"): complete, ("handover", "decline"): decline, ("handover", "chain"): chain}
+COMMANDS = {("handover", "chains"): chains, ("handover", "graph"): graph, ("handover", "projects"): projects_list, ("handover", "create"): create, ("handover", "link"): link, ("handover", "complete"): complete, ("handover", "decline"): decline, ("handover", "chain"): chain}

@@ -8,7 +8,7 @@ own task plan, with separate QA and audit plans (`track`) made from the original
 The planning steps are ordinary studio tasks, so they run, log, version and take feedback like any other. The final plan
 is JSON: the document and what to create. Planning is not optional. Each level consults the level below (product owner the
 project manager, manager the team leads, team lead the team) and every one of them has to agree. A refusal redoes the whole
-round by itself; after `MAX_ROUNDS` it goes up a level. Nothing is created until approval: a person's, or the agreement
+round by itself; after the `max_rounds` of the Policy `planning` row it goes up a level. Nothing is created until approval: a person's, or the agreement
 alone when the project says so. In the other direction, whoever cannot follow a plan asks the level above (`consult_up`).
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import brainstorming, lmstudio, messages, planframe, projects, studio, studioprojects, vfs
+from . import brainstorming, lmstudio, messages, planframe, policy, projects, studio, studioprojects, vfs
 from .errors import ChakraError
 
 TEMPLATE_PATH = "templates/plan.md"
@@ -39,8 +39,18 @@ TRACKS = ("work", "detail", "qa", "audit")
 APPROVERS = ("person", "lead")
 SENIOR = ("lead", "owner", "head", "director")
 MAX_NEW = 30
-MAX_ROUNDS = 3
 DEVIATION = "DEVIATION:"
+
+
+def rule(ctx, section: str = "") -> dict:
+    """How a team plans: Samanvaya's `planning` row for the section over the `default` row (Policy)."""
+    rows = {r["name"]: r["data"] for r in policy.rows(studio.studio_db(ctx), "planning")}
+    return rows.get("default", {}) | rows.get((section or "").lower(), {})
+
+
+def section_of(ctx, p) -> str:
+    return studio.division_section(ctx, studio._get(ctx, "divisions", p.row["division_id"], "division"))
+
 MAX_TEXT = 4000
 # level -> (key of the list in the final plan, fields of an entry, the fields it cannot do without, what to ask for)
 LEVELS = {
@@ -670,7 +680,7 @@ def settle(ctx, project_req: dict, task: dict) -> None:
         kickoff.advance(ctx, base, task["plan_for"])
         return
     rounds = sum(1 for t in _tasks(p) if t.get("plan_for") == task["plan_for"] and _opens(t))
-    if rounds < MAX_ROUNDS:
+    if rounds < rule(ctx, section_of(ctx, p))["max_rounds"]:
         _again(ctx, p, base, steps, why)
         return
     for t in steps:  # held: nothing that waits for the agreement may start

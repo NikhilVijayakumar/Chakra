@@ -12,7 +12,7 @@ import json
 from .errors import ChakraError
 
 ACTIONS = ("view", "comment", "review", "edit", "approve_plan", "assign", "manage_members")  # what the code can ask `can` about
-KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset", "alignment", "access", "advice", "schedule")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
+KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset", "alignment", "access", "advice", "schedule", "planning")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
 SLOT_ACTIONS = ("create_tasks", "create_epics", "create_items")  # what a template slot's text may become in Yojana (`evolve.fill`); which slot does which is data
 TOOL_PRIMITIVES = ("rows", "content", "memory", "count", "graph", "align", "policy")  # what a `tool` row can do (tools.py); the tools themselves are data
 GRAPH_QUERIES = ("upstream", "downstream", "why_blocked", "neighbours")
@@ -145,6 +145,11 @@ DEFAULTS = [
     ("notice:dhi-watch-more", "notice", "dhi-watch-more", {"text": "\n...and {n} more"}),
     ("notice:dhi-chat-message", "notice", "dhi-chat-message", {"text": "{who}: {text}\n\nReply here to answer; the full message is in Dhi, under Chat."}),
     ("notice:dhi-chat-approval", "notice", "dhi-chat-approval", {"text": "{who} asks you to approve: {title}\n\n{brief}\n\nThe full details are in Dhi, under Chat."}),
+    # planning: how a team plans. `default` applies everywhere; a section's own row (named by the section, lower case) overrides it key by key.
+    ("planning:default", "planning", "default", {"max_rounds": 3, "max_audit_rounds": 3, "backlog": False}),  # rounds of a plan before it goes up a level; audit rounds before the owner decides; backlog: plan milestones, epics and stories first
+    ("planning:plot", "planning", "plot", {"backlog": True, "brief": "No idea or story was given, on purpose: nothing is missing and nobody will supply one. Invent an original {genre} story. "
+        "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
+        "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote."}),
     # Dhi: what its advisors may read, what they are told, and the checks that run by themselves. Edited here; dhipeople.py and dhi.py only read them.
     ("access:default", "access", "default", {"areas": ["company"]}),  # a section with no row of its own reads the company profile only
     ("access:strategy", "access", "strategy", {"areas": ["company", "strategy", "operations", "intelligence"]}),
@@ -257,6 +262,8 @@ def check(db, kind: str, data: dict) -> None:
         match = data.get("match")
         if not isinstance(match, dict) or set(match) - {"template", "role", "kind", "section", "level", "department"} or set(data.get("tools") or []) - known or data.get("scope", "project") not in ("project", "company"):
             raise ChakraError("validation_failed", f"a toolset has `match` (template, role, kind, section, level, department), `tools` from {', '.join(sorted(known))} and a scope of project or company")
+    if kind == "planning" and any(k in data and (not isinstance(data[k], int) or data[k] < 1) for k in ("max_rounds", "max_audit_rounds")):
+        raise ChakraError("validation_failed", "a planning row has `max_rounds` and `max_audit_rounds` of 1 or more, `backlog` true or false, and optionally a `brief` text with {genre}")
     if kind == "access" and (not isinstance(data.get("areas"), list) or any(not isinstance(a, str) for a in data["areas"])):
         raise ChakraError("validation_failed", "an access row needs `areas`, a list of Dhi data areas")
     if kind == "advice" and not (str(data.get("text") or data.get("role") or "").strip()):
