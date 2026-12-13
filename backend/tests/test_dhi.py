@@ -57,6 +57,55 @@ def test_external_work_is_the_signed_in_persons(d):
     assert code(d, "record-save", APP | {"kind": "external_work", "record": {"what": "x", "tool": "magic"}}) == "validation_failed"
 
 
+def test_external_hours_reach_kaala_once(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    proj = d.call("project", "create", APP | {"name": "Dhi", "link": "existing-sheet"})
+    assert proj["ok"], proj
+    rec = {"what": "Costed the plan in a spreadsheet", "hours": "3", "division": "Dhi Finance", "tool": "spreadsheet"}
+    row = ok(d, "record-save", APP | {"kind": "external_work", "record": rec})["row"]
+    assert row["kaala"].startswith("posted:")
+    total = lambda: d.call("report", "timesheet", APP | {"projectId": proj["data"]["projectId"]})["data"]["total"]  # noqa: E731
+    assert total() == 3
+    ok(d, "record-save", APP | {"kind": "external_work", "id": row["id"], "record": {**rec, "what": "Costed the plan in a spreadsheet, again"}})
+    assert total() == 3  # saved again, not posted twice
+    ok(d, "record-save", APP | {"kind": "external_work", "id": row["id"], "record": {**rec, "hours": "5"}})
+    assert total() == 5  # a changed number replaces the entry
+    assert code(d, "record-save", APP | {"kind": "external_work", "record": {**rec, "division": "Nowhere"}}) == "validation_failed"
+    other = ok(d, "record-save", APP | {"kind": "external_work", "record": {**rec, "division": "Dhi Legal", "hours": "0"}})["row"]
+    assert other["kaala"] == "no hours"
+    rep = ok(d, "external-report", APP)
+    assert rep["total"] == 2 and rep["hours"] == 5 and rep["steps"][0]["division"] in ("Dhi Finance", "Dhi Legal")
+
+
+def test_ext_chat_logs_for_the_linked_person(d, monkeypatch):
+    queue, sent = [], []
+
+    def api(token, method, body, timeout=30):
+        if method == "getUpdates":
+            return list(queue)
+        sent.append((str(body["chat_id"]), body["text"]))
+        return {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    seed.seed(studio.studio_ctx(d.ctx()))
+    msg = lambda n, text, chat=7: {"update_id": n, "message": {"chat": {"id": chat, "type": "private"}, "text": text}}  # noqa: E731
+    secret = ok(d, "telegram-link", APP)["code"]
+    queue[:] = [msg(1, "/ext", chat=9), msg(2, f"/start {secret}")]
+    ok(d, "tick", {})
+    assert not [t for c, t in sent if c == "9"]  # a stranger's /ext is not read
+    answers = ["/ext", "dhi fin", "Costed it", "2", "1.5", "-"]
+    for n, text in enumerate(answers, 10):
+        queue[:] = [msg(n, text)]
+        ok(d, "tick", {})
+    rows = ok(d, "record-list", APP | {"kind": "external_work"})["rows"]
+    assert len(rows) == 1 and rows[0]["person"] == dhi.employees(d.ctx())["e1"] and rows[0]["division"] == "Dhi Finance"
+    assert rows[0]["tool"] == "spreadsheet" and rows[0]["hours"] == "1.5" and rows[0]["status"] == "in_progress"
+    assert "Recorded EXT001" in sent[-1][1]
+    queue[:] = [msg(20, "/ext"), msg(21, "nothing like this")]
+    ok(d, "tick", {})
+    assert sent[-1][1] == "No match." and len(ok(d, "record-list", APP | {"kind": "external_work"})["rows"]) == 1
+
+
 def test_own_database(d):
     ok(d, "record-save", APP | {"kind": "profile", "record": {"attribute": "State", "value": "Kerala"}})
     assert (dhi.root(d.ctx()) / "dhi.sqlite").is_file()

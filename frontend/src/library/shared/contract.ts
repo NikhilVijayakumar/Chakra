@@ -309,6 +309,7 @@ export const OPS = {
   'dhi.recordList': ['dhi', 'record-list'],
   'dhi.recordSave': ['dhi', 'record-save'],
   'dhi.recordDelete': ['dhi', 'record-delete'],
+  'dhi.externalReport': ['dhi', 'external-report'],
   'dhi.propose': ['dhi', 'propose'],
   'dhi.recommendationList': ['dhi', 'recommendation-list'],
   'dhi.decide': ['dhi', 'decide'],

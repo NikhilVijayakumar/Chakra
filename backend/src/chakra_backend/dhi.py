@@ -56,7 +56,8 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
                                                      _f("tool", options=["assistant", "spreadsheet", "document", "design_tool", "manual", "other"]), _f("tool_name"),
                                                      _f("hours", "number"), _f("output"), _s("in_progress", "done", "needs_review", "handed_to_ai"),
                                                      _f("why_outside", options=["tool_lacks_feature", "tool_failed", "faster_elsewhere", "no_tool_yet", "other"]),
-                                                     _f("brought_back", options=["no", "yes"])]),
+                                                     _f("brought_back", options=["no", "yes"]), _f("kaala")]),  # kaala: set by Dhi when the hours are put in Kaala, never typed
+
     "releases": ("operations", "Release calendar", [_f("product"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
     "rnd": ("strategy", "R&D portfolio", [_f("experiment"), _f("hours_limit", "number"), _f("outcome", "long"), _f("business_value", "long"), _s("proposed", APPROVED, "running", "done", "dropped")]),
     "operations_log": ("operations", "Operations log", [_f("entry", "long"), _f("type", options=["progress", "blocker", "intervention"]), _f("person"), _f("date", "date"), _s("open", "closed")]),
@@ -284,7 +285,12 @@ def _kind(req: dict) -> str:
 
 def schema(ctx, req: dict) -> dict:
     actor_of(ctx, req)
-    return {"kinds": [{"kind": k, "area": a, "label": label, "fields": f} for k, (a, label, f) in KINDS.items()], "people": me(ctx, req.get("actorId", ""))}
+    from . import dhiexternal
+    kinds = [{"kind": k, "area": a, "label": label, "fields": f} for k, (a, label, f) in KINDS.items()]
+    for k in kinds:  # the divisions come from Riddhi; a pick-list, not typed
+        if k["kind"] == "external_work":
+            k["fields"] = [{**f, "type": "select", "options": ["", *dhiexternal.divisions(ctx)]} if f["name"] == "division" else f for f in k["fields"]]
+    return {"kinds": kinds, "people": me(ctx, req.get("actorId", ""))}
 
 
 def record_list(ctx, req: dict) -> dict:
@@ -306,6 +312,9 @@ def record_save(ctx, req: dict) -> dict:
     data = _clean(kind, {**{f["name"]: old[f["name"]] for f in KINDS[kind][2] if f["name"] in old}, **record})  # last_run and the like are not fields
     human = APPROVED in (old.get("status"), data.get("status")) or kind == "schedules"
     actor = actor_of(ctx, req, human=human)
+    if kind == "external_work":
+        from . import dhiexternal
+        data = dhiexternal.finish(ctx, req, who, data, old)
     company = old.get("company", "") if rid else company_of(ctx, req, actor)
     if company and kind != "schedules":  # a record stays with the company it was made in
         data["company"] = company
