@@ -1,7 +1,7 @@
 """Command table: (group, command) -> handler(ctx, request) -> data."""
 from __future__ import annotations
 
-from . import __version__, brainstorming, briefs, change, appfeatures, appregistry, attendance, audit, auth, benchmarks, bundle, delivery, dhi, dhihr, dhifinance, dhiforecast, dhichat, dhicompanies, dhiexternal, dhipeople, dhitelegram, dhiwatch, execution, handover, policy, proposal, review, evolve, graph, graph_analysis, ask, flows, insight, googleuser, hr, lmstudio, localmode, messages, planning, plotbench, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, reviewpoints, studioprojects, sync, virtual, workflows, writes
+from . import __version__, brainstorming, briefs, change, appfeatures, appregistry, attendance, audit, auth, benchmarks, bundle, delivery, dhi, dhihr, dhifinance, dhiforecast, dhireview, dhichat, dhicompanies, dhiexternal, dhipeople, dhitelegram, dhiwatch, execution, handover, policy, proposal, review, evolve, graph, graph_analysis, ask, flows, insight, googleuser, hr, lmstudio, localmode, messages, planning, plotbench, portraits, prefs, profile, projects, porting, quarantine, sheets, qa, story, studio, studiodocs, reviewpoints, studioprojects, sync, virtual, workflows, writes
 from .errors import ChakraError
 from .settings import KEYS, SECRET_KEYS
 
@@ -63,7 +63,7 @@ COMMANDS = {
     ("attendance", "status"): attendance.status, ("attendance", "sync"): attendance.sync, ("attendance", "init-year"): attendance.init_year,
     ("google", "status"): googleuser.status, ("google", "signin"): googleuser.signin, ("google", "signout"): googleuser.signout,
     **projects.COMMANDS,
-    **localmode.COMMANDS, **flows.COMMANDS, **insight.COMMANDS, **dhi.COMMANDS, **dhiforecast.COMMANDS, **dhifinance.COMMANDS, **dhihr.COMMANDS, **dhicompanies.COMMANDS, **dhiexternal.COMMANDS, **dhipeople.COMMANDS, **dhitelegram.COMMANDS, **dhiwatch.COMMANDS, **dhichat.COMMANDS, **handover.COMMANDS, **policy.COMMANDS, **proposal.COMMANDS, **review.COMMANDS, **evolve.COMMANDS, **graph.COMMANDS, **graph_analysis.COMMANDS, **ask.COMMANDS, **change.COMMANDS,  # Dhi keeps its own database and checks the person itself
+    **localmode.COMMANDS, **flows.COMMANDS, **insight.COMMANDS, **dhi.COMMANDS, **dhireview.COMMANDS, **dhiforecast.COMMANDS, **dhifinance.COMMANDS, **dhihr.COMMANDS, **dhicompanies.COMMANDS, **dhiexternal.COMMANDS, **dhipeople.COMMANDS, **dhitelegram.COMMANDS, **dhiwatch.COMMANDS, **dhichat.COMMANDS, **handover.COMMANDS, **policy.COMMANDS, **proposal.COMMANDS, **review.COMMANDS, **evolve.COMMANDS, **graph.COMMANDS, **graph_analysis.COMMANDS, **ask.COMMANDS, **change.COMMANDS,  # Dhi keeps its own database and checks the person itself
     # AI employee projects only (Riddhi): refused for company projects
     ("project", "plan-list"): studioprojects.plan_list, ("project", "milestone-save"): studioprojects.milestone_save,
     ("project", "item-save"): studioprojects.item_save, ("project", "epic-save"): studioprojects.epic_save,

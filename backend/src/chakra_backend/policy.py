@@ -143,6 +143,8 @@ DEFAULTS = [
     ("notice:dhi-watch-digest", "notice", "dhi-watch-digest", {"text": "{n} item(s) need you in the apps:\n{lines}{more}\n\nDhi has not changed anything."}),
     ("notice:dhi-watch-line", "notice", "dhi-watch-line", {"text": "- {what}: {title} ({project})"}),
     ("notice:dhi-watch-more", "notice", "dhi-watch-more", {"text": "\n...and {n} more"}),
+    ("notice:dhi-review-waiting", "notice", "dhi-review-waiting", {"text": "{project}: {title} waits for your decision.\n\n{objective}\n\nWork to review:\n{work}\n\nApprove, reject or change it here or in Dhi. Dhi decides nothing without you."}),
+    ("notice:dhi-review-decided", "notice", "dhi-review-decided", {"text": "{verdict}: {title} ({project})"}),
     ("notice:dhi-chat-message", "notice", "dhi-chat-message", {"text": "{who}: {text}\n\nReply here to answer; the full message is in Dhi, under Chat."}),
     ("notice:dhi-chat-approval", "notice", "dhi-chat-approval", {"text": "{who} asks you to approve: {title}\n\n{brief}\n\nThe full details are in Dhi, under Chat."}),
     # planning: how a team plans. `default` applies everywhere; a section's own row (named by the section, lower case) overrides it key by key.
