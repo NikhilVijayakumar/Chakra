@@ -1,18 +1,19 @@
 """Dhi notifies people on Telegram, and by mail those who ask, and runs the monitoring schedules. It is not a chat: what a person has to say is said in Dhi.
 
-Two things are read from Telegram: the one-time code that links a private chat, and the Approve or Reject button of an approval message (summary only; the
-details stay in Dhi's chat). `dhi tick` does one round; `dhi bot` repeats it until stopped.
+Three things are read from Telegram: the one-time code that links a private chat, the Approve or Reject button of an approval message (summary only; the
+details stay in Dhi's chat), and the planned hours of the week (`/hours 6`, or a bare number answering Sunday's question) from a linked private chat, kept for that person only. `dhi tick` does one round; `dhi bot` repeats it until stopped.
 The bot token is a secret: no error message carries the request address.
 """
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from . import dhi, dhichat, dhipeople, dhiretry, dhiwatch, net, notices, studio
 from .errors import ChakraError
@@ -21,6 +22,66 @@ CODE_TTL = 3600
 MAX_TRIES = 5
 PERIOD_DAYS = {"daily": 1, "weekly": 7, "monthly": 30, "quarterly": 91, "annually": 365}  # ponytail: fixed periods, not calendar dates
 REMIND_DAYS = 14
+HOURS_KEY = "hours:"  # hours:<week>:<1|2>:<person>: Sunday's question, asked once and repeated once in the evening
+MAX_WEEK_HOURS = 168
+HOURS_TEXT = re.compile(r"(/hours\s+)?(\d+(?:\.\d+)?)")
+
+
+def week_of(day: date) -> str:
+    """The Sunday that starts the week (Sunday to Saturday)."""
+    return (day - timedelta(days=(day.weekday() + 1) % 7)).isoformat()
+
+
+def set_hours(ctx, person: str, hours: float, channel: str) -> tuple[str, str]:
+    """Record this week's planned hours for `person` (an employee id), the one the channel identified: never someone named in the text."""
+    name = dhi.employees(ctx).get(person)
+    if not name:
+        raise ChakraError("forbidden", "an active company employee is required")
+    if not 0 <= hours <= MAX_WEEK_HOURS:
+        raise ChakraError("validation_failed", f"hours must be between 0 and {MAX_WEEK_HOURS}")
+    week = week_of(datetime.fromtimestamp(ctx.now()).date())
+    old = next((r for r in dhi.rows(ctx, "capacity") if r.get("person") == name and r.get("week") == week), None)
+    rid = old["id"] if old else dhi.next_id(ctx, "capacity", "CAP")
+    dhi.save(ctx, "capacity", rid, {"commitments": "", "skills": "", **(old or {}), "person": name, "week": week, "hours": hours}, person, f"hours via {channel}")
+    return name, week
+
+
+def ask_hours(ctx) -> None:
+    """On Sunday, ask each linked person who has not given this week's hours (in Dhi or here), by name; repeat once in the evening."""
+    now = datetime.fromtimestamp(ctx.now())
+    if now.weekday() != 6:
+        return
+    week = week_of(now.date())
+    have = {r.get("person") for r in dhi.rows(ctx, "capacity") if r.get("week") == week}
+    end = (now.date() + timedelta(days=6)).isoformat()
+    for person, name in sorted(dhi.employees(ctx).items()):
+        if person not in dhi.linked(ctx) or name in have:
+            continue
+        text = (f"{name}, how many hours will you work this week (Sun {week} to Sat {end})? Reply with a number, or enter it in Dhi. "
+                "It is a plan, not a promise: part time is fine.")
+        for slot in (1, 2) if now.hour >= 17 else (1,):
+            dhi.notify(ctx, person, text if slot == 1 else "Reminder: " + text, f"{HOURS_KEY}{week}:{slot}:{person}")
+
+
+def _hours(ctx, token: str, chat: dict, text: str) -> bool:
+    """`/hours 6`, or a bare number while Sunday's question is open, from the private chat of a linked person. True when the text was for this."""
+    m = HOURS_TEXT.fullmatch(text.strip())
+    if not m:
+        return False
+    c, chat_id = dhi.db(ctx), str(chat["id"])
+    row = c.execute("SELECT person FROM links WHERE chat_id=?", (chat_id,)).fetchone()
+    if not row:
+        return True  # a stranger gets no answer
+    week = week_of(datetime.fromtimestamp(ctx.now()).date())
+    if not m.group(1) and not c.execute("SELECT 1 FROM outbox WHERE key LIKE ?", (f"{HOURS_KEY}{week}:_:{row['person']}",)).fetchone():
+        return False  # a bare number with no question open is a chat message
+    try:
+        name, week = set_hours(ctx, row["person"], float(m.group(2)), "telegram")
+        said = f"Recorded {float(m.group(2)):g} h for {name}, week of {week}. Send /hours again to change it."
+    except ChakraError as e:
+        said = f"Not recorded: {e.message}"
+    api(token, "sendMessage", {"chat_id": chat_id, "text": said})
+    return True
 
 
 def api(token: str, method: str, body: dict, timeout: float = 30) -> list | dict:
@@ -186,6 +247,8 @@ def _receive(ctx, token: str, update: dict) -> None:
         return _tap(ctx, token, update["callback_query"])
     msg = update.get("message") or {}
     chat, text = msg.get("chat") or {}, msg.get("text") or ""
+    if chat.get("type") == "private" and _hours(ctx, token, chat, text):
+        return
     if chat.get("type") == "private" and text and not text.startswith("/"):
         return _talk(ctx, token, msg)
     if chat.get("type") != "private" or not text.startswith("/start"):
@@ -270,6 +333,7 @@ def run_schedules(ctx) -> list[str]:
         if f["status"] in ("applied", "closed") or f["eligibility"] == "not_eligible" or not f["closes"] or (date.fromisoformat(f["closes"]) - today).days > REMIND_DAYS:
             continue
         dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", f"Funding reminder: {f['opportunity']} closes {f['closes']}. Eligibility: {f['eligibility']}. Dhi has applied for nothing.", dhi.scope_of(f))
+    ask_hours(ctx)
     try:
         notices.flush(ctx)
         dhiwatch.digest(ctx)
