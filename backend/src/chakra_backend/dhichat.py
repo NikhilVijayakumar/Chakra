@@ -119,7 +119,7 @@ def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dic
 def _tell(ctx, row: dict) -> dict:
     """What an employee says in the chat also goes to every linked Telegram chat, as a summary: the phone and the app show the same conversation."""
     try:
-        dhi.notify_all(ctx, f"{CHAT_KEY}{row['id']}", f"{row.get('from', 'Your team')}: {_plain(row['text'], 600)}\n\nReply here to answer; the full message is in Dhi, under Chat.")
+        dhi.notify_all(ctx, f"{CHAT_KEY}{row['id']}", dhi.say(ctx, "dhi-chat-message", who=row.get("from", "Your team"), text=_plain(row["text"], 600)))
     except ChakraError as e:  # the message is in the chat; a failed ping must not lose it
         print(f"dhi: message not announced ({e.code})", file=sys.stderr)
     return row
@@ -149,7 +149,7 @@ def announce(ctx, card: dict) -> None:
     """Tell everyone linked that an approval waits, as a summary (the full details stay in Dhi's chat): the Telegram message carries Approve and Reject buttons.
     The `approval:` key is the message's purpose: a bot per purpose later means choosing the token by it, and the card id comes back with the button."""
     brief = _plain(card["text"], 600)
-    dhi.notify_all(ctx, f"{APPROVAL_KEY}{card['id']}", f"{card.get('from', 'Your team')} asks you to approve: {card['title']}\n\n{brief}\n\nThe full details are in Dhi, under Chat.")
+    dhi.notify_all(ctx, f"{APPROVAL_KEY}{card['id']}", dhi.say(ctx, "dhi-chat-approval", who=card.get("from", "Your team"), title=card["title"], brief=brief))
 
 
 def send(ctx, req: dict) -> dict:

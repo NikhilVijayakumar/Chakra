@@ -128,6 +128,23 @@ DEFAULTS = [
     ("view:people", "view", "people", {"kinds": ["employee", "division", "task"], "rels": ["reports_to", "member_of", "assigned_to"], "layout": "layers"}),
     ("view:workflow", "view", "workflow", {"kinds": ["step", "workflow", "template"], "rels": ["depends_on", "of", "uses"], "layout": "layers", "scope": "company"}),
     *((f"aspect:{a.lower().replace(' ', '-')}", "aspect", a, {}) for a in ASPECTS),
+    # Dhi's messages to people (Telegram, mail): text with {placeholders}, edited here. dhi.say fills them.
+    ("notice:dhi-hours-ask", "notice", "dhi-hours-ask", {"text": "{name}, how many hours will you work this week (Sun {week} to Sat {end})? Reply with a number, or enter it in Dhi. It is a plan, not a promise: part time is fine. Anything done outside our tools last week? Send /ext to log it, or reply none."}),
+    ("notice:dhi-hours-reminder", "notice", "dhi-hours-reminder", {"text": "Reminder: {text}"}),
+    ("notice:dhi-hours-recorded", "notice", "dhi-hours-recorded", {"text": "Recorded {hours} h for {name}, week of {week}. Send /hours again to change it."}),
+    ("notice:dhi-not-recorded", "notice", "dhi-not-recorded", {"text": "Not recorded: {why}"}),
+    ("notice:dhi-ext-none", "notice", "dhi-ext-none", {"text": "Noted: nothing outside our tools."}),
+    ("notice:dhi-linked", "notice", "dhi-linked", {"text": "Linked. Dhi's notifications will arrive here."}),
+    ("notice:dhi-ext-division", "notice", "dhi-ext-division", {"text": "Which division? Type some words of its name, for example: katha film romantic. /cancel stops."}),
+    ("notice:dhi-ext-stopped", "notice", "dhi-ext-stopped", {"text": "Stopped. Nothing was recorded."}),
+    ("notice:dhi-ext-recorded", "notice", "dhi-ext-recorded", {"text": "Recorded {id} for {person}: {hours} h. Kaala: {kaala}."}),
+    ("notice:dhi-compliance-due", "notice", "dhi-compliance-due", {"text": "Compliance reminder: {title} is due {due}. Applicability: {applicability}. Dhi has not filed or committed anything."}),
+    ("notice:dhi-funding-closes", "notice", "dhi-funding-closes", {"text": "Funding reminder: {opportunity} closes {closes}. Eligibility: {eligibility}. Dhi has applied for nothing."}),
+    ("notice:dhi-watch-digest", "notice", "dhi-watch-digest", {"text": "{n} item(s) need you in the apps:\n{lines}{more}\n\nDhi has not changed anything."}),
+    ("notice:dhi-watch-line", "notice", "dhi-watch-line", {"text": "- {what}: {title} ({project})"}),
+    ("notice:dhi-watch-more", "notice", "dhi-watch-more", {"text": "\n...and {n} more"}),
+    ("notice:dhi-chat-message", "notice", "dhi-chat-message", {"text": "{who}: {text}\n\nReply here to answer; the full message is in Dhi, under Chat."}),
+    ("notice:dhi-chat-approval", "notice", "dhi-chat-approval", {"text": "{who} asks you to approve: {title}\n\n{brief}\n\nThe full details are in Dhi, under Chat."}),
     # Dhi: what its advisors may read, what they are told, and the checks that run by themselves. Edited here; dhipeople.py and dhi.py only read them.
     ("access:default", "access", "default", {"areas": ["company"]}),  # a section with no row of its own reads the company profile only
     ("access:strategy", "access", "strategy", {"areas": ["company", "strategy", "operations", "intelligence"]}),
