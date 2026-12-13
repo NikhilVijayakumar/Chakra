@@ -58,7 +58,10 @@ def build(onefile: bool = False) -> None:
          "--add-data", f"src/chakra_backend/studio_names.json{';' if sys.platform == 'win32' else ':'}chakra_backend",
          "--hidden-import", "openpyxl",
          "--collect-submodules", FRAMEWORK_MODULE, "--collect-submodules", "networkx",
-         "--hidden-import", "agentmail", "chakra_entry.py"],
+         "--hidden-import", "agentmail",
+         # smriti.py is loaded from its own folder, so the analysis never sees its imports
+         "--hidden-import", "argparse", "--hidden-import", "fnmatch", "--hidden-import", "tempfile", "--hidden-import", "urllib.parse",
+         "chakra_entry.py"],
         cwd=BACKEND,
         check=True,
     )
