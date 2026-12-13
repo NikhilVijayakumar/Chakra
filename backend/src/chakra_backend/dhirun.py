@@ -15,7 +15,7 @@ import re
 import time
 from datetime import date, timedelta
 
-from . import dhi, dhipeople, evolve, handover, planning, policy, projects, studio, studioprojects, workflows
+from . import dhi, dhipeople, evolve, handover, kickoff, lmstudio, planning, policy, projects, proposal, studio, studioprojects, workflows
 from .errors import ChakraError
 
 KIND = "runs"
@@ -43,21 +43,32 @@ def _sprint(ctx, base: dict, p) -> dict:
     return sprint
 
 
-def ensure_project(ctx, req: dict, section: str, product: str = "") -> str:
+def ensure_project(ctx, req: dict, section: str, product: str = "", actor: str = "") -> str:
     """The project of a section (or product): made on first use under its code name. Dhi remembers the id, so a rename in Yojana changes nothing here.
-    The Dharma project of the same name is made by the handover when a person's task first needs it (handover.link keeps the pair)."""
+    The Dharma project of the same name is made with it (local, the person who started the run owns it) and the pair is stored, so human tasks have a home."""
     name = project_name(ctx, section, product)
     key = "PROJ-" + re.sub(r"[^A-Z0-9]+", "-", name.upper())
     known = next((r for r in dhi.rows(ctx, "dhiprojects") if r["id"] == key), None)
     if known and any(r["id"] == known["project_id"] for r in studio._rows(ctx, "studio_projects")):
+        _pair(ctx, known["project_id"], name, actor)
         return known["project_id"]
     div = next((d for d in studio._rows(ctx, "divisions") if d["app"] == dhipeople.APP and d["status"] == "active" and studio.division_section(ctx, d) == section), None)
     if not div:
         raise ChakraError("validation_failed", f"no Dhi division for the {section} section")
     old = next((r for r in studio._rows(ctx, "studio_projects") if r["name"].strip().lower() == name.lower()), None)
     pid = old["id"] if old else studioprojects.project_create(ctx, _base(req) | {"name": name, "divisionId": div["id"]})["projectId"]
+    _pair(ctx, pid, name, actor)
     dhi.save(ctx, "dhiprojects", key, {"project_id": pid, "name": name, "section": section, "product": product}, "run", "project")
     return pid
+
+
+def _pair(ctx, pid: str, name: str, actor: str) -> None:
+    """The Dharma project for the human tasks of a Riddhi project: its stored pair, else one of the same name, else a new local one."""
+    sctx, cctx = handover._ctxs(ctx)
+    if handover.pair_of(sctx, pid):
+        return
+    found = next((r for r in projects.dbm.effective_rows(cctx.db, cctx.registry.get("projects")) if projects._is_active(r) and r["name"].strip().lower() == name.lower()), None)
+    handover.pair_set(sctx, pid, found["id"] if found else proposal._dharma_project(cctx, name, actor, proposal._default_roles(cctx), []))
 
 
 def _row(p, tab: str, key: str, field: str, value: str, make) -> dict:
@@ -67,7 +78,7 @@ def _row(p, tab: str, key: str, field: str, value: str, make) -> dict:
 def start(ctx, req: dict, wf: dict, question: str, scope: list[str], actor: str, product: str = "") -> dict:
     """Make the run: its project, story and tasks in Riddhi, and its record in Dhi."""
     section = wf["section"]
-    pid = ensure_project(ctx, req, section, product)
+    pid = ensure_project(ctx, req, section, product, actor)
     base = _base(req) | {"projectId": pid}
     sc = studioprojects._sctx(ctx)
     p = studioprojects._p(ctx, base, manager=True)
@@ -87,9 +98,16 @@ def start(ctx, req: dict, wf: dict, question: str, scope: list[str], actor: str,
         rec = {"assignee_id": who[s["key"]]["id"], "depends_on": [ids[d] for d in s["dependsOn"]], "item_id": item["id"], "inputs": PRIVATE, **workflows.overrides(s)}
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"]
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
+    rule = planning.rule(ctx, section)
+    if rule.get("backlog") and len({s.get("stage") or templates[s["taskTemplateId"]].get("stage", "") for s in steps}) > 1:  # Policy `planning`: this section plans a backlog first
+        kickoff.begin(sc, base, studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"], question)
     run = dhi.save(ctx, KIND, rid, {"workflow": wf["name"], "workflow_id": wf["id"], "section": section, "question": question, "scope": scope, "project_id": pid, "item_id": item["id"],
                                     "tasks": ids, "outputs": {}, "status": "running", "recommendation": "", "settings": {k: req[k] for k in ("harness", "model", "web") if k in req}}, actor, "run-start")
     return run
+
+
+def _deps(t: dict) -> list[str]:
+    return [d for d in str(t.get("depends_on") or "").split(";") if d]
 
 
 def _stage_names(ctx) -> dict[str, str]:
@@ -129,11 +147,17 @@ def advance(ctx, rid: str, req: dict) -> dict:
     while progress:
         progress = False
         tasks = {t["id"]: t for t in p.rows("Backlog")}
+        for pt in tasks.values():  # the backlog planning (brainstorm, milestones, epics, stories) runs as the project's own planning tasks, as in every other app
+            if pt["status"] == "todo" and (pt.get("kind") in planning.KINDS or str(pt.get("plan_for", "")).startswith(kickoff.PREFIX)) and all(tasks[d]["status"] == "done" for d in _deps(pt) if d in tasks):
+                lmstudio.run_task(s, base | {"taskId": pt["id"], "harness": str(settings.get("harness") or "lmstudio"), "model": str(settings.get("model") or "")})
+                progress = True
+        if progress:
+            continue
         for x in steps:
             task = tasks[ids[x["key"]]]
-            if task["status"] == "done" or x["key"] in outputs and task["status"] == "done":
+            if task["status"] == "done":
                 continue
-            if any(tasks[ids[d]]["status"] != "done" for d in x["dependsOn"]):
+            if any(d in tasks and tasks[d]["status"] != "done" for d in _deps(task)) or any(tasks[ids[d]]["status"] != "done" for d in x["dependsOn"]):
                 continue
             if x["key"] in human:
                 if task["status"] == "todo":
