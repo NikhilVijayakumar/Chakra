@@ -96,6 +96,42 @@ def test_talk_to_another_apps_employee_and_improve_them(d, monkeypatch):
     assert "Say the sample size" in seen[-1]  # feedback changes how the employee answers
 
 
+def test_weekly_hours_by_telegram(d, monkeypatch):
+    from datetime import datetime
+    queue, sent = [], []
+
+    def api(token, method, body, timeout=30):
+        if method == "getUpdates":
+            return list(queue)
+        sent.append((body["chat_id"], body["text"]))
+        return {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    msg = lambda n, text, chat=7: {"update_id": n, "message": {"chat": {"id": chat, "type": "private"}, "text": text}}  # noqa: E731
+    d.clock[0] = datetime(2026, 12, 13, 9).timestamp()  # a Sunday morning; the week is Sunday to Saturday
+    secret = ok(d, "telegram-link", APP)["code"]
+    queue[:] = [msg(1, "/hours 6", chat=9), msg(2, f"/start {secret}")]
+    ok(d, "tick", {})
+    assert [t for c, t in sent if str(c) == "9"] == []  # a stranger's hours are ignored
+    mine = [t for c, t in sent if str(c) == "7"]
+    assert mine[0] == "Linked. Dhi's notifications will arrive here."
+    ok(d, "tick", {})  # Sunday: the linked person is asked once, by name
+    asked = [t for c, t in sent if str(c) == "7" and "how many hours" in t]
+    assert len(asked) == 1 and "week" in asked[0]
+    queue[:] = [msg(3, "/hours 6 novel"), msg(4, "/hours 400"), msg(5, "6")]  # not the form; too many; the answer
+    ok(d, "tick", {})
+    row = [r for r in dhi.rows(d.ctx(), "capacity") if r["week"] == "2026-12-13"]
+    assert len(row) == 1 and row[0]["hours"] == 6 and row[0]["person"] == dhi.employees(d.ctx())["e1"]
+    assert any("Recorded 6 h" in t for _, t in sent) and any("between 0 and 168" in t for _, t in sent)
+    queue[:] = [msg(6, "/hours 4")]  # a change replaces, never adds a second row
+    ok(d, "tick", {})
+    assert [r["hours"] for r in dhi.rows(d.ctx(), "capacity")] == [4]
+    d.clock[0] = datetime(2026, 12, 13, 18).timestamp()  # evening: no repeat for someone who answered
+    before = len(sent)
+    ok(d, "tick", {})
+    assert not any("Reminder" in t for _, t in sent[before:])
+
+
 def test_telegram(d, monkeypatch):
     queue, sent = [], []
 
