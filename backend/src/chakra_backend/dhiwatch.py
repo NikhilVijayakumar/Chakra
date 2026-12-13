@@ -35,9 +35,9 @@ def digest(ctx) -> int:
     """Tell everyone linked what needs a person, once a day and only while something does. Returns how many items."""
     found = items(ctx)
     if found:
-        lines = [f"- {i['what']}: {i['title']} ({i['project']})" for i in found[:LIMIT]]
-        more = f"\n...and {len(found) - LIMIT} more" if len(found) > LIMIT else ""
-        dhi.notify_all(ctx, f"watch:{date.today()}", f"{len(found)} item(s) need you in the apps:\n" + "\n".join(lines) + more + "\n\nDhi has not changed anything.")
+        lines = [dhi.say(ctx, "dhi-watch-line", what=i["what"], title=i["title"], project=i["project"]) for i in found[:LIMIT]]
+        more = dhi.say(ctx, "dhi-watch-more", n=len(found) - LIMIT) if len(found) > LIMIT else ""
+        dhi.notify_all(ctx, f"watch:{date.today()}", dhi.say(ctx, "dhi-watch-digest", n=len(found), lines="\n".join(lines), more=more))
     return len(found)
 
 

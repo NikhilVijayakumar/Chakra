@@ -487,3 +487,9 @@ def test_what_advisors_may_read_and_are_told_is_edited_in_samanvaya(d, monkeypat
     ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
     assert not any("SECRET-GPU" in u for _, u in seen) and all("EDITED-CHARTER" in s for s, _ in seen)
     assert d.call("policy", "save", {"dataSource": "virtual", "kind": "schedule", "name": "x", "data": {"frequency": "weekly", "action": "advise"}})["error"]["code"] == "validation_failed"
+
+
+def test_dhi_messages_come_from_samanvaya(d):
+    assert dhi.say(d.ctx(), "dhi-not-recorded", why="x") == "Not recorded: x"
+    assert d.call("policy", "save", {"dataSource": "virtual", "id": "notice:dhi-not-recorded", "kind": "notice", "name": "dhi-not-recorded", "data": {"text": "Nope: {why}"}})["ok"]
+    assert dhi.say(d.ctx(), "dhi-not-recorded", why="x") == "Nope: x"

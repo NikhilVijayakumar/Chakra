@@ -456,6 +456,14 @@ def linked(ctx) -> set[str]:
     return {r["person"] for r in db(ctx).execute("SELECT person FROM links WHERE chat_id IS NOT NULL")}
 
 
+def say(ctx, event: str, **kw) -> str:
+    """The text of one of Dhi's messages: a `notice` row of Samanvaya's Policy named `event`, filled with the values."""
+    row = next((r for r in policy.rows(studio.studio_db(ctx), "notice") if r["name"] == event), None)
+    if not row:
+        raise ChakraError("not_found", f"Samanvaya has no '{event}' message (Policy, kind notice)")
+    return row["data"]["text"].format(**kw)
+
+
 def notify(ctx, person: str, text: str, key: str | None = None, scope=()) -> None:
     """Queue one message for one person: Telegram, and mail if they asked. `key` makes it go out once however often it is asked for."""
     by_mail = person in mailed(ctx)

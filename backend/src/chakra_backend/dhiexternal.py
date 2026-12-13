@@ -104,14 +104,14 @@ def chat(ctx, api, token: str, chat_id: str, person: str, text: str) -> bool:
     if text.strip().startswith("/ext"):
         c.execute("INSERT INTO kv VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (STATE + chat_id, json.dumps({"step": "division"})))
         c.commit()
-        _say(api, token, chat_id, "Which division? Type some words of its name, for example: katha film romantic. /cancel stops.")
+        _say(api, token, chat_id, dhi.say(ctx, "dhi-ext-division"))
         return True
     if not row:
         return False
     if text.strip().startswith("/"):
         c.execute("DELETE FROM kv WHERE k=?", (STATE + chat_id,))
         c.commit()
-        _say(api, token, chat_id, "Stopped. Nothing was recorded.")
+        _say(api, token, chat_id, dhi.say(ctx, "dhi-ext-stopped"))
         return text.strip() == "/cancel"
     st, said = json.loads(row["v"]), text.strip()
     try:
@@ -120,12 +120,12 @@ def chat(ctx, api, token: str, chat_id: str, person: str, text: str) -> bool:
             done = add(ctx, person, st["data"])
             c.execute("DELETE FROM kv WHERE k=?", (STATE + chat_id,))
             c.commit()
-            ask = f"Recorded {done['id']} for {done['person']}: {done['hours']} h. Kaala: {done['kaala']}."
+            ask = dhi.say(ctx, "dhi-ext-recorded", id=done["id"], person=done["person"], hours=done["hours"], kaala=done["kaala"])
         else:
             c.execute("UPDATE kv SET v=? WHERE k=?", (json.dumps(st), STATE + chat_id))
             c.commit()
     except ChakraError as e:
-        ask = f"Not recorded: {e.message}"
+        ask = dhi.say(ctx, "dhi-not-recorded", why=e.message)
         c.execute("DELETE FROM kv WHERE k=?", (STATE + chat_id,))
         c.commit()
     _say(api, token, chat_id, ask)

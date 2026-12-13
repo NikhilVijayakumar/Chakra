@@ -57,10 +57,9 @@ def ask_hours(ctx) -> None:
     for person, name in sorted(dhi.employees(ctx).items()):
         if person not in dhi.linked(ctx) or name in have:
             continue
-        text = (f"{name}, how many hours will you work this week (Sun {week} to Sat {end})? Reply with a number, or enter it in Dhi. "
-                "It is a plan, not a promise: part time is fine. Anything done outside our tools last week? Send /ext to log it, or reply none.")
+        text = dhi.say(ctx, "dhi-hours-ask", name=name, week=week, end=end)
         for slot in (1, 2) if now.hour >= 17 else (1,):
-            dhi.notify(ctx, person, text if slot == 1 else "Reminder: " + text, f"{HOURS_KEY}{week}:{slot}:{person}")
+            dhi.notify(ctx, person, text if slot == 1 else dhi.say(ctx, "dhi-hours-reminder", text=text), f"{HOURS_KEY}{week}:{slot}:{person}")
 
 
 def _ext(ctx, token: str, chat: dict, text: str) -> bool:
@@ -69,7 +68,7 @@ def _ext(ctx, token: str, chat: dict, text: str) -> bool:
     if not row:
         return False  # a stranger's /ext is not read
     if text.strip().lower() == "none" and dhi.db(ctx).execute("SELECT 1 FROM outbox WHERE key LIKE ?", (f"{HOURS_KEY}%:{row['person']}",)).fetchone():
-        api(token, "sendMessage", {"chat_id": str(chat["id"]), "text": "Noted: nothing outside our tools."})
+        api(token, "sendMessage", {"chat_id": str(chat["id"]), "text": dhi.say(ctx, "dhi-ext-none")})
         return True
     return dhiexternal.chat(ctx, api, token, str(chat["id"]), row["person"], text)
 
@@ -88,9 +87,9 @@ def _hours(ctx, token: str, chat: dict, text: str) -> bool:
         return False  # a bare number with no question open is a chat message
     try:
         name, week = set_hours(ctx, row["person"], float(m.group(2)), "telegram")
-        said = f"Recorded {float(m.group(2)):g} h for {name}, week of {week}. Send /hours again to change it."
+        said = dhi.say(ctx, "dhi-hours-recorded", hours=f"{float(m.group(2)):g}", name=name, week=week)
     except ChakraError as e:
-        said = f"Not recorded: {e.message}"
+        said = dhi.say(ctx, "dhi-not-recorded", why=e.message)
     api(token, "sendMessage", {"chat_id": chat_id, "text": said})
     return True
 
@@ -273,7 +272,7 @@ def _receive(ctx, token: str, update: dict) -> None:
         c.execute("UPDATE links SET chat_id=?, code=NULL WHERE person=?", (chat_id, row["person"]))
         dhi.log(ctx, row["person"], "telegram-linked", row["person"])
         c.commit()
-        api(token, "sendMessage", {"chat_id": chat_id, "text": "Linked. Dhi's notifications will arrive here."})
+        api(token, "sendMessage", {"chat_id": chat_id, "text": dhi.say(ctx, "dhi-linked")})
 
 
 # ---- the round
@@ -336,8 +335,7 @@ def run_schedules(ctx) -> list[str]:
     for o in dhi.rows(ctx, "obligations"):
         if o["status"] == "done" or not o["due_date"] or (date.fromisoformat(o["due_date"]) - today).days > REMIND_DAYS:
             continue
-        text = (f"Compliance reminder: {o['title']} is due {o['due_date']}. Applicability: {o['applicability']}. "
-                "Dhi has not filed or committed anything.")
+        text = dhi.say(ctx, "dhi-compliance-due", title=o["title"], due=o["due_date"], applicability=o["applicability"])
         person = o["person"] if o["person"] in names.values() else names.get(o["person"])
         key = f"due:{o['id']}:{o['due_date']}:{today}"  # once a day until done
         scope = dhi.scope_of(o)
@@ -345,7 +343,7 @@ def run_schedules(ctx) -> list[str]:
     for f in dhi.rows(ctx, "funding"):  # an opportunity that closes soon and has not been applied for
         if f["status"] in ("applied", "closed") or f["eligibility"] == "not_eligible" or not f["closes"] or (date.fromisoformat(f["closes"]) - today).days > REMIND_DAYS:
             continue
-        dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", f"Funding reminder: {f['opportunity']} closes {f['closes']}. Eligibility: {f['eligibility']}. Dhi has applied for nothing.", dhi.scope_of(f))
+        dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", dhi.say(ctx, "dhi-funding-closes", opportunity=f["opportunity"], closes=f["closes"], eligibility=f["eligibility"]), dhi.scope_of(f))
     ask_hours(ctx)
     try:
         notices.flush(ctx)
