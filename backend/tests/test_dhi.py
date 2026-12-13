@@ -472,3 +472,18 @@ def test_telegram_mirrors_the_chat_both_ways(d, monkeypatch):
     queue[:] = [msg(4, "stranger", chat=99)]
     ok(d, "tick", {})
     assert len(ok(d, "chat-messages", APP | {"toId": boss["id"]})["messages"]) == 4
+
+
+def test_what_advisors_may_read_and_are_told_is_edited_in_samanvaya(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    ok(d, "record-save", APP | {"kind": "finance", "record": {"description": "SECRET-GPU", "amount": "5"}})
+    seen = []
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((system, user)) or json.dumps({"title": "T", "summary": "S"}))
+    ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
+    assert any("SECRET-GPU" in u for _, u in seen) and any("You advise; humans decide" in s for s, _ in seen)  # the seeded rows
+    seen.clear()
+    for kind, name, data in (("access", "finance", {"areas": ["company"]}), ("advice", "charter", {"text": "EDITED-CHARTER"})):
+        assert d.call("policy", "save", {"dataSource": "virtual", "id": f"{kind}:{name}", "kind": kind, "name": name, "data": data})["ok"]  # editing a row, as the screen does
+    ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
+    assert not any("SECRET-GPU" in u for _, u in seen) and all("EDITED-CHARTER" in s for s, _ in seen)
+    assert d.call("policy", "save", {"dataSource": "virtual", "kind": "schedule", "name": "x", "data": {"frequency": "weekly", "action": "advise"}})["error"]["code"] == "validation_failed"
