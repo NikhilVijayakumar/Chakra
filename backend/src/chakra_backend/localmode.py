@@ -24,6 +24,15 @@ def login_off() -> bool:
     return _off("CHAKRA_LOGIN")
 
 
+PROJECT_CONTENTS = ("projects", "project_members")  # the master rows of Yojana and Kaala projects
+
+
+def projects_local(ctx) -> bool:
+    """Setting `projects_local_only` (or CHAKRA_PROJECTS_LOCAL_ONLY): the Dharma projects, with their tasks (Yojana) and time (Kaala), stay on this machine.
+    Nothing of them is created, read, written or mirrored in Google Drive or the sheets; their rows wait here, marked changed, until the setting is turned off."""
+    return str(ctx.settings.get("projects_local_only") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def mode(_ctx, _req: dict) -> dict:
     return {"login": not login_off(), "splash": not _off("CHAKRA_SPLASH")}
 
