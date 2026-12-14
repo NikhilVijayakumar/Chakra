@@ -11,19 +11,19 @@ import { useStrings } from './prefs'
 import type { Strings } from './strings'
 
 /** After sign-in: an app store of the apps this user may open. A card opens its app; (i) reads about it in depth. Build your own with `useLaunchableApps`. */
-export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0 }: { user: User; strings?: Strings; /** Change it to reload the app list (after a sync). */ reloadSignal?: number }) => {
+export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0, standalone }: { user: User; strings?: Strings; /** Change it to reload the app list (after a sync). */ reloadSignal?: number; /** Settings only: there is no app list. */ standalone?: boolean }) => {
   const strings = useStrings(stringsProp)
   const l = useLaunchableApps(user)
   const { reload } = l
   useEffect(() => { if (reloadSignal > 0) void reload() }, [reloadSignal, reload])
   const [reading, setReading] = useState<LaunchableApp | null>(null)
-  const [view, setView] = useState<'apps' | 'helpers' | 'settings'>('apps')
+  const [view, setView] = useState<'apps' | 'helpers' | 'settings'>(standalone ? 'settings' : 'apps')
   return (
     <ChakraProviders>
       <Box sx={{ p: 4, maxWidth: 1040, mx: 'auto' }} data-testid="launcher">
-        <SectionHeader overline={user.name} title={strings.launcherTitle} titleComponent="h1" align="start" />
+        <SectionHeader overline={user.name} title={standalone ? strings.settingsTab : strings.launcherTitle} titleComponent="h1" align="start" />
         <Tabs value={view} onChange={(_e, v: 'apps' | 'helpers' | 'settings') => setView(v)} sx={{ mb: 1 }}>
-          <Tab value="apps" label={strings.appsTab} data-testid="tab-apps" />
+          {!standalone && <Tab value="apps" label={strings.appsTab} data-testid="tab-apps" />}
           <Tab value="helpers" label={strings.helpersTab} data-testid="tab-helpers" />
           <Tab value="settings" label={strings.settingsTab} data-testid="tab-settings" />
         </Tabs>

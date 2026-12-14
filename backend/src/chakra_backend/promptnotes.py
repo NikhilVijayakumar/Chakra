@@ -8,12 +8,14 @@ from __future__ import annotations
 import json
 import re
 
-KEYS = ("confusing", "agentProblems", "taskProblems", "missingSkills")
+KEYS = ("confusing", "agentProblems", "taskProblems", "missingSkills", "missingTools")
 MARK = "PROMPT_NOTES:"
 ASK = ('{"confusing": ["a statement in these instructions that is unclear or contradicts another, quoted, and why"], '
        '"agentProblems": ["what is wrong or missing in the role, goal or background you were given"], '
        '"taskProblems": ["what is wrong or missing in the task, its input or its output format"], '
-       '"missingSkills": ["a skill or rule you needed and were not given"]}')
+       '"missingSkills": ["a skill or rule you needed and were not given"], '
+       '"missingTools": ["a tool you needed and did not have"], '
+       '"difficulty": 1 to 5, how hard this task was for you}')
 ABOUT = "This is feedback to the people who wrote these instructions, not part of the work. Be specific; use empty lists when there is nothing."
 
 
@@ -24,7 +26,8 @@ def request(structured: bool) -> str:
 
 def schema(fmt: dict) -> dict:
     """The output schema with room for the notes, for a server that forces the answer into the schema."""
-    notes = {"type": "object", "additionalProperties": False, "required": list(KEYS), "properties": {k: {"type": "array", "items": {"type": "string"}} for k in KEYS}}
+    notes = {"type": "object", "additionalProperties": False, "required": [*KEYS, "difficulty"],
+             "properties": {**{k: {"type": "array", "items": {"type": "string"}} for k in KEYS}, "difficulty": {"type": "integer", "minimum": 1, "maximum": 5}}}
     return fmt | {"properties": {**fmt.get("properties", {}), "promptNotes": notes}, "required": [*fmt.get("required", []), "promptNotes"]}
 
 
@@ -32,7 +35,10 @@ def _clean(data) -> dict:
     if not isinstance(data, dict):
         return {}
     out = {k: [str(x)[:600] for x in data.get(k) or [] if str(x).strip()][:10] for k in KEYS if isinstance(data.get(k), list)}
-    return {k: v for k, v in out.items() if v}
+    out = {k: v for k, v in out.items() if v}
+    if data.get("difficulty") in (1, 2, 3, 4, 5):
+        out["difficulty"] = int(data["difficulty"])
+    return out
 
 
 def split(answer: str, structured: bool) -> tuple[str, dict]:

@@ -6,6 +6,8 @@ The work log and the reviews are append only. Artifacts are files in a Git repos
 """
 from __future__ import annotations
 
+import json
+
 import dataclasses
 import hashlib
 import time
@@ -201,9 +203,36 @@ def _save_row(p: projects.P, req: dict, tab: str, key: str, prefix: str, require
     return rec
 
 
+def _all_done(p: projects.P, tab: str, column: str, parent: str, what: str) -> None:
+    if open_ := [r["id"] for r in p.rows(tab) if r.get(column) == parent and r["status"] != "done"]:
+        raise ChakraError("validation_failed", f"{parent} has {what} not done: {', '.join(open_)}")
+
+
+def _verified(ctx, p: projects.P, req: dict, item_id: str) -> None:
+    """A planned story closes only when the latest check of its work against the approved plan found everything met."""
+    checks = [t for t in [*p.rows("Backlog"), *p.rows("Archive")] if t.get("item_id") == item_id and t.get("kind") == "plan_check"]
+    if not checks:  # never planned (or planned before checks existed): there is no plan to compare with
+        return
+    last = max(checks, key=lambda t: int(t["id"].lstrip("T") or 0))
+    if last["status"] != "done" or not last.get("output_ref"):
+        raise ChakraError("validation_failed", f"{item_id} has not been checked against its plan: run {last['id']}")
+    base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id, "path": last["output_ref"]}
+    try:
+        said = json.loads(artifact_read(ctx, base)["content"])
+        short = [f"{c['status']}: {c['planned']}" for c in said["checks"] if c["status"] != "met"]
+        matches = said["verdict"] == "matches" and bool(said["checks"]) and not short
+    except (ValueError, KeyError, TypeError):
+        matches, short = False, ["the answer of the check could not be read"]
+    if not matches:
+        raise ChakraError("validation_failed", f"{item_id} does not match its plan ({'; '.join(short) or 'verdict: deviates'}). "
+                                              f"Fix it, set {last['id']} back to todo and run it again")
+
+
 def milestone_save(ctx, req: dict) -> dict:
     p = _planning(ctx, req, manager=True)
     rec = _save_row(p, req, "Milestones", "milestoneId", "M", "name", ("name", "goal", "due"), MILESTONE_STATUS, "milestone")
+    if rec["status"] == "done" and req.get("milestoneId"):
+        _all_done(p, "Epics", "milestone_id", rec["id"], "epics")
     p.put("Milestones", rec)
     return {"milestone": rec}
 
@@ -214,6 +243,8 @@ def epic_save(ctx, req: dict) -> dict:
     if "milestoneId" in req:
         rec["milestone_id"] = studio._t(req, "milestoneId")
     p.need("Milestones", rec["milestone_id"], "milestone")
+    if rec["status"] == "done":
+        _all_done(p, "Items", "epic_id", rec["id"], "stories")
     p.put("Epics", rec)
     return {"epic": rec}
 
@@ -229,6 +260,8 @@ def item_save(ctx, req: dict) -> dict:
         rec["epic_id"] = studio._t(req, "epicId")
         if rec["epic_id"]:
             rec["milestone_id"] = p.need("Epics", rec["epic_id"], "epic")["milestone_id"]
+    if rec["status"] == "done" and req.get("status") and req.get("itemId"):
+        _verified(ctx, p, req, rec["id"])
     p.put("Items", rec)
     return {"item": rec}
 

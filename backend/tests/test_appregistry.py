@@ -25,7 +25,14 @@ def test_an_app_that_is_gone_stays_marked_absent(env):
     assert got == {"a": True, "b": False}
 
 
-def test_the_data_folder_is_free_first_then_only_while_empty(env, tmp_path):
+def test_the_data_folder_defaults_to_chakra_home(env, tmp_path, monkeypatch):
+    monkeypatch.setenv("CHAKRA_HOME", str(tmp_path))
+    assert reg(env, "data-get")["data"]["path"] == str(tmp_path)
+    assert reg(env, "data-set", {"path": str(tmp_path / "other")})["data"]["path"] == str(tmp_path / "other")  # a default is not a choice
+
+
+def test_the_data_folder_is_free_first_then_only_while_empty(env, tmp_path, monkeypatch):
+    monkeypatch.delenv("CHAKRA_HOME", raising=False)
     a, b = tmp_path / "one", tmp_path / "two"
     assert reg(env, "data-get")["data"] == {"path": "", "empty": True}
     assert reg(env, "data-set", {"path": str(a)})["data"] == {"path": str(a), "empty": True}

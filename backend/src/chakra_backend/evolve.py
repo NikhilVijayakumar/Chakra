@@ -59,7 +59,7 @@ def difficulty(ctx, req: dict) -> dict:
             continue
         a = acc.setdefault(key, {"runs": 0, "failed": 0, "extraAttempts": 0, "cutOff": 0, "warnings": 0, "confusions": 0, "slots": {}})
         notes = r.get("promptNotes") or {}
-        said = [n for v in notes.values() for n in v]
+        said = [n for v in notes.values() if isinstance(v, list) for n in v]  # difficulty is a number, not a remark
         a["runs"] += 1
         a["failed"] += r.get("outcome") != "success"
         a["extraAttempts"] += max(0, len(r.get("attempts") or []) - 1)

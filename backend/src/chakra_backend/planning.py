@@ -40,6 +40,15 @@ APPROVERS = ("person", "lead")
 SENIOR = ("lead", "owner", "head", "director")
 MAX_NEW = 30
 DEVIATION = "DEVIATION:"
+CHECK = "plan_check"  # after the work: what was delivered, against the approved plan
+CHECK_SCHEMA = json.dumps({"type": "object", "additionalProperties": False, "required": ["verdict", "understanding", "checks"], "properties": {
+    "verdict": {"type": "string", "enum": ["matches", "deviates"]}, "understanding": {"type": "string"},
+    "checks": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["planned", "delivered", "status", "evidence"], "properties": {
+        "planned": {"type": "string"}, "delivered": {"type": "string"}, "status": {"type": "string", "enum": ["met", "changed", "missing", "unplanned"]},
+        "evidence": {"type": "string"}}}}}})
+CHECK_ASK = ("Check the delivered work against the approved plan and the story's acceptance criteria. First say in `understanding` what you take the plan to require. "
+             "Then give one entry in `checks` for every planned item, and one for anything delivered that was not planned, each with evidence from the work. "
+             "The verdict is `matches` only when every entry is `met`.")
 
 
 def rule(ctx, section: str = "") -> dict:
@@ -273,15 +282,16 @@ def _schema(level: str, roles: list[str], leads: list[str], flows: list[str] = (
     key, fields, _, _ = LEVELS[level]
     text = {"type": "string"}
     props = {f: text for f in fields}
+    still = {"openItems": {"type": "array", "items": text}}  # of the whole plan, never of one entry
     if level == "detail":
         props |= {"teamLead": {"type": "string", "enum": leads}}
-        return json.dumps({"type": "object", "additionalProperties": False, "required": ["plan", *props], "properties": {"plan": text, **props}})
+        return json.dumps({"type": "object", "additionalProperties": False, "required": ["plan", *props, *still], "properties": {"plan": text, **props, **still}})
     if level == "item":
         props |= {"role": {"type": "string", "enum": roles}, "dependsOn": {"type": "array", "items": text}}
     entry = {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
     extra = {"workflow": {"type": "string", "enum": list(flows)}} if flows else {}
-    return json.dumps({"type": "object", "additionalProperties": False, "required": ["plan", key, *extra],
-                       "properties": {"plan": text, key: {"type": "array", "items": entry}, **extra}})
+    return json.dumps({"type": "object", "additionalProperties": False, "required": ["plan", key, *still, *extra],
+                       "properties": {"plan": text, key: {"type": "array", "items": entry}, **still, **extra}})
 
 
 AGREE = ("You work from this plan. Do you agree with it: does it meet the requirement above and can you carry on from it? "
@@ -444,7 +454,7 @@ def _start_round(ctx, req: dict) -> dict:
     reviews = [add("Review plan", "consult", e, "Challenge the draft plan from your speciality: what is missing, wrong, risky or unclear, "
                    "and what you would change. Do not simply agree.", [draft]) for e in below]
     final = add("Final plan", "plan_final", lead,
-                "Resolve the review comments and give the final plan. `plan` is the whole document in the template's headings, saying what you "
+                "Resolve the review comments and give the final plan. `openItems` lists every question still unanswered; while it is not empty nothing is built. `plan` is the whole document in the template's headings, saying what you "
                 f"decided about each comment and why. Then, at most {MAX_NEW} entries: {LEVELS[level][3]}"
                 + (" Also choose `workflow`: the product workflow that will make this." if flows else ""), [draft, *reviews],
                 output_schema=_schema(level, roles, leads, flows))
@@ -519,6 +529,26 @@ def _read(ctx, base: dict, task: dict) -> str:
     return studioprojects.artifact_read(ctx, base | {"path": task["output_ref"]})["content"]
 
 
+def _checker(team: list[dict], involved: set[str]) -> dict:
+    """Who compares the work with the plan: someone who neither wrote the plan nor does the work; QA first, then the most senior."""
+    free = [e for e in team if e["id"] not in involved]
+    if not free:
+        raise ChakraError("validation_failed", "nobody is left to check the work against the plan: add a member who neither plans nor does it")
+    return min(free, key=lambda e: (not re.search(r"\b(qa|quality)", f"{e['department']} {e['project_role']}", re.I),
+                                    SENIOR.index(e["level"]) if e["level"] in SENIOR else len(SENIOR), e["id"]))
+
+
+def _add_check(ctx, base: dict, item: dict, checker: dict, key: str, depends: list[str]) -> str:
+    record = {"title": f"Check against plan: {item['title']}"[:200], "kind": CHECK, "item_id": item["id"], "plan_for": f"check:{key}", "assignee_id": checker["id"],
+              "role_id": checker.get("project_role_id", ""), "objective": CHECK_ASK, "output_schema": CHECK_SCHEMA, "retry_max": "2", "depends_on": depends}
+    return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
+
+
+def check_story(ctx, p, base: dict, item: dict, doers: set[str], depends: list[str]) -> str:
+    """The plan check of a story built by a workflow: after all its tasks, by someone who did none of them."""
+    return _add_check(ctx, base, item, _checker(_team(ctx, p), doers), item["id"], depends)
+
+
 def _approve(ctx, p, req: dict, reviewer: str, notes: str) -> dict:
     level, key, track, target = _target(p, req)
     steps = _round(p, key)
@@ -539,7 +569,10 @@ def _approve(ctx, p, req: dict, reviewer: str, notes: str) -> dict:
             raise ChakraError("validation_failed", f"{target['id']} is already {target['status']}")
         if track != "work" and target["status"] != "approved":
             raise ChakraError("validation_failed", "approve the work plan first: QA and audit check its tasks")
-    entries = _parse(_read(ctx, base, final), level, _team(ctx, p))
+    answer = _read(ctx, base, final)
+    entries = _parse(answer, level, _team(ctx, p))
+    if still := [str(x) for x in _json(answer).get("openItems") or []]:  # definition of done: nothing is built on an open question
+        raise ChakraError("validation_failed", f"the plan has open items, resolve them and plan again: {'; '.join(still)}")
 
     created: list[str] = []
     if level == "detail":
@@ -550,6 +583,7 @@ def _approve(ctx, p, req: dict, reviewer: str, notes: str) -> dict:
         checked = {"work": (), "qa": (target["id"],), "audit": (target["id"], f"{target['id']}:qa")}[track]
         waits = [t["id"] for t in work if t.get("plan_for") in checked]
         ids: dict[str, str] = {}
+        checker = _checker(_team(ctx, p), {final["assignee_id"], *(t["employee"]["id"] for t in entries)}) if track == "work" else None
         for t in entries:
             who = t["employee"]
             record = {"title": t["title"], "objective": t["objective"], "acceptance": str(t.get("acceptance") or ""), "item_id": target["id"],
@@ -557,6 +591,8 @@ def _approve(ctx, p, req: dict, reviewer: str, notes: str) -> dict:
                       "depends_on": [final["id"], *waits, *(ids[d] for d in t.get("dependsOn") or [])]}  # the brief then carries the plan
             ids[t["key"]] = studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
         created = list(ids.values())
+        if checker:
+            _add_check(ctx, base, target, checker, key, [final["id"], *created])
     else:
         sctx = studioprojects._sctx(ctx)
         for e in entries:
