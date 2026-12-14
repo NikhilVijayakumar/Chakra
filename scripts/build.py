@@ -25,7 +25,7 @@ this machine's full paths: the application name, its host row in the sheet's App
 sheet's App tab, the build script's full path, cwd and entry). A variant without an apps.json on this machine is skipped. Every app owns its
 build: Chakra runs `<script> --env <dev|pre|prp|pro> --out <folder>` in the app's folder (--env defaults to dev with
 --dev, else pro; override with --env), then copies the result into place and writes the manifest itself. The CLI is common and built once. Each variant runs
-as its own application: dev gets <Chakra>/run-<variant>.cmd, the installer gets one Start-menu shortcut per variant
+as its own application: dev gets <Chakra>/run-<variant>.cmd (.sh), a Linux release <Chakra>/run-<variant>.sh, the Windows installer one Start-menu shortcut per variant
 (Chakra.exe --variant=<name>). Apps sit in <Chakra>/apps/<variant>/.
 
 Where outputs go (first match wins): --out, then CHAKRA_BUILD_CLI_DIR / CHAKRA_BUILD_LIB_DIR (each part
@@ -343,7 +343,7 @@ def variant_config(variant: str) -> dict | None:
     data = json.loads(f.read_text("utf-8-sig"))
     if not isinstance(data, dict) or not isinstance(data.get("apps"), list):
         sys.exit(f'{f}: must be an object with an "apps" list')
-    return {"name": str(data.get("name") or variant.capitalize()), "hostApp": str(data.get("hostApp") or "Chakra"), "apps": data["apps"], "shell": data.get("shell")}
+    return {"name": str(data.get("name") or variant.capitalize()), "hostApp": str(data.get("hostApp") or "Chakra"), "apps": data["apps"], "shell": data.get("shell"), "standalone": bool(data.get("standalone"))}
 
 
 PLACEHOLDER_APPS = {"naradasutra"}  # no code yet, so nothing to build
@@ -458,7 +458,7 @@ def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) 
             print(f"removed {old.name} from {variant}: it is not in apps.json")
     apps_dir.mkdir(parents=True, exist_ok=True)
     (apps_dir / "variant.json").write_text(json.dumps(
-        {"name": cfg["name"], "hostAppName": cfg["hostApp"]}, indent=2), encoding="utf-8")
+        {"name": cfg["name"], "hostAppName": cfg["hostApp"], **({"standalone": True} if cfg["standalone"] else {})}, indent=2), encoding="utf-8")
     # Helper programs (ComfyUI, audio.cpp ...) are per machine like apps.json: copied beside variant.json, or removed when the machine has none
     helpers_src, helpers_dst = ROOT / "variants" / variant / "helpers.json", apps_dir / "helpers.json"
     if helpers_src.is_file():
@@ -503,6 +503,15 @@ def build_ui(out: Path, dev: bool, no_installer: bool) -> Path:
            "CHAKRA_UI_TARGET": "dir" if no_installer or not WIN else "nsis", "CSC_IDENTITY_AUTO_DISCOVERY": "false"}
     run([npm, "exec", "--", "electron-builder", "--config", "electron-builder.config.cjs", "--publish", "never",
          *(["--win"] if WIN else ["--linux"])], fe, env)
+    if not WIN:  # Windows has a Start-menu shortcut per variant; here each gets its own run file
+        exe = json.loads((fe / "package.json").read_text("utf-8"))["name"].replace("/", "")
+        for v in built:
+            script = out / f"run-{v}.sh"
+            # the packaged CLI ships without config/.env: point at the one beside this build (data folder, login setting)
+            script.write_text(
+                f'#!/bin/sh\nhere="$(cd "$(dirname "$0")" && pwd)"\nexport CHAKRA_ENV_FILE="${{CHAKRA_ENV_FILE:-$here/{CLI_BUILD}/config/.env}}"\n'
+                f'exec "$here/Chakra-App/linux-unpacked/{exe}" --variant={v} "$@"\n', encoding="utf-8")
+            script.chmod(0o755)
     return ui_out
 
 

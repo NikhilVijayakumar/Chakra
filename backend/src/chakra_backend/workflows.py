@@ -6,6 +6,7 @@ task assigned to the division's employee for that role, the dependencies are wir
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import date, timedelta
 
@@ -225,7 +226,8 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
 
 
 def workflow_run(ctx, req: dict) -> dict:
-    """`{projectId, workflowId, itemId}`: build one story with the product's workflow, in the project that holds it.
+    """`{projectId, workflowId, itemId, after?}`: build one story with the product's workflow, in the project that holds it.
+    `after` lists stories whose tasks must all finish first (integration waits for the tracks it joins).
     With `inputs` (the text) instead of `itemId`: an import into a project that has no result yet."""
     p = studioprojects._p(ctx, req, manager=True)
     if not req.get("itemId") and req.get("inputs"):
@@ -245,15 +247,56 @@ def workflow_run(ctx, req: dict) -> dict:
     who = assign_steps(steps, templates, team)
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
     brief = "\n".join(x for x in (f"Story: {item['title']}", item["description"], f"Accepted when: {item['acceptance']}" if item["acceptance"] else "") if x)
+    earlier: list[str] = []
+    for other in req.get("after") or []:
+        theirs = [t["id"] for t in [*p.rows("Backlog"), *p.rows("Archive")] if t.get("item_id") == other]
+        if other == item["id"] or not theirs:
+            raise ChakraError("validation_failed", f"after: story '{other}' has no work to wait for")
+        earlier += theirs
     ids, made = _make_tasks(ctx, base, steps, templates, who, team, planning.workflow_settings(ctx, wf["id"]), brief,
                             lambda s: (templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), brief if not s["dependsOn"] else ""), {"item_id": item["id"]},
-                            brainstorm_workflow_id=wf["id"] if brainstorm else "")
+                            earlier=earlier, brainstorm_workflow_id=wf["id"] if brainstorm else "")
+    if not brainstorm:  # what was delivered is compared with what was planned before the story can close
+        made.append(planning.check_story(ctx, p, base, item, {who[s["key"]]["id"] for s in steps}, list(made)))
     sprint = next((s for s in p.rows("Sprints") if s["status"] == "active"), None)
     if sprint:
         studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": made})
     if not brainstorm:
         p.put("Items", item | {"status": "approved"})
     return {"tasks": ids, "allTasks": made}
+
+
+def repo_work(ctx, req: dict) -> dict:
+    """`{projectId?, name, divisionId, workflowId, title, description?}`: one piece of work on a repository, as a story in the repository's own
+    project. With no `projectId` the project of that `name` in the division is taken, or made: the caller keeps the returned id, so renaming
+    either the repository or the project keeps them together."""
+    studio._owner(ctx, req)
+    title = studio._t(req, "title", required=True, limit=200)
+    div = studio._get(ctx, "divisions", req.get("divisionId"), "division")
+    wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
+    if wf["app"] != div["app"] or wf["status"] != "active":
+        raise ChakraError("validation_failed", f"workflow '{wf['name']}' is not an active workflow of {div['app']}")
+    base = {k: req[k] for k in ("appId", "actorId") if k in req}
+    pid, made = str(req.get("projectId") or ""), False
+    if not pid:
+        name = studio._t(req, "name", required=True, limit=80)
+        pid = next((r["id"] for r in studio._rows(ctx, "studio_projects") if r["name"].strip().lower() == name.lower() and r["division_id"] == div["id"]), "")
+        if not pid:
+            pid, made = studioprojects.project_create(ctx, base | {"name": name, "divisionId": div["id"]})["projectId"], True
+    base["projectId"] = pid
+    try:
+        p = studioprojects._p(ctx, base, manager=True)
+        if not any(s["status"] == "active" for s in p.rows("Sprints")):  # tasks run from a sprint
+            start = date.today()
+            sprint = studioprojects._via(projects.sprint_create)(ctx, base | {"name": "Work", "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": title})["sprint"]
+            studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
+        story_id = studioprojects.item_save(dataclasses.replace(ctx, space=studioprojects.STUDIO), base | {"title": title, "description": studio._t(req, "description", limit=MAX_INPUT)})["item"]["id"]
+        run = workflow_run(ctx, base | {"workflowId": wf["id"], "itemId": story_id})
+    except BaseException:  # a project made for this call must not be left half set up
+        if made:
+            studioprojects.discard(ctx, pid)
+        raise
+    return {"projectId": pid, "storyId": story_id, "tasks": run["allTasks"]}
 
 
 def _import_into(ctx, req: dict, p) -> dict:
@@ -346,5 +389,5 @@ def project_start(ctx, req: dict) -> dict:
 COMMANDS = {
     ("studio", "studio-map"): studio_map,
     ("studio", "workflow-add"): workflow_add, ("studio", "workflow-update"): workflow_update, ("studio", "workflow-list"): workflow_list, ("studio", "workflow-show"): workflow_show,
-    ("studio", "project-start"): project_start, ("studio", "workflow-run"): workflow_run,
+    ("studio", "project-start"): project_start, ("studio", "workflow-run"): workflow_run, ("studio", "repo-work"): repo_work,
 }

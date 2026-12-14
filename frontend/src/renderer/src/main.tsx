@@ -15,7 +15,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
     <PrefsProvider>
       <Themed>
-        <ChakraGate>{({ user, logout }) => <AppWorkspace user={user} onLogout={logout} />}</ChakraGate>
+        <ChakraGate>{({ user, logout }) => <AppWorkspace user={user} onLogout={logout} standalone={new URLSearchParams(location.search).has('standalone')} />}</ChakraGate>
       </Themed>
     </PrefsProvider>
   </React.StrictMode>

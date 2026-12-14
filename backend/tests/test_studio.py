@@ -1464,7 +1464,7 @@ def _item(st):
 
 
 def _final(tasks):
-    return json.dumps({"plan": "# Plan\nTHE APPROACH", "tasks": tasks})
+    return json.dumps({"plan": "# Plan\nTHE APPROACH", "tasks": tasks, "openItems": []})
 
 
 def _agree(verdict="approve", notes="fine"):
@@ -1567,7 +1567,7 @@ def test_idea_to_milestones_epics_stories_and_a_team_lead(st, lm):
     def hand_over(target, last):
         started = call(st, "plan-start", at | target)["data"]
         assert "A thriller people finish" in _tasks_of(st, pid)[started["tasks"][0]]["inputs"]
-        lm.replies = _replies(started, json.dumps(last))
+        lm.replies = _replies(started, json.dumps({"openItems": []} | last))
         ran = call(st, "plan-run", at | target)["data"]
         assert (ran["state"], ran["created"]) == ("ready", []), ran  # a person still has to approve
         out = call(st, "plan-approve", at | target)
@@ -1937,3 +1937,73 @@ def test_a_task_only_a_person_can_do_is_done_when_the_person_finishes(st):
     made = handover.create(studio.studio_ctx(st.ctx()), {"projectId": out["projectId"], "taskId": out["tasks"]["a"], "appId": "app1", "actorId": "e1"})
     done = handover.complete(st.ctx(), {"humanTaskRef": made["humanTaskRef"], "result": "ok", "actorId": "e1"})
     assert done["status"] == "done"  # it is not asked again
+
+
+def test_a_story_closes_only_after_the_work_is_checked_against_its_approved_plan(st, lm):
+    d, pid, at = _item(st)
+    started = call(st, "plan-start", at)["data"]
+    _run_all(st, lm, pid, started, _final([_one_task(st, pid)]))
+    built = call(st, "plan-approve", at)["data"]["created"]
+    rows = _tasks_of(st, pid)
+    check = next(t for t in rows.values() if t["kind"] == "plan_check")
+    assert check["assignee_id"] not in {rows[i]["assignee_id"] for i in [*built, started["finalTaskId"]]}  # not the planner, not the doer
+    assert check["depends_on"].split(";") == [started["finalTaskId"], *built]
+
+    def close():
+        return vcall(st, "project", "item-save", {"projectId": pid, "itemId": at["itemId"], "status": "done"})
+
+    def answer(verdict, status):
+        return json.dumps({"verdict": verdict, "understanding": "a login", "checks": [{"planned": "T", "delivered": "x", "status": status, "evidence": "e"}]})
+
+    assert "not been checked" in close()["error"]["message"]
+    _run(st, lm, pid, [*built, check["id"]], ["work", answer("matches", "missing")])
+    assert "missing: T" in close()["error"]["message"]  # a verdict of matches does not outvote a missing item
+    assert call(st, "task-update", {"projectId": pid, "taskId": check["id"], "record": {"status": "todo"}})["ok"]
+    _run(st, lm, pid, [check["id"]], [answer("matches", "met")])
+    assert close()["ok"]
+
+
+def test_a_plan_with_open_items_cannot_be_approved(st, lm):
+    d, pid, at = _item(st)
+    started = call(st, "plan-start", at)["data"]
+    last = json.dumps({"plan": "p", "tasks": [_one_task(st, pid)], "openItems": ["which login provider?"]})
+    _run_all(st, lm, pid, started, last)
+    assert "which login provider?" in call(st, "plan-approve", at)["error"]["message"]
+    assert len(_tasks_of(st, pid)) == len(started["tasks"])
+
+
+def test_a_story_built_by_a_workflow_is_checked_and_can_wait_for_other_stories(st):
+    d, pid, at = _item(st)
+    lead = next(x for x in d["employees"] if x["level"] == "lead")
+    wf = call(st, "workflow-add", {"name": "Track", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tpl(st, lead["role_template_id"]), "dependsOn": []}]})["data"]["workflow"]["id"]
+    other = vcall(st, "project", "item-save", {"projectId": pid, "title": "Integration"})["data"]["item"]["id"]
+    run = {"projectId": pid, "workflowId": wf}
+    assert "no work to wait for" in call(st, "workflow-run", run | {"itemId": other, "after": [at["itemId"]]})["error"]["message"]
+    first = call(st, "workflow-run", run | at)
+    assert first["ok"], first
+    second = call(st, "workflow-run", run | {"itemId": other, "after": [at["itemId"]]})
+    assert second["ok"], second
+    rows = _tasks_of(st, pid)
+    mine = {t["id"] for t in rows.values() if t["item_id"] == at["itemId"]}
+    step = rows[second["data"]["tasks"]["a"]]
+    plan_or_step = [t for t in rows.values() if t["item_id"] == other]
+    assert any(mine <= set(rows[d_]["depends_on"].split(";")) for d_ in [step["id"], *step["depends_on"].split(";")]) or any(mine <= set(t["depends_on"].split(";")) for t in plan_or_step)
+    check = next(t for t in plan_or_step if t["kind"] == "plan_check")
+    assert step["id"] in check["depends_on"].split(";") and check["assignee_id"] != step["assignee_id"]
+    assert "not been checked" in vcall(st, "project", "item-save", {"projectId": pid, "itemId": other, "status": "done"})["error"]["message"]
+
+
+def test_work_on_a_repository_is_a_story_in_the_repositorys_one_project(st):
+    d, pid, _ = _item(st)
+    lead = next(x for x in d["employees"] if x["level"] == "lead")
+    wf = call(st, "workflow-add", {"name": "Repo track", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tpl(st, lead["role_template_id"]), "dependsOn": []}]})["data"]["workflow"]["id"]
+    ask = {"name": "my-repo", "divisionId": d["divisionId"], "workflowId": wf, "title": "First change", "description": "Do it."}
+    first = call(st, "repo-work", ask)
+    assert first["ok"], first
+    made = first["data"]["projectId"]
+    second = call(st, "repo-work", ask | {"projectId": made, "name": "renamed-repo", "title": "Second change"})
+    assert second["ok"] and second["data"]["projectId"] == made and second["data"]["storyId"] != first["data"]["storyId"], second
+    rows = _tasks_of(st, made)
+    assert rows[first["data"]["tasks"][0]]["sprint_id"] and rows[second["data"]["tasks"][0]]["sprint_id"] == rows[first["data"]["tasks"][0]]["sprint_id"]
+    bad = call(st, "repo-work", ask | {"name": "never-made", "workflowId": "WF999"})
+    assert not bad["ok"] and "never-made" not in [x["name"] for x in call(st, "project-list", {})["data"]["projects"]]

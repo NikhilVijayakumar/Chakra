@@ -16,7 +16,7 @@ const shipped = existsSync(appsRoot) ? readdirSync(appsRoot).filter((d) => exist
 const asked = process.argv.find((a) => a.startsWith('--variant='))?.slice('--variant='.length) ?? process.env.CHAKRA_VARIANT
 const variant = asked && shipped.includes(asked) ? asked : shipped[0]
 const appsDir = variant ? join(appsRoot, variant) : appsRoot
-const meta: { name?: string; hostAppName?: string } = variant ? JSON.parse(readFileSync(join(appsDir, 'variant.json'), 'utf8')) : {}
+const meta: { name?: string; hostAppName?: string; standalone?: boolean } = variant ? JSON.parse(readFileSync(join(appsDir, 'variant.json'), 'utf8')) : {}
 if (meta.name) app.setName(meta.name)
 const hostAppName = process.env.CHAKRA_HOST_APP_NAME ?? meta.hostAppName ?? 'Chakra' // the variant's own row in the sheet's App tab, found by name (its id is read from the synced sheet)
 const exe = process.platform === 'win32' ? 'chakra.exe' : 'chakra'
@@ -80,6 +80,6 @@ app.whenReady().then(() => {
     webPreferences: { preload, contextIsolation: true, sandbox: true }
   })
   if (process.env['ELECTRON_RENDERER_URL']) void win.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  else void win.loadFile(existsSync(join(appsDir, 'shell', 'index.html')) ? join(appsDir, 'shell', 'index.html') : join(__dirname, '../renderer/index.html')) // a variant may bring its own window UI
+  else void win.loadFile(existsSync(join(appsDir, 'shell', 'index.html')) ? join(appsDir, 'shell', 'index.html') : join(__dirname, '../renderer/index.html'), meta.standalone ? { query: { standalone: '1' } } : {}) // a variant may bring its own window UI
 })
 app.on('window-all-closed', () => app.quit())

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import os
 from pathlib import Path
 
 from .errors import ChakraError
@@ -81,18 +82,22 @@ def _entries(folder: Path) -> list[str]:
         return []
 
 
-def data_get(ctx, req: dict) -> dict:
+def _chosen(ctx) -> str:
     r = ctx.db.execute("SELECT path FROM data_root WHERE id=1").fetchone()
-    path = r["path"] if r else ""
+    return r["path"] if r else ""
+
+
+def data_get(ctx, req: dict) -> dict:
+    path = _chosen(ctx) or os.environ.get("CHAKRA_HOME", "")  # until someone picks one, apps write where Chakra's own data is
     return {"path": path, "empty": not _entries(Path(path)) if path else True}
 
 
 def data_set(ctx, req: dict) -> dict:
     """Point every app at one data folder. Refused while the current folder holds anything: Chakra does not move data. The first choice is free."""
     new = _abs(_s(req, "path"), "The data folder")
-    cur = data_get(ctx, {})
-    if cur["path"] and Path(cur["path"]) != Path(new):
-        left = _entries(Path(cur["path"]))
+    cur = _chosen(ctx)
+    if cur and Path(cur) != Path(new):
+        left = _entries(Path(cur))
         if left:
             raise ChakraError("data_not_empty", f"The data folder is not empty ({left[0]}{' and more' if len(left) > 1 else ''}); empty it first.")
     try:
