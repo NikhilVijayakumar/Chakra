@@ -169,7 +169,7 @@ Platform rules come from third-party summaries (2026-12-08). They stay **unverif
 | Goal vs result | Did the release do what W4 and W7 said |
 | Observation vs hypothesis vs recommendation, kept separate | A guess is not read as fact |
 
-What it changes: lessons are proposed as knowledge notes and a human activates them. They feed the next W1 and M?1. KathaSutra gets suggestions only; story canon is never changed automatically. Analytics sync is independent of publishing, so a reporting error cannot block a release.
+What it changes: lessons are proposed as knowledge notes and a human activates them. They feed the next R1 and M?1. KathaSutra gets suggestions only; story canon is never changed automatically. Analytics sync is independent of publishing, so a reporting error cannot block a release.
 
 ### Platform with no API or no access: human support
 
@@ -195,7 +195,7 @@ Every role template carries the shared skill of its team (Market honestly for Di
 
 | Role (name or suffix) | Used in | Specific skills |
 |---|---|---|
-| Audience Research Analyst; `<P>` Audience Analyst, Comparables Analyst, Trend Analyst | W1; M?1 | Research audience and comparables; Keep an evidence ledger |
+| Audience Research Analyst; `<P>` Audience Analyst, Comparables Analyst, Trend Analyst | R1; M?1 | Research audience and comparables; Keep an evidence ledger |
 | `<P>` Revenue Analyst | M?1, M?3 | Price, fees and payouts for India; Keep an evidence ledger |
 | `<P>` Format Analyst | M?1 | Keep an evidence ledger |
 | `<P>` Rights Analyst; Rights and Policy Checker | M?1, M?3; W2 to W6 | Rights and AI-content rules |
@@ -203,7 +203,7 @@ Every role template carries the shared skill of its team (Market honestly for Di
 | `<P>` Source Verifier; Rules Verifier | M?1, M?3; W2 | Verify the sources |
 | `<P>` Critical Reviewer; Release Critic | M?1 to M?3; W2, W4 | Challenge the findings |
 | `<P>` Research Lead | M?1 | Keep an evidence ledger; Verify the sources |
-| Creative Strategist; `<P>` Creative Planner; `<P>` Product Lead | W1; M?2, M?3 | Write marketing direction |
+| Creative Strategist; `<P>` Creative Planner; `<P>` Product Lead | M?2, M?3 | Write marketing direction |
 | Channel Planner | W3, W4 | Plan release windows and exclusivity; Platform rules and APIs |
 | Asset Lead; Copy and Asset Adapter | W5 | Adapt assets per channel |
 | Campaign Planner | W7 | Plan a campaign calendar |
