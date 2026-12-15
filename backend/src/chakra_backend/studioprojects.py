@@ -304,7 +304,7 @@ def task_update(ctx, req: dict) -> dict:
         if extra:
             raise ChakraError("forbidden", f"an employee may only change {', '.join(SELF_EDIT)} (not {', '.join(extra)})")
     row = projects.task_update(p.ctx, {**req, "record": rec})["task"]
-    if row["status"] == "done" and row.get("review_status") in ("", "none"):
+    if row["status"] == "done" and row.get("review_status") in ("", "none") and row.get("kind") != "proposal":  # a proposal is decided by the person, not reviewed as an artifact
         row = {**row, "review_status": "pending"}
         projects._put(p.ctx, p.id, "Backlog", row)
     return {"task": row}

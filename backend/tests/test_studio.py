@@ -557,6 +557,20 @@ def test_genre_onboard_builds_a_division_with_its_own_people(st):
 
 
 # ---- workflows
+def test_workflow_editor_preserves_questionnaire_and_output_template(st):
+    role_id = role(st, "Writer", "lead")
+    task = tpl(st, role_id)
+    steps = [{"key": "write", "taskTemplateId": task, "sheet": "Review checklist", "template": "Report format"}]
+    wf = call(st, "workflow-add", {"name": "Template round trip", "app": "kathasutra", "steps": steps})["data"]["workflow"]["id"]
+    shown = call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]
+    assert (shown["sheet"], shown["template"]) == ("Review checklist", "Report format")
+    edited = {"key": shown["key"], "taskTemplateId": shown["taskTemplateId"], "dependsOn": shown["dependsOn"],
+              "sheet": shown["sheet"], "template": shown["template"]}
+    assert call(st, "workflow-update", {"workflowId": wf, "steps": [edited]})["ok"]
+    again = call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]
+    assert (again["sheet"], again["template"]) == ("Review checklist", "Report format")
+
+
 def test_project_start_builds_ordered_assigned_tasks_and_a_running_sprint(st):
     d = make(st)["data"]
     div = d["divisionId"]
@@ -2026,3 +2040,11 @@ def test_repo_work_takes_the_chosen_product_owner_and_leaves_the_other_product_o
     assert [i for i, m in members.items() if m["isProductOwner"]] == [mine]
     wrong = call(st, "repo-work", ask | {"name": "app-two", "productOwnerId": "VE9999"})
     assert not wrong["ok"] and "product owner" in wrong["error"]["message"]
+
+
+def test_a_decided_proposal_is_done_without_an_artifact_review(st):
+    d, pid = project(st)
+    t = call(st, "task-add", {"projectId": pid, "record": {"title": "Proposal: dark mode", "kind": "proposal", "description": "Add a dark theme."}})["data"]["task"]["id"]
+    assert call(st, "task-update", {"projectId": pid, "taskId": t, "record": {"status": "waiting_on_human"}})["ok"]
+    done = call(st, "task-update", {"projectId": pid, "taskId": t, "record": {"status": "done", "output_ref": "approved"}})
+    assert done["ok"] and done["data"]["task"]["review_status"] == "none" and done["data"]["task"]["output_ref"] == "approved"
