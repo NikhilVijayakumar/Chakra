@@ -40,26 +40,25 @@ flowchart TD
 - **Human gate [H]** in every workflow. No model publishes, spends money or accepts a platform's terms. Every workflow ends with **QA Lead sign-off**.
 - NaradaSutra asks Dhi to review at each stage so the product is in the right shape to publish. The Dhi review screen is planned, not built (`human-ai-handover-and-review`, `dhi-workflow-rollout` W-R1/W-R2).
 - Level A must be complete for a division before a project in it can plan a release. A missing or stale division plan blocks the project's release plan.
-- The old workflow ids still describe the steps: W1 direction, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers W1, W2, D1 to D4 and M?1 to M?3; level B covers W3 to W9.
+- The old workflow ids still describe the steps: W1 direction, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers W1, W2, D2, D3 and M?1 to M?3; level B covers W3 to W9.
 
-### Level A tasks (division and common)
+### What is a workflow and what is not
 
-All of these exist in the studio (what Samanvaya shows) since 2026-12-16. Steps and roles are in `scripts/narada_flows.py` (W, D) and `scripts/narada_products_seed.py` (M).
+**Plans are already set; creating them is not a workflow.** The common creative plan and the division publishing and marketing plan exist (creative guideline, direction per division, release rules). Their workflows (D1, D4) were made on 2026-12-16 and switched off the same day.
 
-| Level A task | Workflow | Section | Steps | Roles that do it |
+**Workflows are for three kinds of work** (all exist in the studio, shown in Samanvaya):
+
+| Work | Workflows | Steps | Section | Roles that do it |
 |---|---|---|---|---|
-| Common creative plan (all divisions) | **D1** | Direction | 16 | Audience Research Analyst, Creative Strategist, Direction Product Owner **[H]** |
-| Division creative plan (genre × product) | **W1** | Direction | 30 | Audience Research Analyst, Creative Strategist, Direction Product Owner **[H]** |
-| Division market research (per product) | **M?1** (M11, M21, ... M51) | product team | 30 | `<P>` Research Lead, Audience, Comparables, Revenue, Format, Rights Analysts, Source Verifier, Critical Reviewer, Market Owner **[H]** |
-| Product definition and creative direction | **M?2** | product team | 19 | Creative Planner, Product Lead, Critical Reviewer, Research Lead, Market Owner **[H]** |
-| Division publishing research (channels, rules) | **W2**, **M?3** | Publishing, product team | 22, 22 | Channel Rules Researcher, Rules Verifier, Release Critic, Rights and Policy Checker, `<P>` Platform Specialist; owners **[H]** |
-| Promotion and marketing research | **D2** | Audience | 25 | Campaign Planner, Community and Support Lead, Insights Analyst, Audience Product Owner **[H]** |
-| Analysis research | **D3** | Audience | 17 | Insights Analyst, Insights Lead, Audience Product Owner **[H]** |
-| Division publishing and marketing plan | **D4** | Publishing | 19 | Channel Planner, Rights and Policy Checker, Release Critic, Publishing Product Owner **[H]** |
+| Marketing and publishing R&D | **M?1** market research, **M?2** definition, **M?3** platform requirements (each of 5 products); **W2** channel rules review | 30, 19, 22; 22 | product team; Publishing | `<P>` Research Lead, Audience, Comparables, Revenue, Format, Rights Analysts, Platform Specialist, Source Verifier, Critical Reviewer; Channel Rules Researcher, Rules Verifier, Release Critic |
+| Post-publishing analysis | **D3** analysis research (which metrics, fair comparisons, manual fallback); **W9** release retrospective | 17; 14 | Audience | Insights Analyst, Insights Lead, Audience Product Owner **[H]** |
+| Marketing, ad and promotion | **D2** promotion and marketing research; **W7** campaign; **W8** support setup | 25; 18; 13 | Audience | Campaign Planner, Community and Support Lead, Insights Analyst, Audience Product Owner **[H]** |
+
+Release work for one project, also workflows (level B): **W3** intake, **W4** release plan, **W5** asset kit, **W6** publish and verify. **W1** (genre and product marketing direction, 30 steps) still exists as the division's direction workflow.
 
 ### How deep each workflow is
 
-Each stage follows the KathaSutra plot pattern: narrow specialist tasks (one aspect each), the lead's review of the stage, then for each aspect its own QA specialist (plain-code measure, genre benchmark, in-depth review), then the stage QA lead's sign-off, then a person decides. Every task has 3 or more skills (shared, role-specific, format or review skills). Checked in the live studio: 40 active NaradaSutra workflows, 870 steps, no broken dependencies, no retired or under-skilled tasks.
+Each stage follows the KathaSutra plot pattern: narrow specialist tasks (one aspect each), the lead's review of the stage, then for each aspect its own QA specialist (plain-code measure, genre benchmark, in-depth review), then the stage QA lead's sign-off, then a person decides. Every task has 3 or more skills (shared, role-specific, format or review skills). Checked in the live studio after the change: 38 active NaradaSutra workflows, no broken dependencies, no retired tasks.
 
 | Workflow | Steps | Workflow | Steps |
 |---|---|---|---|
@@ -67,7 +66,7 @@ Each stage follows the KathaSutra plot pattern: narrow specialist tasks (one asp
 | W2 | 22 | W7 | 18 |
 | W3 | 11 | W8 | 13 |
 | W4 | 15 | W9 | 14 |
-| W5 | 18 | D1 / D2 / D3 / D4 | 16 / 25 / 17 / 19 |
+| W5 | 18 | D2 / D3 | 25 / 17 |
 | M?1 / M?2 / M?3 (each product) | 30 / 19 / 22 | Project research (each product) | 49 |
 
 The plot workflow of KathaSutra has about 160 steps because it covers a whole story; these are shorter because a marketing plan has fewer aspects. "Brainstorm advice" workflows stay at 2 steps: they are quick consults during a brainstorming, not research.
@@ -221,7 +220,7 @@ Other roles in the studio (App Director, Audit Lead, Business Analyst, Project M
 
 6. "Project research" workflows (per product) are defined in NaradaSutra's team in Samanvaya and rebuilt from M?1 and M?2 by `product_research_seed.py`; they are started from the project's Yojana at the stages Samanvaya names. The stage-to-workflow link in each project type is not defined yet.
 
-7. Confirm the split: division research (market, publishing, promotion, analysis, plans) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project.
+7. Confirm the split: division research (market, publishing, promotion, analysis) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project.
 
 1. Genres: the two thrillers plus the two romantic ones, or the four of the KathaSutra genre plan?
 2. Publishing languages besides English?

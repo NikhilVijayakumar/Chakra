@@ -19,6 +19,7 @@ DIRECTORS = (("Production Head", "Coordinate delivery across all products with t
 WEB = {"Research audience and comparable works", "Collect each channel's current rules", "Choose the support services"}
 GENRES = ("Action-crime thriller", "Psychological thriller", "Romantic drama", "Romantic thriller")
 HUMAN, QA = True, "Quality assurance"
+DROPPED = ("D1", "D4")  # plan creation is not a workflow: the common creative plan and the division publishing and marketing plan are already set
 CHECKING = ("Verifier", "Critic", "Reviewer", "Checker", "Operator")  # roles that check or are people: their steps get no QA specialist of their own
 REVIEW_OUT = "JSON review: a score from 0 to 10, strengths, and a list of problems each with the taskId, what is wrong and one concrete fix."
 OK = "Complete, uses only the given input and sourced facts; unknowns are said to be unknown; nothing invented."
@@ -256,11 +257,26 @@ def seed(ctx) -> dict:
         made.append((workflows.workflow_update(ctx, {"workflowId": old["id"]} | req) if old else workflows.workflow_add(ctx, req))["workflow"]["id"])
         print(f"  {full}: {len(out_steps)} steps")
 
-    # an earlier whole-workflow QA task of the section QA leads is retired (kept for history)
-    qa_lead_ids = set(qa.values())
+    # a task of this seed that no workflow uses any more (an earlier whole-workflow QA task, a dropped workflow's task) is retired (kept for history)
     for x in studio._rows(ctx, "task_templates"):
-        if x["role_template_id"] in qa_lead_ids and x["status"] != "retired" and x["id"] not in retire_keep and x["source"] == SOURCE:
+        if x["status"] != "retired" and x["id"] not in retire_keep and x["source"] == SOURCE:
             studio._save(ctx, "task_templates", x | {"status": "retired"})
+
+    # workflows that were made and are not wanted any more are switched off; QA specialists no workflow uses any more are retired with their tasks and people (kept for history)
+    for w in studio._rows(ctx, "workflows", app=APP):
+        if w["status"] == "active" and w["name"].split(" ", 1)[0] in DROPPED:
+            workflows.workflow_update(ctx, {"workflowId": w["id"], "status": "inactive"})
+    used = {i for d in specialists.values() for i in d.values()}
+    for r in studio._rows(ctx, "role_templates", app=APP):
+        if r["status"] == "active" and r["source"] == SOURCE and r["name"].endswith(" QA") and r["id"] not in used and r["department"] == QA and r["level"] == "specialist":
+            for x in studio._rows(ctx, "task_templates"):
+                if x["role_template_id"] == r["id"] and x["status"] != "retired":
+                    studio._save(ctx, "task_templates", x | {"status": "retired"})
+            for e in studio._rows(ctx, "virtual_employees"):
+                if e["role_template_id"] == r["id"] and e["status"] != "retired":
+                    studio._save(ctx, "virtual_employees", e | {"status": "retired"})
+            studio._save(ctx, "role_templates", r | {"status": "retired"})
+            print("retired:", r["name"])
 
     shared = [r["id"] for r in studio._rows(ctx, "role_templates", app=APP) if r["status"] == "active" and r["level"] in studio.SHARED]
     studio.app_team_create(ctx, {"app": APP, "roleTemplateIds": shared})
