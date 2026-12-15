@@ -99,7 +99,7 @@ def direction(sec: str, stage: str, genre: str) -> str:
     hook, do, dont = GENRE_DIRECTION[genre]
     p = PRODUCTS[sec.lower()]
     return (f"# {sec}: {stage} - {genre}\n\nStarting hypotheses, to confirm by research.\nHook: {hook}\nDo: {do}\nDon't: {dont}\n{DOS}\n\n"
-            f"Variants: {', '.join(p['variants'])}\nAreas of work: {', '.join(p['areas'])}\n\n{RESEARCH}\n" + ("\n## Channels\n" + CHANNELS + "\n" if stage == "Platform rules" else ""))
+            f"Variants: {', '.join(p['variants'])}\nAreas of work: {', '.join(p['areas'])}\n" + (f"Owner's starting preferences (confirm or challenge by research): {'; '.join(p['preferences'])}\n" if p.get("preferences") else "") + f"\n{RESEARCH}\n" + ("\n## Channels\n" + CHANNELS + "\n" if stage == "Platform rules" else ""))
 
 
 studio_seed.direction = direction
