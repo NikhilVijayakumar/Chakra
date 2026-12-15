@@ -51,6 +51,7 @@ flowchart TD
 | Division market research | Research Analyst (what audience likes and dislikes, what the market wants now), Insights Analyst (comparable results) | Genre research notes with freshness date |
 | Division publishing research | Channel Planner (channels and windows), Rights and Policy Checker (platform rules, AI and content rules), Research Analyst (official pages, dated) | Verified channel entries, formats and limits |
 | Division promotion and marketing research | Creative Strategist (hooks), Copy and Asset Adapter (formats per channel), Community and Support Lead (support options) | Promotion options and do and don't |
+| Division analysis research | Insights Analyst (which metrics and comparisons matter per channel), Channel Planner (which platforms give API analytics, which need CSV or manual entry), QA Lead | Analysis plan: metrics, windows, manual fallbacks |
 | Division publishing and marketing plan | Channel Planner, Product Owner, Rights and Policy Checker, QA Lead; **[H] owner approves** | Plan that projects in this division reuse |
 
 The exact split of tasks and employees is a proposal; Samanvaya defines the final steps.
@@ -170,30 +171,32 @@ What it changes: lessons are proposed as knowledge notes and a human activates t
 
 ## 4. Roles
 
-14 roles in three sections: **Direction**, **Publishing**, **Audience**. Divisions are per genre inside each section.
+14 roles in three sections (**Works at**: A = division research in NaradaSutra Yojana, B = inside a project's Yojana; the A/B column is a proposal): **Direction**, **Publishing**, **Audience**. Divisions are per genre inside each section.
 
-| Role | Level | Does | Why it exists |
-|---|---|---|---|
-| Marketing Director | director | Sets priorities, owner approvals | One owner of what is released and when |
-| Direction Head | head | Runs research and creative direction | Keeps them under one lead |
-| Publishing Head | head | Runs channels, plans, uploads | Keeps release work in one place |
-| Audience Head | head | Runs campaigns, community, metrics | Owns what happens after launch |
-| Product Owner | owner | One genre's releases | One accountable person per genre |
-| Research Analyst | specialist | Genre and channel evidence with sources and dates | Facts first, so direction is not guesswork |
-| Creative Strategist | lead | Writes direction, do and don't | Turns evidence into rules |
-| Channel Planner | lead | Picks channels, orders windows, price | Window order can close later channels |
-| Copy and Asset Adapter | specialist | Variants of copy and media per channel | Each platform needs its own format and tone |
-| Rights and Policy Checker | specialist | Rights, AI disclosure, rating, platform rules | Blocks costly mistakes before upload |
-| Release Operator | human | Uploads, accepts terms, records URLs | Only a person may publish or accept terms |
-| Community and Support Lead | lead | Community plan, perks, supporters | Audience care and fan funding need a steady hand |
-| Insights Analyst | specialist | Metrics, comparisons, retrospective | Turns numbers into lessons labelled as hypotheses |
-| QA Lead | lead | Signs off every workflow | Last check before anything moves on |
+| Role | Level | Works at | Does | Why it exists |
+|---|---|---|---|---|
+| Marketing Director | director | A, B | Sets priorities, owner approvals | One owner of what is released and when |
+| Direction Head | head | A | Runs research and creative direction | Keeps them under one lead |
+| Publishing Head | head | A, B | Runs channels, plans, uploads | Keeps release work in one place |
+| Audience Head | head | B | Runs campaigns, community, metrics | Owns what happens after launch |
+| Product Owner | owner | A, B | One genre's releases | One accountable person per genre |
+| Research Analyst | specialist | A, B | Genre and channel evidence with sources and dates | Facts first, so direction is not guesswork |
+| Creative Strategist | lead | A | Writes direction, do and don't | Turns evidence into rules |
+| Channel Planner | lead | A, B | Picks channels, orders windows, price | Window order can close later channels |
+| Copy and Asset Adapter | specialist | A, B | Variants of copy and media per channel | Each platform needs its own format and tone |
+| Rights and Policy Checker | specialist | A, B | Rights, AI disclosure, rating, platform rules | Blocks costly mistakes before upload |
+| Release Operator | human | B | Uploads, accepts terms, records URLs | Only a person may publish or accept terms |
+| Community and Support Lead | lead | A, B | Community plan, perks, supporters | Audience care and fan funding need a steady hand |
+| Insights Analyst | specialist | A, B | Metrics, comparisons, retrospective | Turns numbers into lessons labelled as hypotheses |
+| QA Lead | lead | A, B | Signs off every workflow | Last check before anything moves on |
 
 Product teams (Film, Game, Novel, Comics, Audio) have one head each, with a division per story genre. They run M?1 to M?3 before development. Variants and areas of work are data in the NaradaSutra `kit/products.yaml`.
 
 **Runtimes:** LM Studio, Claude, Codex or Antigravity. Chakra runs the CLI harnesses with tools off and LM Studio has no browser, so a run inside Samanvaya cannot read the web. Web research runs in the owner's own Claude Code or Codex session, between `studio task-start` and `studio task-finish`.
 
 ## 5. Open questions for the owner
+
+0. Confirm the split: division research (market, publishing, promotion, analysis, plans) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project. Confirm or correct the employee-per-task assignments in the level A table; they are a proposal until Samanvaya defines them.
 
 1. Genres: the two thrillers plus the two romantic ones, or the four of the KathaSutra genre plan?
 2. Publishing languages besides English?
