@@ -557,6 +557,20 @@ def test_genre_onboard_builds_a_division_with_its_own_people(st):
 
 
 # ---- workflows
+def test_workflow_editor_preserves_questionnaire_and_output_template(st):
+    role_id = role(st, "Writer", "lead")
+    task = tpl(st, role_id)
+    steps = [{"key": "write", "taskTemplateId": task, "sheet": "Review checklist", "template": "Report format"}]
+    wf = call(st, "workflow-add", {"name": "Template round trip", "app": "kathasutra", "steps": steps})["data"]["workflow"]["id"]
+    shown = call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]
+    assert (shown["sheet"], shown["template"]) == ("Review checklist", "Report format")
+    edited = {"key": shown["key"], "taskTemplateId": shown["taskTemplateId"], "dependsOn": shown["dependsOn"],
+              "sheet": shown["sheet"], "template": shown["template"]}
+    assert call(st, "workflow-update", {"workflowId": wf, "steps": [edited]})["ok"]
+    again = call(st, "workflow-get", {"workflowId": wf})["data"]["steps"][0]
+    assert (again["sheet"], again["template"]) == ("Review checklist", "Report format")
+
+
 def test_project_start_builds_ordered_assigned_tasks_and_a_running_sprint(st):
     d = make(st)["data"]
     div = d["divisionId"]
@@ -2007,3 +2021,30 @@ def test_work_on_a_repository_is_a_story_in_the_repositorys_one_project(st):
     assert rows[first["data"]["tasks"][0]]["sprint_id"] and rows[second["data"]["tasks"][0]]["sprint_id"] == rows[first["data"]["tasks"][0]]["sprint_id"]
     bad = call(st, "repo-work", ask | {"name": "never-made", "workflowId": "WF999"})
     assert not bad["ok"] and "never-made" not in [x["name"] for x in call(st, "project-list", {})["data"]["projects"]]
+
+
+def test_repo_work_takes_the_chosen_product_owner_and_leaves_the_other_product_owners_out(st):
+    d, _, _ = _item(st)
+    leads = [x for x in d["employees"] if x["level"] == "lead"]
+    ctx = studio.studio_ctx(st.ctx())
+    for lead in leads[:2]:  # two product owners of the division's apps (section "Product")
+        ctx.db.execute("UPDATE c_virtual_employees SET section = 'Product', level = 'owner' WHERE id = ?", (lead["id"],))
+    ctx.db.commit()
+    mine, other = leads[0]["id"], leads[1]["id"]
+    wf = call(st, "workflow-add", {"name": "Repo track", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tpl(st, next(x for x in d["employees"] if x["id"] not in (mine, other))["role_template_id"]), "dependsOn": []}]})["data"]["workflow"]["id"]
+    ask = {"name": "app-one", "divisionId": d["divisionId"], "workflowId": wf, "title": "Change", "description": "Do it."}
+    made = call(st, "repo-work", ask | {"productOwnerId": mine})
+    assert made["ok"], made
+    members = {m["employeeId"]: m for m in call(st, "project-show", {"projectId": made["data"]["projectId"]})["data"]["members"]}
+    assert members[mine]["isProductOwner"] and other not in members
+    assert [i for i, m in members.items() if m["isProductOwner"]] == [mine]
+    wrong = call(st, "repo-work", ask | {"name": "app-two", "productOwnerId": "VE9999"})
+    assert not wrong["ok"] and "product owner" in wrong["error"]["message"]
+
+
+def test_a_decided_proposal_is_done_without_an_artifact_review(st):
+    d, pid = project(st)
+    t = call(st, "task-add", {"projectId": pid, "record": {"title": "Proposal: dark mode", "kind": "proposal", "description": "Add a dark theme."}})["data"]["task"]["id"]
+    assert call(st, "task-update", {"projectId": pid, "taskId": t, "record": {"status": "waiting_on_human"}})["ok"]
+    done = call(st, "task-update", {"projectId": pid, "taskId": t, "record": {"status": "done", "output_ref": "approved"}})
+    assert done["ok"] and done["data"]["task"]["review_status"] == "none" and done["data"]["task"]["output_ref"] == "approved"

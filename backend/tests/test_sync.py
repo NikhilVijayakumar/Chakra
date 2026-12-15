@@ -88,3 +88,17 @@ def test_an_automatic_sync_is_skipped_while_the_cache_is_fresh_and_nothing_is_pe
     assert not synced.call("sync", "run")["data"].get("skipped")  # a manual sync (no maxAge) always runs
     synced.clock[0] += 500
     assert not synced.call("sync", "run", {"maxAgeSeconds": 120})["data"].get("skipped")  # stale again
+
+
+def test_vyasa_rows_are_ai_only_and_never_pushed_or_pulled_away(env):
+    from types import SimpleNamespace as NS
+    from chakra_backend import sync
+    db = env._db
+    db.execute("DROP TABLE IF EXISTS c_role_templates")
+    db.execute("CREATE TABLE c_role_templates (id TEXT, app TEXT)")
+    db.execute("INSERT INTO c_role_templates VALUES ('R1','vyasa'),('R2','dhi')")
+    ctx = NS(db=db)
+    roles = NS(columns=["id", "app"])
+    tasks = NS(columns=["id", "role_template_id"])
+    assert sync._ai_only(ctx, roles, {"app": "Vyasa"}) and not sync._ai_only(ctx, roles, {"app": "dhi"})
+    assert sync._ai_only(ctx, tasks, {"role_template_id": "R1"}) and not sync._ai_only(ctx, tasks, {"role_template_id": "R2"})
