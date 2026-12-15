@@ -28,6 +28,56 @@ SKILL = ("Market honestly", "Rules every Naradasutra employee follows when writi
          "Never buy followers or reviews or reward ratings. Respect each channel's rating, AI disclosure and rights rules; a rule without a dated official source is unverified and must be labelled so. "
          "Use no music, likeness or voice without rights. You draft and recommend; a person publishes, spends and accepts terms.")
 
+# Skills per role, on top of the shared SKILL. A role takes every entry whose key is its name or the end of its name ("Film Trend Analyst" ends with "Trend Analyst").
+LEDGER_RULE = "One claim per row: claim, source address, date read, and 'evidence', 'owner constraint' or 'hypothesis'. A claim from memory is marked unverified. Say what you could not find."
+SKILLS = {
+    "ledger": ("Keep an evidence ledger", "Every market or channel claim carries a source, a date and a label.", LEDGER_RULE + " Never turn a hypothesis into a finding."),
+    "audience": ("Research audience and comparables", "Find who the audience is and what happened to comparable works.",
+                 "Say who buys, reads, watches or plays, where they are, what they pay for and what they are tired of. For each comparable work give its recent result and what was different about the ones that worked. Narrow by genre only after the product is clear. " + LEDGER_RULE),
+    "money": ("Price, fees and payouts for India", "Work out prices, platform fees, payout rules and realistic income.",
+              "Give the typical price, the platform fee, the payout threshold and the payout route to an Indian account, then a low, middle and high income with the assumption behind each. Say when a payout route cannot be confirmed. " + LEDGER_RULE),
+    "rights": ("Rights and AI-content rules", "Find and apply the rights, AI-disclosure and content rules of a platform.",
+               "Per platform and format: whether AI-generated text, art, voice, music or video must be declared or is banned, what rights and licences are needed, the rating and content rules, each from the official page with the date read. Name every destination that breaks a rule, and say plainly when a rule is unverified."),
+    "platform": ("Platform rules and APIs", "Record a platform's formats, limits, money model, exclusivity and API from its own page.",
+                 "Per platform: files and limits, audience, money model, AI rule, content rule, exclusivity, whether an app can draft, publish, schedule or read analytics, the access approval and quota, review time, and the page and date each came from. If there is no API, say manual or CSV. " + LEDGER_RULE),
+    "verify": ("Verify the sources", "Re-open every source and say whether it supports the claim.",
+               "You did not write the claims. Open each source address. Say supported, partly supported, not supported or unreachable and quote the deciding line. Mark what you cannot confirm unverified; never repair a claim or add one."),
+    "challenge": ("Challenge the findings", "Attack a plan or a set of findings before a person relies on it.",
+                  "Name claims that rest on one source, on press or on memory; evidence that points the other way; what is missing for the decision; what would change the conclusion; what can go wrong or slip. Say which unverified claims must not be relied on. Name what must change; do not rewrite the work."),
+    "direction": ("Write marketing direction", "Turn evidence into audience, promise, hook, tone, do and don't.",
+                  "Write audience, promise, hook, tone, spoiler limit, content warnings, do, don't and preferred channels. Tie every choice to a ledger row or mark it a hypothesis. Lead with the character's problem. Never reveal the twist, culprit or ending."),
+    "windows": ("Plan release windows and exclusivity", "Order releases so an early one does not close a later one.",
+                "Rank primary, reach and support channels with format and reason, and list the rejected ones. Order the windows: festival eligibility, KDP Select exclusivity, demo and wishlists before a game launch. Give price and dates, what you can deliver, and what happens if a window slips."),
+    "assets": ("Adapt assets per channel", "Make one variant per channel instead of one asset everywhere.",
+               "List the assets each channel needs with format and limits (cover, trailer, clips, captions, press kit; vertical or 16:9; EPUB or print PDF). Draft title, description, tags, caption, warnings and AI disclosure per channel. No spoilers. Check every limit."),
+    "campaign": ("Plan a campaign calendar", "Phases, dated posts and community activity with a measurable aim.",
+                 "Phases: announcement, teaser, launch, after, each with an aim you can measure and one call to action. A dated post per channel with the asset it needs. Ask nothing of the community that the studio cannot deliver; never reward ratings."),
+    "metrics": ("Read metrics honestly", "Claim only what the given numbers show.",
+                "Use only the metrics given. A missing value is unavailable, not zero. Keep platforms apart and compare equal ages (24 hours, 7 days, 30 days). Keep observation, hypothesis and recommendation separate. Never change story canon; propose notes for a person to accept."),
+    "live": ("Check a live release", "Compare what is live with what was approved.",
+             "Open every recorded address. Compare files, title, copy, price, visibility, rating and AI disclosure with the approval. Say matches or differs and what differs. An unsure outcome is NEEDS_REVIEW, never a blind retry."),
+    "decide": ("Decide go, change or stop", "An owner's decision from the evidence and the QA verdict.",
+               "Read the QA verdict and the open problems first. Decide go, change or stop and give the reason in one paragraph, naming the evidence and what you accept as a hypothesis. Send back anything unsourced. You decide; you do not research."),
+}
+ROLE_SKILLS = {
+    "Audience Research Analyst": ["audience", "ledger"], "Audience Analyst": ["audience", "ledger"], "Comparables Analyst": ["audience", "ledger"], "Trend Analyst": ["audience", "ledger"],
+    "Revenue Analyst": ["money", "ledger"], "Format Analyst": ["ledger"], "Rights Analyst": ["rights", "ledger"], "Rights and Policy Checker": ["rights"],
+    "Platform Specialist": ["platform", "ledger"], "Channel Rules Researcher": ["platform", "ledger"], "Source Verifier": ["verify"], "Rules Verifier": ["verify"],
+    "Critical Reviewer": ["challenge"], "Release Critic": ["challenge"], "Research Lead": ["ledger", "verify"],
+    "Creative Strategist": ["direction"], "Creative Planner": ["direction"], "Product Lead": ["direction"],
+    "Channel Planner": ["windows", "platform"], "Asset Lead": ["assets"], "Copy and Asset Adapter": ["assets"],
+    "Campaign Planner": ["campaign"], "Community and Support Lead": ["campaign", "money"],
+    "Insights Analyst": ["metrics"], "Insights Lead": ["metrics"],
+    "Live Checker": ["live"], "Release Operator": ["live"],
+    "Product Owner": ["decide"], "Market Owner": ["decide"], "Section Head": ["decide"],
+}
+QA_SKILLS = ("Sign off a stage", "Read a QA measures report")  # made by qa_skills_seed.py; a QA lead takes them when they exist
+
+
+def role_skill_keys(name: str) -> list[str]:
+    return list(dict.fromkeys(k for pat, ks in ROLE_SKILLS.items() if name == pat or name.endswith(" " + pat) for k in ks))
+
+
 DOS = "Do: say who it is for; adapt per channel; declare AI use where asked; credit everyone; one call to action.\nDon't: spoil; post one asset unchanged everywhere; show material above the channel's rating."
 GENRE_DIRECTION = {
     "Action-crime thriller": ("A choice with a cost, caught mid-motion.", "Show stakes and geography.", "Gore or weapons as the thumbnail; glorifying real crime."),
@@ -142,16 +192,26 @@ def seed(ctx) -> dict:
         if g not in packs:
             packs[g] = studio._simple_add("genre_packs")(ctx, {"name": g, "description": f"{g} stories."})["genre_pack"]["id"]
     skill = next((s for s in studio._rows(ctx, "skills", name=SKILL[0])), None) or studio.skill_add(ctx, {"name": SKILL[0], "description": SKILL[1], "text": SKILL[2]})["skill"]
+    extra = {k: (next((x for x in studio._rows(ctx, "skills", name=v[0])), None) or studio.skill_add(ctx, {"name": v[0], "description": v[1], "text": v[2]})["skill"])["id"] for k, v in SKILLS.items()}
+    qa_ids = [x["id"] for x in studio._rows(ctx, "skills") if x["name"] in QA_SKILLS and x["status"] == "active"]
+    if len(qa_ids) < len(QA_SKILLS):
+        print("warning: run scripts/qa_skills_seed.py, then this script again: QA leads lack the QA skills")
+    held: dict[str, list[str]] = {}
+
+    def skills_of(name: str) -> list[str]:
+        return list(dict.fromkeys([skill["id"], *(extra[k] for k in role_skill_keys(name)), *(qa_ids if name.endswith("QA Lead") else [])]))
 
     def role(name, section, department, level, duty):
-        return upsert("role_templates", "role_template", {
+        rid = upsert("role_templates", "role_template", {
             "name": name, "app": APP, "section": section, "department": department, "level": level, "responsibility": duty,
-            "goalTemplate": duty[:-1] + ("." if level == "head" else " for {genre} works."), "skillIds": [skill["id"]], "source": SOURCE}, app=APP, name=name)["id"]
+            "goalTemplate": duty[:-1] + ("." if level == "head" else " for {genre} works."), "skillIds": skills_of(name), "source": SOURCE}, app=APP, name=name)["id"]
+        held[rid] = skills_of(name)
+        return rid
 
     def task(role_id, title, stage_id, objective, out, kind="", runtimes=(), reviews=(), inp="The project input and the earlier steps' output."):
         return upsert("task_templates", "task_template", {
             "roleTemplateId": role_id, "title": title, "stage": [stage_id], "objective": objective, "inputSpec": inp, "outputSchema": out, "acceptance": OK,
-            "tools": ["web"] if title in WEB else [], "kind": kind, "runtimes": list(runtimes), "reviews": list(reviews), "skillIds": [skill["id"]], "source": SOURCE}, role_template_id=role_id, title=title)["id"]
+            "tools": ["web"] if title in WEB else [], "kind": kind, "runtimes": list(runtimes), "reviews": list(reviews), "skillIds": held.get(role_id) or [skill["id"]], "source": SOURCE}, role_template_id=role_id, title=title)["id"]
 
     for name, duty in DIRECTORS:
         role(name, "App", "App", "director", duty)

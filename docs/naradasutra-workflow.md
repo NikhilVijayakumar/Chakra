@@ -44,17 +44,20 @@ flowchart TD
 
 ### Level A tasks (division and common)
 
-| Task | Employees and aspects | Output |
-|---|---|---|
-| Common creative plan | Creative Strategist (rules for every division), Research Analyst (shared audience and policy facts), Rights and Policy Checker (rights, AI disclosure, rating), QA Lead | Studio-wide do and don't, hard limits |
-| Division creative plan | Research Analyst (audience, comparables, craft details), Creative Strategist (hook, tone, spoiler limit, do and don't), QA Lead | Direction note per genre × product |
-| Division market research | Research Analyst (what audience likes and dislikes, what the market wants now), Insights Analyst (comparable results) | Genre research notes with freshness date |
-| Division publishing research | Channel Planner (channels and windows), Rights and Policy Checker (platform rules, AI and content rules), Research Analyst (official pages, dated) | Verified channel entries, formats and limits |
-| Division promotion and marketing research | Creative Strategist (hooks), Copy and Asset Adapter (formats per channel), Community and Support Lead (support options) | Promotion options and do and don't |
-| Division analysis research | Insights Analyst (which metrics and comparisons matter per channel), Channel Planner (which platforms give API analytics, which need CSV or manual entry), QA Lead | Analysis plan: metrics, windows, manual fallbacks |
-| Division publishing and marketing plan | Channel Planner, Product Owner, Rights and Policy Checker, QA Lead; **[H] owner approves** | Plan that projects in this division reuse |
+Checked 2026-12-16 against `scripts/narada_studio_seed.py` and `scripts/narada_products_seed.py` and the live studio data (99 NaradaSutra role templates, 379 employees). Every step already names its role; the table says which workflow does it and whether it exists.
 
-The exact split of tasks and employees is a proposal; Samanvaya defines the final steps.
+| Level A task | Workflow today | Roles, in step order | Status |
+|---|---|---|---|
+| Division creative plan (genre × product) | **W1** Genre and product marketing direction (Direction section, one division per genre) | Audience Research Analyst (check research age, research audience and comparables), Creative Strategist (write direction), Direction QA Lead (measure, sign off), Direction Product Owner **[H]** approves | exists |
+| Division market research (per product) | **M?1** `<Product>: market research before development` (product team, one division per genre) | `<P>` Research Lead scopes; Audience, Comparables, Revenue, Format, Rights Analysts research; Source Verifier verifies; Critical Reviewer challenges; Research Lead concludes; QA Lead; Market Owner **[H]** go, change or stop | exists |
+| Product definition and creative direction | **M?2** | Creative Planner, Product Lead, Critical Reviewer, Research Lead, QA Lead, Market Owner **[H]** | exists |
+| Division publishing research (channels, formats, rules) | **W2** Channel rules review, and **M?3** platform requirements | W2: Channel Rules Researcher, Rules Verifier, Rights and Policy Checker, Release Critic, Publishing QA Lead, Publishing Product Owner **[H]**. M?3: Platform Specialist, Rights Analyst, Revenue Analyst, Source Verifier, Critical Reviewer, Creative Planner, QA Lead, Market Owner **[H]** | exists |
+| Promotion and marketing research | only the "marketing tips per platform" step of M?3 (Creative Planner) | none dedicated | **gap**: no workflow yet |
+| Analysis research (which metrics, comparisons, manual fallbacks) | none; W9 is the retrospective of one release (level B) | none | **gap**: no workflow yet |
+| Common creative plan (all divisions) | none; W1 is per genre | none | **gap**: no workflow yet |
+| Division publishing and marketing plan | none; W4 plans one release (level B) | none | **gap**: no workflow yet |
+
+The four gaps are the work to define in Samanvaya. Proposed roles for them, from existing roles and skills: common creative plan = Creative Strategist + Rights and Policy Checker + Direction QA Lead + Direction Product Owner **[H]**; promotion research = Creative Strategist + Copy and Asset Adapter + Community and Support Lead + Publishing QA Lead; analysis research = Insights Analyst + Insights Lead + Channel Planner + Audience QA Lead; division publishing and marketing plan = Channel Planner + Rights and Policy Checker + Publishing QA Lead + Publishing Product Owner **[H]**.
 
 ### Level B tasks (inside the project)
 
@@ -169,34 +172,43 @@ What it changes: lessons are proposed as knowledge notes and a human activates t
 4. Campaign, support setup, retrospective (W7, W8, W9).
 5. API adapters, YouTube first: draft, publish after approval, status, analytics. A platform stays manual until M?3 confirms from the official page that its API allows it.
 
-## 4. Roles
+## 4. Roles, workflow assignment and skills
 
-14 roles in three sections (**Works at**: A = division research in NaradaSutra Yojana, B = inside a project's Yojana; the A/B column is a proposal): **Direction**, **Publishing**, **Audience**. Divisions are per genre inside each section.
+Every role template carries the shared skill of its team (Market honestly for Direction, Publishing and Audience; Research before building for the product teams) plus the specific skills below. Assignment to workflow steps is already in the seed (`FLOWS` in `narada_studio_seed.py`, `flows()` in `narada_products_seed.py`); `narada_studio_seed.py` now also gives each role its skills, and QA leads the QA skills. A check against the live studio found all 99 non-director role templates covered. **Seeds have not been re-run**: running them rewrites the studio database, so do that when you decide to.
 
-| Role | Level | Works at | Does | Why it exists |
-|---|---|---|---|---|
-| Marketing Director | director | A, B | Sets priorities, owner approvals | One owner of what is released and when |
-| Direction Head | head | A | Runs research and creative direction | Keeps them under one lead |
-| Publishing Head | head | A, B | Runs channels, plans, uploads | Keeps release work in one place |
-| Audience Head | head | B | Runs campaigns, community, metrics | Owns what happens after launch |
-| Product Owner | owner | A, B | One genre's releases | One accountable person per genre |
-| Research Analyst | specialist | A, B | Genre and channel evidence with sources and dates | Facts first, so direction is not guesswork |
-| Creative Strategist | lead | A | Writes direction, do and don't | Turns evidence into rules |
-| Channel Planner | lead | A, B | Picks channels, orders windows, price | Window order can close later channels |
-| Copy and Asset Adapter | specialist | A, B | Variants of copy and media per channel | Each platform needs its own format and tone |
-| Rights and Policy Checker | specialist | A, B | Rights, AI disclosure, rating, platform rules | Blocks costly mistakes before upload |
-| Release Operator | human | B | Uploads, accepts terms, records URLs | Only a person may publish or accept terms |
-| Community and Support Lead | lead | A, B | Community plan, perks, supporters | Audience care and fan funding need a steady hand |
-| Insights Analyst | specialist | A, B | Metrics, comparisons, retrospective | Turns numbers into lessons labelled as hypotheses |
-| QA Lead | lead | A, B | Signs off every workflow | Last check before anything moves on |
+**Sections:** Direction, Publishing, Audience (division per genre) and one product team per product: Film, Comics, Novel, Game, Audio (division per genre). Each section has a Section Head and a QA Lead.
 
-Product teams (Film, Game, Novel, Comics, Audio) have one head each, with a division per story genre. They run M?1 to M?3 before development. Variants and areas of work are data in the NaradaSutra `kit/products.yaml`.
+| Role (name or suffix) | Used in | Specific skills |
+|---|---|---|
+| Audience Research Analyst; `<P>` Audience Analyst, Comparables Analyst, Trend Analyst | W1; M?1 | Research audience and comparables; Keep an evidence ledger |
+| `<P>` Revenue Analyst | M?1, M?3 | Price, fees and payouts for India; Keep an evidence ledger |
+| `<P>` Format Analyst | M?1 | Keep an evidence ledger |
+| `<P>` Rights Analyst; Rights and Policy Checker | M?1, M?3; W2 to W6 | Rights and AI-content rules |
+| `<P>` Platform Specialist; Channel Rules Researcher | M?3; W2 | Platform rules and APIs; Keep an evidence ledger |
+| `<P>` Source Verifier; Rules Verifier | M?1, M?3; W2 | Verify the sources |
+| `<P>` Critical Reviewer; Release Critic | M?1 to M?3; W2, W4 | Challenge the findings |
+| `<P>` Research Lead | M?1 | Keep an evidence ledger; Verify the sources |
+| Creative Strategist; `<P>` Creative Planner; `<P>` Product Lead | W1; M?2, M?3 | Write marketing direction |
+| Channel Planner | W3, W4 | Plan release windows and exclusivity; Platform rules and APIs |
+| Asset Lead; Copy and Asset Adapter | W5 | Adapt assets per channel |
+| Campaign Planner | W7 | Plan a campaign calendar |
+| Community and Support Lead | W7, W8 | Plan a campaign calendar; Price, fees and payouts for India |
+| Insights Analyst; Insights Lead | W9 | Read metrics honestly |
+| Release Operator (a person); Live Checker | W5, W6 | Check a live release |
+| Product Owners; `<P>` Market Owner; Section Heads | approval steps | Decide go, change or stop |
+| every QA Lead | measure and sign-off steps | Sign off a stage; Read a QA measures report (from `qa_skills_seed.py`) |
 
-**Runtimes:** LM Studio, Claude, Codex or Antigravity. Chakra runs the CLI harnesses with tools off and LM Studio has no browser, so a run inside Samanvaya cannot read the web. Web research runs in the owner's own Claude Code or Codex session, between `studio task-start` and `studio task-finish`.
+Other roles in the studio (App Director, Audit Lead, Business Analyst, Project Manager) are shared with other apps and are not changed here.
+
+**What changed in the doc:** the role list I wrote earlier (14 roles, Marketing Director and so on) came from the design doc and does not match the seed; this table replaces it. The seeded names are what the studio uses.
+
+**Runtimes:** LM Studio, Claude, Codex or Antigravity. Chakra runs the CLI harnesses with tools off and LM Studio has no browser, so a run inside Samanvaya cannot read the web. Steps that need the web are flagged and are run in the owner's own Claude Code or Codex session, between `studio task-start` and `studio task-finish`.
 
 ## 5. Open questions for the owner
 
-0. Confirm the split: division research (market, publishing, promotion, analysis, plans) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project. Confirm or correct the employee-per-task assignments in the level A table; they are a proposal until Samanvaya defines them.
+6. `scripts/product_research_seed.py` creates "project research" workflows inside NaradaSutra (per product). Your rule is that project research runs in the project's Yojana, specified in Samanvaya. Those seeded workflows are not changed yet; decide whether to move or drop them.
+
+7. Confirm the split: division research (market, publishing, promotion, analysis, plans) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project. The four level A gaps (common creative plan, promotion research, analysis research, division publishing and marketing plan) need workflows defined in Samanvaya.
 
 1. Genres: the two thrillers plus the two romantic ones, or the four of the KathaSutra genre plan?
 2. Publishing languages besides English?
