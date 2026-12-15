@@ -43,10 +43,10 @@ The owner wants: every option laid out per product; a workflow that sends the op
 - The decision workflow is defined in Samanvaya and runs from Dhi's own project ([Project workspaces](../../../../knowledge/concepts/project-workspaces.md)).
 - Unverified rules stay labelled unverified until W2 records the official page and date.
 
-## Open questions for the owner
+## Decisions (owner, 2026-12-16)
 
-1. Is one proposal per product (Novel, Comics, Short film, Full film, Game, Audio) right, or one per platform?
-2. May the person approve some formats of a platform and reject others (for example approve Steam demo, reject Steam full release)?
-3. Does a rejected option stay rejected until someone reopens it, or expire after a period (platform rules change)?
-4. Should the cost fields hold only the platform's fees and payouts, or also the studio's own cost to make the format and the hours per week it needs?
-5. Which person decides: any person with access to the "Commercial and Publishing" operational project, or a named role?
+1. **One proposal per division** (genre × product, for example Psychological thriller × Comics), not per product or platform.
+2. **Approval is per option.** A person may approve one format of a platform, several, or all, and reject the rest. Each decision carries its own reason.
+3. **A rejection stands** until a person with Dhi access reopens it; it does not expire. W2's 180-day review may show new evidence beside a rejected option, but never changes its state.
+4. **Cost includes the studio's own cost** (making the format, tools, hours per week) where it can be worked out; the field may be empty and is then shown as unknown.
+5. **Who decides:** any person with access to Dhi. The director requests and a Dhi user approves or rejects. NaradaSutra does not decide or choose a decider; it records the decision and applies it.

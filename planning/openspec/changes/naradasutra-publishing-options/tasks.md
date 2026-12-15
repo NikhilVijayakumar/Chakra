@@ -21,7 +21,7 @@ Nothing below is built. Order matters.
 
 ## 4. Filling the options
 - [ ] 4.1 W2 and M?3 results are saved as candidate options with evidence (a step that calls `option save`).
-- [ ] 4.2 First pass by hand for the six products; confirm the field list with the owner on one product before the rest.
+- [ ] 4.2 First pass by hand for one division (Psychological thriller × Comics); confirm the field list with the owner before the other divisions.
 
-## 5. Decisions needed first
-- [ ] Answer the five open questions in `proposal.md`.
+## 5. Decisions
+- [x] Answered by the owner on 2026-12-16; see `proposal.md`: one proposal per division, per-option approval, rejection stands until reopened, own cost included where known, any Dhi user decides.
