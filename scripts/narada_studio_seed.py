@@ -19,6 +19,8 @@ DIRECTORS = (("Production Head", "Coordinate delivery across all products with t
 WEB = {"Research audience and comparable works", "Collect each channel's current rules", "Choose the support services"}
 GENRES = ("Action-crime thriller", "Psychological thriller", "Romantic drama", "Romantic thriller")
 HUMAN, QA = True, "Quality assurance"
+CHECKING = ("Verifier", "Critic", "Reviewer", "Checker", "Operator")  # roles that check or are people: their steps get no QA specialist of their own
+REVIEW_OUT = "JSON review: a score from 0 to 10, strengths, and a list of problems each with the taskId, what is wrong and one concrete fix."
 OK = "Complete, uses only the given input and sourced facts; unknowns are said to be unknown; nothing invented."
 SIGNOFF = ('{"type":"object","required":["verdict","score","summary","problems"],"properties":{"verdict":{"enum":["pass","rework"]},"score":{"type":"integer","minimum":0,"maximum":100},'
            '"summary":{"type":"string"},"problems":{"type":"array","items":{"type":"object","required":["taskId","what","fix"],"properties":{"taskId":{"type":"string"},"what":{"type":"string"},"fix":{"type":"string"}}}}}}')
@@ -72,6 +74,10 @@ ROLE_SKILLS = {
     "Product Owner": ["decide"], "Market Owner": ["decide"], "Section Head": ["decide"],
 }
 QA_SKILLS = ("Sign off a stage", "Read a QA measures report")  # made by qa_skills_seed.py; a QA lead takes them when they exist
+ASPECT_QA = ("Review one aspect of the work", "Benchmark work against its genre", "Review continuity across outputs", "Read a QA measures report")
+FORMAT_SKILLS = ("Answer in the exact format",)
+LEAD_SKILLS = ("Structured review feedback", "Answer in the exact format")
+LEADS: set[str] = set()  # names of the lead roles, filled in seed(); a lead reviews a stage's work
 
 
 def role_skill_keys(name: str) -> list[str]:
@@ -122,53 +128,7 @@ SECTIONS = {
                   ("Insights Analyst", "specialist", "Insights", "Compare dated metrics with the goal and state lessons as hypotheses.")]),
 }
 
-# (id, section, kind, name, input, steps as (role, stage, title, objective, output[, human]))
-FLOWS = [
-    ("W1", "Direction", "generate", "Genre and product marketing direction", "The product type (novel, comics, short film, full film, game or audio) and any owner limits.", [
-        ("Audience Research Analyst", "Evidence", "Check what research exists and how old it is", "List the research for this genre and product with its date; mark what is older than 180 days or missing.", "Research list with dates and gaps."),
-        ("Audience Research Analyst", "Evidence", "Research audience and comparable works", "Who buys or watches, where they are, comparable works and what they did. Cite a source for every claim.", "Findings with sources, gaps and implications."),
-        ("Creative Strategist", "Direction", "Write the marketing direction", "Audience, promise, hook, tone, spoiler limit, content warnings, do, don't and preferred channels. Mark each as evidence or hypothesis.", "A direction note."),
-        ("Direction Product Owner", "Approval", "Approve the direction", "A person accepts the direction or sends it back.", "Approved or reasons.", HUMAN)]),
-    ("W2", "Publishing", "audit", "Channel rules review", "The channels to review.", [
-        ("Channel Rules Researcher", "Channels", "Collect each channel's current rules", "For each channel give formats and limits, audience, money model, AI rule, content rule, exclusivity and API or manual, each with the official page and date read. Never answer from memory: say unverified.", "One entry per channel."),
-        ("Rules Verifier", "Channels", "Verify each channel rule at its source", "Open the official page for every rule. For each say supported, partly supported, not supported or unreachable, and quote the deciding line. Mark what you cannot confirm unverified.", "Entries with a verdict per rule."),
-        ("Rights and Policy Checker", "Channels", "Mark rule changes and risks", "Compare with the previous entries and list changes that affect planned releases.", "Changes and affected releases."),
-        ("Release Critic", "Channels", "Challenge the channel entries", "Which rules rest on one source or on memory, which may have changed, and which planned release they put at risk.", "Weak entries and the releases they affect."),
-        ("Publishing Product Owner", "Approval", "Approve the channel entries", "A person checks the sources and accepts the entries.", "Approved or reasons.", HUMAN)]),
-    ("W3", "Publishing", "import", "Work intake", "The finished work: title, product type, length for a film, language, source project, files, and for audio the film or game it comes from.", [
-        ("Rights and Policy Checker", "Intake", "Record rating, rights and AI use", "State maturity rating, who owns text, art, music and voice, and what was AI-generated. Unknown stays unknown.", "A catalogue record."),
-        ("Channel Planner", "Intake", "List the missing files and facts", "Say what is needed before this work can be planned.", "Missing list."),
-        ("Publishing Product Owner", "Approval", "Confirm the catalogue record", "A person confirms rights and AI use.", "Confirmed or reasons.", HUMAN)]),
-    ("W4", "Publishing", "generate", "Release plan", "The catalogue record, the approved direction and the owner's limits (budget, dates, exclusivity).", [
-        ("Channel Planner", "Release plan", "Recommend channels", "Rank primary, reach and support channels with format, audience and reason; list the rejected ones and why.", "Ranked channels."),
-        ("Channel Planner", "Release plan", "Order the windows, price and calendar", "Order releases so an early one does not close a later one; give price, exclusivity and dates.", "Release plan."),
-        ("Release Critic", "Release plan", "Challenge the release plan", "Check the plan against the verified channel entries and the approved research: order, exclusivity, price, dates, capacity to deliver, and what happens if one window slips.", "Risks and the changes they need."),
-        ("Rights and Policy Checker", "Release plan", "Check the plan against rights and rules", "Name every destination that breaks a rights, rating, AI or exclusivity rule, or rests on an unverified rule.", "Pass or problem list."),
-        ("Publishing Product Owner", "Approval", "Approve the release plan", "A person approves destinations, price and dates.", "Approved or reasons.", HUMAN)]),
-    ("W5", "Publishing", "generate", "Asset kit per channel", "The approved release plan.", [
-        ("Asset Lead", "Assets", "List the assets each channel needs", "Cover, trailer, clips, captions, press kit with format and limits.", "Asset list."),
-        ("Copy and Asset Adapter", "Assets", "Draft the copy and asset briefs per channel", "Title, description, tags, caption, warnings and AI disclosure per channel; no spoilers.", "One variant per channel."),
-        ("Release Operator", "Assets", "Supply or approve the media", "A person makes or approves the media files.", "Files and their checksums or paths.", HUMAN),
-        ("Rights and Policy Checker", "Assets", "Validate limits, spoilers and disclosures", "Check each variant against the channel's limits and rules.", "Pass or problem list.")]),
-    ("W6", "Publishing", "other", "Publish and verify", "The approved variants and destinations.", [
-        ("Rights and Policy Checker", "Publish", "Run the pre-publish check", "Approval still matches files, destinations, visibility and schedule.", "Ready list and blockers."),
-        ("Release Operator", "Publish", "Publish and record the addresses", "A person publishes, then checks each destination is live. An unsure outcome is NEEDS_REVIEW, never a blind retry.", "Per destination: state, address, time.", HUMAN),
-        ("Live Checker", "Publish", "Verify the live release", "Open every recorded address. Compare files, title, copy, price, visibility, rating and AI disclosure with what was approved. Say matches or differs, and what differs; a person fixes it.", "Per destination: matches or differs, and what.")]),
-    ("W7", "Audience", "generate", "Campaign", "The work, its release dates and the goal.", [
-        ("Campaign Planner", "Campaign", "Set the goal, audience and phases", "Announcement, teaser, launch and after, each with a measurable aim and call to action.", "Campaign outline."),
-        ("Campaign Planner", "Campaign", "Write the content calendar", "Dated posts per channel with the asset each needs.", "Calendar."),
-        ("Community and Support Lead", "Campaign", "Plan the community activity", "What is asked of the community and what it gets; no rewards for ratings.", "Community plan."),
-        ("Audience Product Owner", "Approval", "Approve the campaign", "A person approves the calendar.", "Approved or reasons.", HUMAN)]),
-    ("W8", "Audience", "generate", "Support setup", "The studio or IP and what it can deliver each month.", [
-        ("Community and Support Lead", "Support", "Choose the support services", "Compare tips, membership, crowdfunding and direct sale; fees and India payouts with source and date.", "Recommendation."),
-        ("Community and Support Lead", "Support", "Design tiers, perks and page copy", "Only perks the studio can really deliver.", "Tiers and page copy."),
-        ("Audience Product Owner", "Approval", "Create the accounts", "A person creates accounts and accepts terms.", "Account list or reasons.", HUMAN)]),
-    ("W9", "Audience", "feedback", "Release retrospective", "The published posts with their exported metrics and the campaign goal.", [
-        ("Insights Analyst", "Insights", "Compare results with the goal", "Use only the given metrics; a missing value is unavailable, not zero; keep platforms apart.", "Results with source and period."),
-        ("Insights Analyst", "Insights", "State lessons as hypotheses", "What to repeat, stop and test, each tied to a number.", "Lessons."),
-        ("Insights Lead", "Insights", "Propose knowledge notes", "Turn supported lessons into notes for direction and story teams; never change story canon.", "Proposed notes."),
-        ("Audience Product Owner", "Approval", "Activate the notes", "A person accepts the notes.", "Accepted notes.", HUMAN)]),
-]
+from narada_flows import FLOWS  # noqa: E402  the workflows: (id, section, kind, name, input, steps)
 
 
 def direction(section: str, stage: str, genre: str) -> str:
@@ -191,6 +151,7 @@ def seed(ctx) -> dict:
     for g in GENRES:
         if g not in packs:
             packs[g] = studio._simple_add("genre_packs")(ctx, {"name": g, "description": f"{g} stories."})["genre_pack"]["id"]
+    LEADS.update(r[0] for _, (_h, _s, rs) in SECTIONS.items() for r in rs if r[1] == "lead")
     skill = next((s for s in studio._rows(ctx, "skills", name=SKILL[0])), None) or studio.skill_add(ctx, {"name": SKILL[0], "description": SKILL[1], "text": SKILL[2]})["skill"]
     extra = {k: (next((x for x in studio._rows(ctx, "skills", name=v[0])), None) or studio.skill_add(ctx, {"name": v[0], "description": v[1], "text": v[2]})["skill"])["id"] for k, v in SKILLS.items()}
     qa_ids = [x["id"] for x in studio._rows(ctx, "skills") if x["name"] in QA_SKILLS and x["status"] == "active"]
@@ -198,8 +159,15 @@ def seed(ctx) -> dict:
         print("warning: run scripts/qa_skills_seed.py, then this script again: QA leads lack the QA skills")
     held: dict[str, list[str]] = {}
 
+    named = {x["name"]: x["id"] for x in studio._rows(ctx, "skills") if x["status"] == "active"}
+    pick = lambda *names: [named[n] for n in names if n in named]  # noqa: E731
+
     def skills_of(name: str) -> list[str]:
-        return list(dict.fromkeys([skill["id"], *(extra[k] for k in role_skill_keys(name)), *(qa_ids if name.endswith("QA Lead") else [])]))
+        if name.endswith("QA Lead"):
+            return list(dict.fromkeys([skill["id"], *qa_ids]))
+        if name.endswith(" QA"):  # an aspect QA specialist
+            return list(dict.fromkeys([skill["id"], *pick(*ASPECT_QA)]))
+        return list(dict.fromkeys([skill["id"], *(extra[k] for k in role_skill_keys(name)), *pick(*(LEAD_SKILLS if name in LEADS else FORMAT_SKILLS))]))
 
     def role(name, section, department, level, duty):
         rid = upsert("role_templates", "role_template", {
@@ -225,32 +193,74 @@ def seed(ctx) -> dict:
             ids[name] = role(name, section, department, level, duty)
         qa[section] = role(f"{section} QA Lead", section, QA, "lead", f"Decide whether {section.lower()} work may go on, and name who must fix what.")
 
-    made = []
+    made, retire_keep, specialists = [], set(), {}
+    dept_of = {r[0]: r[2] for _, (_h, _s, rs) in SECTIONS.items() for r in rs}
     for fid, section, kind, name, inp, steps in FLOWS:
-        out_steps, work = [], []
-        for role_name, stage, title, objective, out, *human in steps:
-            approval = stage == "Approval"
-            tid = task(ids[role_name], title, stage_ids[section, stage], objective, out, runtimes=["human"] if human else [])
-            if approval:
-                owner_step = (tid, title)
+        out_steps, gate = [], []
+
+        def add(tid, deps):
+            key = f"s{len(out_steps) + 1}"
+            out_steps.append({"key": key, "taskTemplateId": tid, "dependsOn": list(deps)})
+            retire_keep.add(tid)
+            return key
+
+        for stage in dict.fromkeys(st[1] for st in steps):
+            group, sid = [st for st in steps if st[1] == stage], stage_ids[section, stage]
+            if stage == "Approval" or all(any(x is True for x in st[5:]) for st in group):  # a person decides, after the last stage's sign-off
+                for role_name, _, title, objective, out, *extra in group:
+                    gate = [add(task(ids[role_name], title, sid, objective, out, runtimes=["human"]), gate)]
                 continue
-            out_steps.append({"key": f"s{len(out_steps) + 1}", "taskTemplateId": tid, "dependsOn": [out_steps[-1]["key"]] if out_steps else []})
-            if not human:
-                work.append(tid)
-        # QA before a person decides: plain-code measures, then the QA lead's verdict
-        last_stage = stage_ids[section, next(s[1] for s in reversed(steps) if s[1] != "Approval")]
-        checks = [(task(qa[section], f"Measure the {name.lower()} outputs", last_stage, "Deterministic checks: whole, valid, no placeholders, not cut off.", "JSON measures report.",
-                        "qa_check", ["deterministic"], work), "qa-measure"),
-                  (task(qa[section], f"Sign off: {name.lower()}", last_stage, "Pass or rework, with a score and each problem naming its task. Fail any claim without a source and any spoiler.", SIGNOFF,
-                        "qa_signoff"), "qa-signoff")]
-        for tid, key in checks:
-            out_steps.append({"key": key, "taskTemplateId": tid, "dependsOn": [out_steps[-1]["key"]]})
-        if steps[-1][1] == "Approval":
-            out_steps.append({"key": "approve", "taskTemplateId": owner_step[0], "dependsOn": ["qa-signoff"]})
+            makers, prev = [], list(gate)
+            for role_name, _, title, objective, out, *extra in group:  # extra: True = a person does it; a text = the aspect (default: the role) whose QA specialist checks it
+                human = any(x is True for x in extra)
+                tid = task(ids[role_name], title, sid, objective, out, runtimes=["human"] if human else [])
+                key = add(tid, prev)
+                makers.append((role_name, tid, key, title, human, next((x for x in extra if isinstance(x, str)), role_name)))
+                prev = [key]
+            # the lead of the makers' department reviews the stage's work
+            leads = [r for r in SECTIONS[section][2] if r[1] == "lead"]
+            lead = next((r[0] for r in leads if r[2] == dept_of[makers[0][0]]), leads[0][0])
+            work = [m for m in makers if not m[4]]
+            review = add(task(ids[lead], f"Review the {stage.lower()} work ({fid})", sid,
+                              f"Review the outputs of the {stage.lower()} stage of {name.lower()}: {'; '.join(m[3] for m in work) or 'the work'}. Say for each whether it does what its task asked, "
+                              "what is missing, what is unsourced or unverified, and exactly what the person who made it must fix.", REVIEW_OUT, kind="", inp="The outputs of the stage."), prev)
+            # each maker's aspect has its own QA specialist: plain-code measures, a genre benchmark and an in-depth review; checks and people are not reviewed again
+            aspects: dict[str, list] = {}
+            for m in work:
+                if not m[0].endswith(CHECKING):
+                    aspects.setdefault(m[5], []).append(m)
+            qa_keys = []
+            for aspect, items in aspects.items():
+                role_name = items[0][0]
+                qrole = specialists.setdefault(section, {}).setdefault(aspect, role(f"{aspect} QA", section, QA, "specialist", f"Check the {aspect.lower()} work of the {role_name}: measure it, benchmark it against the genre, review it in depth, and tell who made it exactly what to fix."))
+                base, names, aimed = aspect.lower(), "; ".join(i[3] for i in items), [i[1] for i in items]
+                where = f"{stage}, {fid}"
+                deps = [i[2] for i in items]
+                what = next(r[3] for r in SECTIONS[section][2] if r[0] == role_name)
+                aqa = "The outputs of the work you are aimed at, and the project memory."
+                qa_keys += [
+                    add(task(qrole, f"Measure the {base} outputs ({where})", sid, f"Run the deterministic checks on the outputs of: {names}. Is each whole, valid, varied, free of placeholders, not cut off, right the first time.",
+                             "JSON report: one score and a list of measures for each output, with the start of the output.", "qa_check", ["deterministic"], aimed, aqa), deps),
+                    add(task(qrole, f"Benchmark the {base} work against the genre ({where})", sid, f"Score the outputs of: {names}, from 0 to 10 for genre fit, originality, specificity and pressure, against the genre's rules and the "
+                             f"project memory. What this work is for: {what} Name the task each problem belongs to and give one concrete fix. List strengths too.", REVIEW_OUT, "qa_review", (), aimed, aqa), deps),
+                    add(task(qrole, f"Review the {base} work in depth ({where})", sid, f"Check that the outputs of: {names}, agree with each other and with the project memory: names, facts, sources, dates, plausibility. "
+                             f"What this work is for: {what} List every contradiction, unsourced claim and weak point, naming the task and one concrete fix. If nothing is wrong, say so.", REVIEW_OUT, "qa_review", (), aimed, aqa), deps)]
+            signed = add(task(qa[section], f"Sign off the {stage.lower()} stage ({fid})", sid, "Read the stage's measures and QA reviews and the lead's review and give a verdict, pass or rework, with a score and a list of problems "
+                              "each naming the task it belongs to. Fail any claim without a source and any spoiler.", SIGNOFF, "qa_signoff", inp="The QA measures report, the benchmark and in-depth reviews and the lead's review of the stage."),
+                         qa_keys + [review])
+            gate = [signed]
         full = f"{fid} {name}"
-        req = {"name": full, "app": APP, "section": section, "kind": kind, "steps": out_steps, "inputSpec": inp, "description": f"{name}. A person does every step that publishes, spends, generates or approves."}
+        req = {"name": full, "app": APP, "section": section, "kind": kind, "steps": out_steps, "inputSpec": inp, "description": f"{name}. Each stage: the specialists, the lead's review, the QA specialist of each aspect "
+               "(measure, genre benchmark, in-depth review), the QA lead's sign-off; then a person decides. A person does every step that publishes, spends, generates or approves."}
         old = next((w for w in studio._rows(ctx, "workflows", app=APP, name=full) if w["status"] == "active"), None)
         made.append((workflows.workflow_update(ctx, {"workflowId": old["id"]} | req) if old else workflows.workflow_add(ctx, req))["workflow"]["id"])
+        print(f"  {full}: {len(out_steps)} steps")
+
+    # an earlier whole-workflow QA task of the section QA leads is retired (kept for history)
+    qa_lead_ids = set(qa.values())
+    for x in studio._rows(ctx, "task_templates"):
+        if x["role_template_id"] in qa_lead_ids and x["status"] != "retired" and x["id"] not in retire_keep and x["source"] == SOURCE:
+            studio._save(ctx, "task_templates", x | {"status": "retired"})
 
     shared = [r["id"] for r in studio._rows(ctx, "role_templates", app=APP) if r["status"] == "active" and r["level"] in studio.SHARED]
     studio.app_team_create(ctx, {"app": APP, "roleTemplateIds": shared})
@@ -261,7 +271,7 @@ def seed(ctx) -> dict:
             if name in divisions:
                 studio.division_grow(ctx, {"divisionId": divisions[name]})
             else:
-                divisions[name] = studio.division_create(ctx, {"name": name, "app": APP, "genrePackId": packs[genre], "roleTemplateIds": [ids[r[0]] for r in roles] + [qa[section]]})["divisionId"]
+                divisions[name] = studio.division_create(ctx, {"name": name, "app": APP, "genrePackId": packs[genre], "roleTemplateIds": [ids[r[0]] for r in roles] + [qa[section]] + list(specialists.get(section, {}).values())})["divisionId"]
 
     for genre in GENRES:
         for section, (_, stages, _roles) in SECTIONS.items():

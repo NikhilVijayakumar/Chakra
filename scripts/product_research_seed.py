@@ -46,41 +46,48 @@ def seed_divisions(sctx) -> int:
 
 
 def seed_workflows(sctx) -> int:
+    """The project research and advice workflows are built from the division workflows as they are now, and rebuilt (not skipped) when they exist, so a deeper division workflow reaches them."""
     flows = [w for w in studio._rows(sctx, "workflows") if w["app"] == "naradasutra" and w["status"] == "active"]
     made = 0
+
+    def put(req: dict) -> None:
+        nonlocal made
+        old = next((w for w in flows if w["name"] == req["name"]), None)
+        workflows.workflow_update(sctx, {"workflowId": old["id"]} | req) if old else workflows.workflow_add(sctx, req)
+        made += 1
+
+    def part(w: dict, prefix: str) -> list[dict]:
+        return [s | {"key": prefix + s["key"], "dependsOn": [prefix + d for d in s["dependsOn"]]} for s in json.loads(w["steps"])]
+
+    def take(w: dict, title_starts: str, key: str) -> dict:  # one step of a workflow, found by its task's title
+        tpl = {t["id"]: t["title"] for t in studio._rows(sctx, "task_templates")}
+        step = next(s for s in json.loads(w["steps"]) if tpl.get(s["taskTemplateId"], "").startswith(title_starts))
+        return step | {"key": key, "dependsOn": []}
+
     for product in PRODUCTS:
         if product == insight.PLOT:
             continue
-        name = f"{insight.WORKFLOW} - {product}"
         market = next((w for w in flows if w["section"] == product and "market research" in w["name"]), None)
         creative = next((w for w in flows if w["section"] == product and "creative direction" in w["name"]), None)
         if not market or not creative:
             continue
-        if not any(w["name"] == name for w in flows):
-            part = lambda w, prefix: [s | {"key": prefix + s["key"], "dependsOn": [prefix + d for d in s["dependsOn"]]} for s in json.loads(w["steps"])]  # noqa: E731
-            first = [s for s in part(market, "m-") if not s["key"].startswith("m-qa")]
-            then = part(creative, "c-")
-            then[0]["dependsOn"] = [first[-1]["key"]]
-            workflows.workflow_add(sctx, {"name": name, "app": "naradasutra", "section": product, "kind": "other", "steps": first + then,
-                                          "inputSpec": "The core idea: story name, setting and premise.",
-                                          "description": "Market research and creative direction for one project before it is built, or the periodic research of a product division."})
-            made += 1
-        advice = f"{insight.ADVICE} - {product}"
-        if not any(w["name"] == advice for w in flows):  # one market and one creative opinion, side by side
-            take = lambda w, key: next(s for s in json.loads(w["steps"]) if s["key"] == key) | {"dependsOn": []}  # noqa: E731
-            workflows.workflow_add(sctx, {"name": advice, "app": "naradasutra", "section": product, "kind": "other",
-                                          "steps": [take(market, "s3") | {"key": "market"}, take(creative, "s1") | {"key": "creative"}],
-                                          "inputSpec": "The options of a brainstorming.", "description": "Marketing and creative advice before an option is chosen."})
-            made += 1
+        first, then = part(market, "m-"), part(creative, "c-")
+        for s in then:
+            if not s["dependsOn"]:
+                s["dependsOn"] = [first[-1]["key"]]
+        put({"name": f"{insight.WORKFLOW} - {product}", "app": "naradasutra", "section": product, "kind": "other", "steps": first + then,
+             "inputSpec": "The core idea: story name, setting and premise.",
+             "description": "Market research and creative direction for one project before it is built: the division's research workflow, run inside the project."})
+        put({"name": f"{insight.ADVICE} - {product}", "app": "naradasutra", "section": product, "kind": "other",
+             "steps": [take(market, "Find comparable", "market"), take(creative, "Write the creative direction", "creative")],
+             "inputSpec": "The options of a brainstorming.", "description": "Marketing and creative advice before an option is chosen."})
     direction = next((w for w in flows if w["section"] == insight.TEAM_SECTION[insight.PLOT] and "marketing direction" in w["name"]), None)
     if direction:
-        steps = json.loads(direction["steps"])
-        side = [s | {"dependsOn": []} for s in steps if s["key"] in ("s2", "s3")]  # audience research and creative strategy
-        for name, chosen in ((f"{insight.WORKFLOW} - {insight.PLOT}", steps), (f"{insight.ADVICE} - {insight.PLOT}", side)):
-            if not any(w["name"] == name for w in flows):
-                workflows.workflow_add(sctx, {"name": name, "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": chosen,
-                                              "inputSpec": "The core idea, or the options of a brainstorming.", "description": "Market and creative research for the plot."})
-                made += 1
+        put({"name": f"{insight.WORKFLOW} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": json.loads(direction["steps"]),
+             "inputSpec": "The core idea, or the options of a brainstorming.", "description": "Market and creative research for the plot."})
+        put({"name": f"{insight.ADVICE} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other",
+             "steps": [take(direction, "Research who the audience is", "audience"), take(direction, "Write the audience and the promise", "strategy")],
+             "inputSpec": "The options of a brainstorming.", "description": "Market and creative research for the plot."})
     sctx.db.commit()
     return made
 

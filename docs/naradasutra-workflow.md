@@ -40,24 +40,37 @@ flowchart TD
 - **Human gate [H]** in every workflow. No model publishes, spends money or accepts a platform's terms. Every workflow ends with **QA Lead sign-off**.
 - NaradaSutra asks Dhi to review at each stage so the product is in the right shape to publish. The Dhi review screen is planned, not built (`human-ai-handover-and-review`, `dhi-workflow-rollout` W-R1/W-R2).
 - Level A must be complete for a division before a project in it can plan a release. A missing or stale division plan blocks the project's release plan.
-- The old workflow ids still describe the steps: W1 direction, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers W1 and W2; level B covers W3 to W9.
+- The old workflow ids still describe the steps: W1 direction, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers W1, W2, D1 to D4 and M?1 to M?3; level B covers W3 to W9.
 
 ### Level A tasks (division and common)
 
-Checked 2026-12-16 against `scripts/narada_studio_seed.py` and `scripts/narada_products_seed.py` and the live studio data (99 NaradaSutra role templates, 379 employees). Every step already names its role; the table says which workflow does it and whether it exists.
+All of these exist in the studio (what Samanvaya shows) since 2026-12-16. Steps and roles are in `scripts/narada_flows.py` (W, D) and `scripts/narada_products_seed.py` (M).
 
-| Level A task | Workflow today | Roles, in step order | Status |
+| Level A task | Workflow | Section | Steps | Roles that do it |
+|---|---|---|---|---|
+| Common creative plan (all divisions) | **D1** | Direction | 16 | Audience Research Analyst, Creative Strategist, Direction Product Owner **[H]** |
+| Division creative plan (genre × product) | **W1** | Direction | 30 | Audience Research Analyst, Creative Strategist, Direction Product Owner **[H]** |
+| Division market research (per product) | **M?1** (M11, M21, ... M51) | product team | 30 | `<P>` Research Lead, Audience, Comparables, Revenue, Format, Rights Analysts, Source Verifier, Critical Reviewer, Market Owner **[H]** |
+| Product definition and creative direction | **M?2** | product team | 19 | Creative Planner, Product Lead, Critical Reviewer, Research Lead, Market Owner **[H]** |
+| Division publishing research (channels, rules) | **W2**, **M?3** | Publishing, product team | 22, 22 | Channel Rules Researcher, Rules Verifier, Release Critic, Rights and Policy Checker, `<P>` Platform Specialist; owners **[H]** |
+| Promotion and marketing research | **D2** | Audience | 25 | Campaign Planner, Community and Support Lead, Insights Analyst, Audience Product Owner **[H]** |
+| Analysis research | **D3** | Audience | 17 | Insights Analyst, Insights Lead, Audience Product Owner **[H]** |
+| Division publishing and marketing plan | **D4** | Publishing | 19 | Channel Planner, Rights and Policy Checker, Release Critic, Publishing Product Owner **[H]** |
+
+### How deep each workflow is
+
+Each stage follows the KathaSutra plot pattern: narrow specialist tasks (one aspect each), the lead's review of the stage, then for each aspect its own QA specialist (plain-code measure, genre benchmark, in-depth review), then the stage QA lead's sign-off, then a person decides. Every task has 3 or more skills (shared, role-specific, format or review skills). Checked in the live studio: 40 active NaradaSutra workflows, 870 steps, no broken dependencies, no retired or under-skilled tasks.
+
+| Workflow | Steps | Workflow | Steps |
 |---|---|---|---|
-| Division creative plan (genre × product) | **W1** Genre and product marketing direction (Direction section, one division per genre) | Audience Research Analyst (check research age, research audience and comparables), Creative Strategist (write direction), Direction QA Lead (measure, sign off), Direction Product Owner **[H]** approves | exists |
-| Division market research (per product) | **M?1** `<Product>: market research before development` (product team, one division per genre) | `<P>` Research Lead scopes; Audience, Comparables, Revenue, Format, Rights Analysts research; Source Verifier verifies; Critical Reviewer challenges; Research Lead concludes; QA Lead; Market Owner **[H]** go, change or stop | exists |
-| Product definition and creative direction | **M?2** | Creative Planner, Product Lead, Critical Reviewer, Research Lead, QA Lead, Market Owner **[H]** | exists |
-| Division publishing research (channels, formats, rules) | **W2** Channel rules review, and **M?3** platform requirements | W2: Channel Rules Researcher, Rules Verifier, Rights and Policy Checker, Release Critic, Publishing QA Lead, Publishing Product Owner **[H]**. M?3: Platform Specialist, Rights Analyst, Revenue Analyst, Source Verifier, Critical Reviewer, Creative Planner, QA Lead, Market Owner **[H]** | exists |
-| Promotion and marketing research | only the "marketing tips per platform" step of M?3 (Creative Planner) | none dedicated | **gap**: no workflow yet |
-| Analysis research (which metrics, comparisons, manual fallbacks) | none; W9 is the retrospective of one release (level B) | none | **gap**: no workflow yet |
-| Common creative plan (all divisions) | none; W1 is per genre | none | **gap**: no workflow yet |
-| Division publishing and marketing plan | none; W4 plans one release (level B) | none | **gap**: no workflow yet |
+| W1 | 30 | W6 | 10 |
+| W2 | 22 | W7 | 18 |
+| W3 | 11 | W8 | 13 |
+| W4 | 15 | W9 | 14 |
+| W5 | 18 | D1 / D2 / D3 / D4 | 16 / 25 / 17 / 19 |
+| M?1 / M?2 / M?3 (each product) | 30 / 19 / 22 | Project research (each product) | 49 |
 
-The four gaps are the work to define in Samanvaya. Proposed roles for them, from existing roles and skills: common creative plan = Creative Strategist + Rights and Policy Checker + Direction QA Lead + Direction Product Owner **[H]**; promotion research = Creative Strategist + Copy and Asset Adapter + Community and Support Lead + Publishing QA Lead; analysis research = Insights Analyst + Insights Lead + Channel Planner + Audience QA Lead; division publishing and marketing plan = Channel Planner + Rights and Policy Checker + Publishing QA Lead + Publishing Product Owner **[H]**.
+The plot workflow of KathaSutra has about 160 steps because it covers a whole story; these are shorter because a marketing plan has fewer aspects. "Brainstorm advice" workflows stay at 2 steps: they are quick consults during a brainstorming, not research.
 
 ### Level B tasks (inside the project)
 
@@ -174,7 +187,7 @@ What it changes: lessons are proposed as knowledge notes and a human activates t
 
 ## 4. Roles, workflow assignment and skills
 
-Every role template carries the shared skill of its team (Market honestly for Direction, Publishing and Audience; Research before building for the product teams) plus the specific skills below. Assignment to workflow steps is already in the seed (`FLOWS` in `narada_studio_seed.py`, `flows()` in `narada_products_seed.py`); `narada_studio_seed.py` now also gives each role its skills, and QA leads the QA skills. A check against the live studio found all 99 non-director role templates covered. **Seeds have not been re-run**: running them rewrites the studio database, so do that when you decide to.
+Every role template carries the shared skill of its team (Market honestly for Direction, Publishing and Audience; Research before building for the product teams) plus the specific skills below. Assignment to workflow steps is already in the seed (`FLOWS` in `narada_studio_seed.py`, `flows()` in `narada_products_seed.py`); `narada_studio_seed.py` now also gives each role its skills, and QA leads the QA skills. A check against the live studio found all 99 non-director role templates covered. The seeds were run on 2026-12-16 (backups `riddhi.sqlite.before-*.bak` beside the database). Each stage also has one QA specialist per aspect (named `<aspect> QA`), which adds about 300 employees; they have no portraits yet (14 of 687 NaradaSutra employees have one).
 
 **Sections:** Direction, Publishing, Audience (division per genre) and one product team per product: Film, Comics, Novel, Game, Audio (division per genre). Each section has a Section Head and a QA Lead.
 
@@ -206,9 +219,9 @@ Other roles in the studio (App Director, Audit Lead, Business Analyst, Project M
 
 ## 5. Open questions for the owner
 
-6. `scripts/product_research_seed.py` creates "project research" workflows inside NaradaSutra (per product). Your rule is that project research runs in the project's Yojana, specified in Samanvaya. Those seeded workflows are not changed yet; decide whether to move or drop them.
+6. "Project research" workflows (per product) are defined in NaradaSutra's team in Samanvaya and rebuilt from M?1 and M?2 by `product_research_seed.py`; they are started from the project's Yojana at the stages Samanvaya names. The stage-to-workflow link in each project type is not defined yet.
 
-7. Confirm the split: division research (market, publishing, promotion, analysis, plans) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project. The four level A gaps (common creative plan, promotion research, analysis research, division publishing and marketing plan) need workflows defined in Samanvaya.
+7. Confirm the split: division research (market, publishing, promotion, analysis, plans) is level A in NaradaSutra; executing one release and analysing one work is level B inside the project.
 
 1. Genres: the two thrillers plus the two romantic ones, or the four of the KathaSutra genre plan?
 2. Publishing languages besides English?
