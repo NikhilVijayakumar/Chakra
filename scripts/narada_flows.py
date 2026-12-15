@@ -13,7 +13,7 @@ NOSPOIL = "Never reveal the twist, culprit or ending."
 
 FLOWS = [
     # ---------------------------------------------------------------- level A: division
-    ("R1", "Direction", "generate", "Genre and product audience research", "The product type (novel, comics, short film, full film, game or audio) and any owner limits. The creative data (direction, guideline) already exists and is not rewritten here.", [
+    ("R1", "Direction", "generate", "Genre and product audience research", "The product type (novel, comics, short film, full film, game, audio or audiobook) and any owner limits. The creative data (direction, guideline) already exists and is not rewritten here.", [
         ("Audience Research Analyst", "Evidence", "Check what research exists and how old it is", "List the research already held for this genre and product with its date. Mark what is older than 180 days, what is missing and what the owner's limits make irrelevant. " + UNK, "Research list with dates, gaps and what to refresh.", "Evidence audit"),
         ("Audience Research Analyst", "Evidence", "Research who the audience is and where it is", "Say who buys, reads, watches or plays this genre in this product: age, language, region, platforms they use, what they pay for and how they find new work. " + SRC, "Audience findings, one claim per row with source and date.", "Audience"),
         ("Audience Research Analyst", "Evidence", "Research what the audience likes and dislikes", "From reviews, comments and community posts, list what this audience praises and what makes it leave. Keep quotes short and attributed. Separate evidence from your own reading. " + SRC, "Likes and dislikes with sources.", "Audience"),

@@ -99,7 +99,8 @@ CHANNELS = """Roles: primary (the work lives there), reach (people find it), sup
 - Short film: primary festivals (FilmFreeway), then YouTube, Vimeo; reach Reels, Shorts, TikTok, Letterboxd. Releasing online first can lose festival eligibility.
 - Full film: primary festivals, aggregator, Vimeo On Demand, YouTube; support Kickstarter, Indiegogo, Patreon. Needs rights and a music cue sheet.
 - Game: primary Steam, itch.io; later Google Play, Epic, GOG; reach YouTube, TikTok, Reddit, Discord, creator keys, Steam Next Fest. Demo and wishlists before launch.
-- Audio (own work, or from a film or game): primary a music distributor to Spotify and Apple, Bandcamp; reach YouTube, Shorts; sale asset stores, licensing. Needs music and voice rights; no imitation of real artists.
+- Audio (background score, songs with vocals, soundtrack, ambience; own work or from a film or game): primary a music distributor to Spotify and Apple, Bandcamp; reach YouTube, Shorts; sale asset stores, licensing. Needs music and voice rights; no imitation of real artists.
+- Audiobook (a novel read aloud, each its own project): primary YouTube as a video with comic art, and audiobook stores (ACX bars unauthorised AI narration); reach Instagram; support Ko-fi, Patreon, Gumroad. Needs the text rights, voice and tool rights for commercial use, and visuals that move with the story (not one image looping).
 - Support, any product: Ko-fi, Buy Me a Coffee, Patreon, YouTube memberships, Kickstarter, Gumroad; India: UPI via Razorpay or Instamojo. Check payout availability."""
 
 # section -> (head's duty, stages, roles as (name, level, department, duty))

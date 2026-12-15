@@ -13,7 +13,7 @@ Research and planning run as Riddhi Yojana tasks: **multi-step, several AI emplo
 | Level | Where it runs | Scope | Started by |
 |---|---|---|---|
 | **A. Division research** (core) | NaradaSutra's own Yojana project | One division = genre × product (for example crime thriller × comics). Plus a **common** layer shared by all divisions | The owner or Marketing Director, once per division, refreshed when stale |
-| **B. Project work** | The project's own Yojana project (the plot, comic, film, game or audio project) | One work | The project, once it is approved and started, at each stage that needs it |
+| **B. Project work** | The project's own Yojana project (the plot, comic, film, game, audio or audiobook project) | One work | The project, once it is approved and started, at each stage that needs it |
 
 NaradaSutra does **not** run project research itself. Its team does that work *inside the project*, using the plans from level A. Stages where a project asks for it (for example plot approved, comic started, film started, before release) are specified in the Samanvaya workflow for that project type, not in NaradaSutra.
 
@@ -118,7 +118,8 @@ The owner adapts the work in the project (KathaSutra and others). NaradaSutra ne
 | Short film | Festivals (FilmFreeway), then YouTube, Vimeo | Reels, Shorts, TikTok, Letterboxd | Ko-fi, Patreon (making-of) | 16:9 master, 9:16 clips, SRT | going online first can lose festival eligibility; label realistic synthetic video |
 | Full film | Festivals, aggregator, Vimeo On Demand, YouTube | trailers, press, IMDb, Letterboxd | Kickstarter or Indiegogo, Patreon | master, trailer, poster, captions, cue sheet | window order decides which later channels stay open; rights and cue sheet first |
 | Game | Steam, itch.io; later Google Play, Epic, GOG | YouTube, TikTok, Reddit, Discord, Steam Next Fest | Patreon, Ko-fi, Kickstarter, itch.io | builds, demo, trailer, capsule art | wishlists before launch matter most; Steam asks to declare shipped AI content |
-| Audio | Distributor to Spotify and Apple, Bandcamp, audiobook routes | YouTube full tracks, Shorts | Bandcamp, Ko-fi, Patreon, licensing | WAV, stems, cover art, metadata | link to the source film or game; no imitation of real artists; ACX bars unauthorised AI narration |
+| Audio (background score, songs with vocals, soundtrack, ambience) | Distributor to Spotify and Apple, Bandcamp | YouTube full tracks, Shorts | Bandcamp, Ko-fi, Patreon, licensing | WAV, stems, cover art, metadata | link to the source film or game; no imitation of real artists; ACX bars unauthorised AI narration |
+| Audiobook (a novel read aloud; each is its own project) | YouTube as a video with comic art (unverified: platform rules); audiobook stores (ACX bars unauthorised AI narration) | Instagram | Ko-fi, Patreon, Gumroad | Audio files, chapters, captions, video with scene changes and sound, cover art, metadata | Text rights and any publisher or exclusive-audio contract; commercial rights of the voice and image tools; a static image looping reads as low effort |
 
 Platform rules come from third-party summaries (2026-12-08). They stay **unverified** until workflow W2 checks each on the platform's own page and dates it.
 
@@ -191,7 +192,7 @@ What it changes: lessons are proposed as knowledge notes and a human activates t
 
 Every role template carries the shared skill of its team (Market honestly for Direction, Publishing and Audience; Research before building for the product teams) plus the specific skills below. Assignment to workflow steps is already in the seed (`FLOWS` in `narada_studio_seed.py`, `flows()` in `narada_products_seed.py`); `narada_studio_seed.py` now also gives each role its skills, and QA leads the QA skills. A check against the live studio found all 99 non-director role templates covered. The seeds were run on 2026-12-16 (backups `riddhi.sqlite.before-*.bak` beside the database). Each stage also has one QA specialist per aspect (named `<aspect> QA`), which adds about 300 employees; they have no portraits yet (14 of 687 NaradaSutra employees have one).
 
-**Sections:** Direction, Publishing, Audience (division per genre) and one product team per product: Film, Comics, Novel, Game, Audio (division per genre). Each section has a Section Head and a QA Lead.
+**Sections:** Direction, Publishing, Audience (division per genre) and one product team per product: Film, Comics, Novel, Game, Audio and Audiobook (division per genre). Each section has a Section Head and a QA Lead.
 
 | Role (name or suffix) | Used in | Specific skills |
 |---|---|---|
@@ -230,3 +231,11 @@ Other roles in the studio (App Director, Audit Lead, Business Analyst, Project M
 3. Which accounts already exist?
 4. Is any work mature (18+)? It removes several channels.
 5. Are the shipped visuals and voices AI-generated? It decides audiobook and some comic channels.
+
+## Audio and Audiobook are separate products
+
+- **Audio** is sound made for a story or on its own: background score, songs with vocals, soundtrack, ambience, effects packs.
+- **Audiobook** is a novel read aloud. Each audiobook is its own project, with its own team and divisions per genre (M61 to M63, project research).
+- **Owner's starting preferences for Audiobook** (research confirms or challenges them): a female narrator like the book's lead character; no face on screen; the comic art of the story as the visuals, with scene changes, subtle motion, captions and sound rather than one image looping.
+- **Validity of the YouTube route:** own text and own rights are sound; the reuse and monetisation rules, AI-label rules and tool licences are unverified until W2 and M63 record the platform's own pages. Check any publisher or exclusive-audio contract first.
+- **Dhi:** Audiobook is a product in the portfolio and the product order (needs Novel and Comics), with its own domain.

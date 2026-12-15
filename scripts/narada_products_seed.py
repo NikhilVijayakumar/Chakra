@@ -1,4 +1,4 @@
-"""NaradaSutra's product teams: a head per product (Film, Game, Novel, Comics, Audio), one division per genre, and three workflows each:
+"""NaradaSutra's product teams: a head per product (Film, Game, Novel, Comics, Audio, Audiobook), one division per genre, and three workflows each:
 market research BEFORE development, product definition, and platform requirements. Variants and areas of work come from NaradaSutra's kit/products.yaml.
 Safe to run again.   python scripts/narada_products_seed.py <Naradasutra folder>
 """

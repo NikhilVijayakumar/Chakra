@@ -2,7 +2,7 @@
 
     python scripts/product_research_seed.py        # safe to run again: what exists is left alone
 
-A product is a section of the creative apps (Film, Comics, Novel, Game, Audio); its divisions are the genres that have a team for it.
+A product is a section of the creative apps (Film, Comics, Novel, Game, Audio, Audiobook); its divisions are the genres that have a team for it.
 Plot is listed with them though nobody sells it, because every product is built from it; NaradaSutra's Direction team of the genre does its research.
 The workflow is made of the steps NaradaSutra already has (market research, then creative direction), so no new role is needed.
 """
@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend" / "src"))
 from chakra_backend import dhi, insight, studio, workflows  # noqa: E402
 from chakra_backend.cli import default_context  # noqa: E402
 
-PRODUCTS = {insight.PLOT: "plot", "Film": "films", "Comics": "comics", "Novel": "novels", "Game": "games", "Audio": "audio"}
+PRODUCTS = {insight.PLOT: "plot", "Film": "films", "Comics": "comics", "Novel": "novels", "Game": "games", "Audio": "audio", "Audiobook": "audiobooks"}
 
 
 def seed_divisions(sctx) -> int:
@@ -31,6 +31,9 @@ def seed_divisions(sctx) -> int:
     teams = sorted({(studio.division_section(sctx, x), packs.get(x["genre_pack_id"], "")) for x in studio._rows(sctx, "divisions")
                     if x["app"] == "naradasutra" and x["status"] == "active"})
     holds = {p["product"]: p.get("company", "") for p in dhi.stored(d, "portfolio")}
+    if "Audiobook" not in holds and holds.get("Audio"):  # an audiobook is made by the company that makes the novels and audio: add it to the portfolio
+        dhi._put(dhi.db(d), "portfolio", dhi.next_id(d, "portfolio", "POR-"), {"product": "Audiobook", "domain": "audiobooks", "readiness": "", "remaining_hours": "", "notes": "", "status": "proposed", "company": holds["Audio"]}, "seed")
+        holds["Audiobook"] = holds["Audio"]
     holds[insight.PLOT] = holds.get("Novel", "")  # plot sits with the company that makes the stories
     teams += [(insight.PLOT, genre) for section, genre in teams if section == insight.TEAM_SECTION[insight.PLOT]]
     have = {(r.get("product"), r.get("division")) for r in dhi.stored(d, "divisions")}

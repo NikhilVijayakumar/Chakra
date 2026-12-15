@@ -73,6 +73,7 @@ PRODUCTS = {
     "Novel": (["Plot"], ("kathasutra",)),
     "Comics": (["Plot"], ("kathasutra", "chitrakathasutra")),
     "Audio": (["Plot"], ("kathasutra", "vani")),
+    "Audiobook": (["Novel", "Comics"], ("vani",)),  # a novel read aloud, with the comic art as its pictures; each audiobook is its own project
     "Film": (["Plot", "Audio"], ("kathasutra", "chitrakathasutra")),
     "Publishing": (["Novel", "Comics", "Film"], ("naradasutra",)),  # marketing, channels and analysis are NaradaSutra's
 }
