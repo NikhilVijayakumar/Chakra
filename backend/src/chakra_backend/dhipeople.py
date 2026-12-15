@@ -135,7 +135,7 @@ def team(ctx, req: dict) -> dict:
             "products": products}
 
 
-def advise(ctx, req: dict) -> dict:
+def advise(ctx, req: dict, *, schedule: dict | None = None) -> dict:
     """Request authorization for a Dhi advisory workflow. The bot dispatches approved requests."""
     from . import dhiapproval
     actor = dhi.actor_of(ctx, req)
@@ -147,7 +147,7 @@ def advise(ctx, req: dict) -> dict:
     wf = next((w for w in studio._rows(s, "workflows") if w["app"] == APP and w["status"] == "active" and wanted in (w["id"], w["name"])), None)
     if not wf:
         raise ChakraError("not_found", f"no active Dhi workflow '{wanted}' (define it in Samanvaya, or run scripts/dhi_studio_seed.py)")
-    return dhiapproval.request(ctx, wf, question, sorted(scope), actor, req)
+    return dhiapproval.request(ctx, wf, question, sorted(scope), actor, req, schedule=schedule)
 
 
 def _changes(ctx, answer: str, rec: dict) -> dict:

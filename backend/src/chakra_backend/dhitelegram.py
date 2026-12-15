@@ -348,9 +348,9 @@ def _flush(ctx, token: str) -> int:
     return sent
 
 
-def run_schedules(ctx) -> list[str]:
-    """Deadline reminders and every schedule that is on and due."""
-    today, ran = date.today(), []
+def _queue_service_notifications(ctx) -> None:
+    """Built-in deadline and weekly availability notifications."""
+    today = date.today()
     names = {n: i for i, n in dhi.employees(ctx).items()}
     for o in dhi.rows(ctx, "obligations"):
         if o["status"] == "done" or not o["due_date"] or (date.fromisoformat(o["due_date"]) - today).days > REMIND_DAYS:
@@ -365,6 +365,28 @@ def run_schedules(ctx) -> list[str]:
             continue
         dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", dhi.say(ctx, "dhi-funding-closes", opportunity=f["opportunity"], closes=f["closes"], eligibility=f["eligibility"]), dhi.scope_of(f))
     ask_hours(ctx)
+
+
+def run_schedules(ctx) -> list[str]:
+    """Request approvals for due schedules and queue notifications without transport access."""
+    from . import dhiapproval
+
+    ran = []
+    _queue_service_notifications(ctx)
+    for s in dhi.rows(ctx, "schedules"):
+        if s["status"] != "on" or ctx.now() - float(s.get("last_run") or 0) < PERIOD_DAYS[s["frequency"]] * 86400:
+            continue
+        try:
+            if s["action"] == "advise":
+                result = dhipeople.advise(ctx, {"workflow": s["workflow"], "question": s["message"] or s["name"],
+                                                "web": s.get("web") == "yes", **({"harness": "claude"} if s.get("web") == "yes" else {})}, schedule=s)
+            else:
+                result = dhiapproval.request_reminder(ctx, s)
+            if result["approval"]["status"] != "schedule_changed":
+                ran.append(s["id"])
+        except ChakraError as e:
+            dhi.log(ctx, "scheduler", "failed", f"schedules/{s['id']}", e.code)
+            dhi.db(ctx).commit()
     try:
         dhireview.announce(ctx)  # what waits for the owner, once per task
     except ChakraError as e:  # no studio yet: nothing waits
@@ -375,35 +397,22 @@ def run_schedules(ctx) -> list[str]:
     except Exception as e:  # noqa: BLE001  the watch must never stop the schedules below
         dhi.log(ctx, "scheduler", "failed", "watch", str(e))
         dhi.db(ctx).commit()
-    for s in dhi.rows(ctx, "schedules"):
-        if s["status"] != "on" or ctx.now() - float(s.get("last_run") or 0) < PERIOD_DAYS[s["frequency"]] * 86400:
-            continue
-        data = {k: v for k, v in s.items() if k != "id"} | {"last_run": ctx.now()}
-        dhi.save(ctx, "schedules", s["id"], data, "scheduler", "run")  # before the work: a failing model is not retried every minute
-        try:
-            if s["action"] == "advise":
-                dhipeople.advise(ctx, {"workflow": s["workflow"], "question": s["message"] or s["name"], "web": s.get("web") == "yes", **({"harness": "claude"} if s.get("web") == "yes" else {})})
-            else:
-                dhi.notify_all(ctx, f"{s['id']}:{today}", s["message"] or s["name"])
-            ran.append(s["id"])
-        except ChakraError as e:
-            dhi.log(ctx, "scheduler", "failed", f"schedules/{s['id']}", e.message)
-            dhi.db(ctx).commit()
     return ran
 
 
 def tick(ctx, req: dict) -> dict:
     """One round: take link codes, run what is due, send what is queued. `{waitSeconds?}` waits that long for a code."""
     dhi.actor_of(ctx, req)
+    ran = []
     if not req.get("appId"):
         from . import dhiapproval
 
+        ran = run_schedules(ctx)
         dhiapproval.dispatch(ctx)
     token = _ready(ctx)
     if not net.track(ctx):  # nothing can be sent or read: the messages wait in the outbox
-        return {"online": False, "received": 0, "ran": [], "sent": 0}
+        return {"online": False, "received": 0, "ran": ran, "sent": 0}
     received = _poll(ctx, token, max(0, min(int(req.get("waitSeconds") or 0), 50))) if token else 0
-    ran = run_schedules(ctx) if not req.get("appId") else []  # model runs take minutes: the bot does them, not a screen
     return {"online": True, "received": received, "ran": ran, "sent": _flush(ctx, token)}
 
 
