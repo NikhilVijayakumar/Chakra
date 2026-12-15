@@ -128,6 +128,11 @@ def project_create(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", f"a project named '{name}' already exists")
     div = studio._get(ctx, "divisions", req.get("divisionId"), "division")
     team = studio.team_of(ctx, div)
+    chosen = str(req.get("productOwnerId") or "")
+    # Product owners of a division's apps (section "Product") work on their own app only: the chosen one joins and leads; the others stay out
+    team = [e for e in team if e["section"] != "Product" or e["id"] == chosen]
+    if chosen and not any(e["id"] == chosen for e in team):
+        raise ChakraError("validation_failed", "the product owner is not an active employee of this division")
     if not team:
         raise ChakraError("validation_failed", "the division has no active employees")
     alloc = str(projects._alloc(req.get("allocation", projects.ALLOCATION[1])))
@@ -142,7 +147,7 @@ def project_create(ctx, req: dict) -> dict:
         if rt["id"] not in role_ids:
             role_ids[rt["id"]] = f"R{len(role_ids) + 1:03d}"
             projects._put(sctx, pid, "Roles", {"id": role_ids[rt["id"]], "name": rt["name"]})
-        projects._store_member(sctx, {"project_id": pid, "employee_id": e["id"], "is_product_owner": "TRUE" if e["level"] == "owner" else "FALSE",
+        projects._store_member(sctx, {"project_id": pid, "employee_id": e["id"], "is_product_owner": "TRUE" if (e["id"] == chosen if chosen else e["level"] == "owner") else "FALSE",
                                       "allocation": alloc, "status": "active"})
         projects._put(sctx, pid, "Members", {"employee_id": e["id"], "role_id": role_ids[rt["id"]]})
     return {"projectId": pid, "members": len(team), "prepared": True}

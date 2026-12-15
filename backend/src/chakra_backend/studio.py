@@ -653,7 +653,8 @@ def employee_list(ctx, req: dict) -> dict:
     for col, key in (("app", "app"), ("section", "section"), ("division_id", "divisionId"), ("department", "department")):
         if req.get(key):
             rows = [e for e in rows if e[col] == req[key]]
-    return {"items": [_emp(e) for e in rows]}
+    roles = {r["id"]: r for r in _rows(ctx, "role_templates")}
+    return {"items": [_emp(e, roles) for e in rows]}
 
 
 def _split(v: object) -> list[str]:

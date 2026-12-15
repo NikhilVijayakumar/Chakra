@@ -267,7 +267,7 @@ def workflow_run(ctx, req: dict) -> dict:
 
 
 def repo_work(ctx, req: dict) -> dict:
-    """`{projectId?, name, divisionId, workflowId, title, description?}`: one piece of work on a repository, as a story in the repository's own
+    """`{projectId?, name, divisionId, workflowId, title, description?, productOwnerId?}`: one piece of work on a repository, as a story in the repository's own
     project. With no `projectId` the project of that `name` in the division is taken, or made: the caller keeps the returned id, so renaming
     either the repository or the project keeps them together."""
     studio._owner(ctx, req)
@@ -282,7 +282,7 @@ def repo_work(ctx, req: dict) -> dict:
         name = studio._t(req, "name", required=True, limit=80)
         pid = next((r["id"] for r in studio._rows(ctx, "studio_projects") if r["name"].strip().lower() == name.lower() and r["division_id"] == div["id"]), "")
         if not pid:
-            pid, made = studioprojects.project_create(ctx, base | {"name": name, "divisionId": div["id"]})["projectId"], True
+            pid, made = studioprojects.project_create(ctx, base | {"name": name, "divisionId": div["id"], "productOwnerId": req.get("productOwnerId")})["projectId"], True
     base["projectId"] = pid
     try:
         p = studioprojects._p(ctx, base, manager=True)

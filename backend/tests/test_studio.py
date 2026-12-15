@@ -2007,3 +2007,22 @@ def test_work_on_a_repository_is_a_story_in_the_repositorys_one_project(st):
     assert rows[first["data"]["tasks"][0]]["sprint_id"] and rows[second["data"]["tasks"][0]]["sprint_id"] == rows[first["data"]["tasks"][0]]["sprint_id"]
     bad = call(st, "repo-work", ask | {"name": "never-made", "workflowId": "WF999"})
     assert not bad["ok"] and "never-made" not in [x["name"] for x in call(st, "project-list", {})["data"]["projects"]]
+
+
+def test_repo_work_takes_the_chosen_product_owner_and_leaves_the_other_product_owners_out(st):
+    d, _, _ = _item(st)
+    leads = [x for x in d["employees"] if x["level"] == "lead"]
+    ctx = studio.studio_ctx(st.ctx())
+    for lead in leads[:2]:  # two product owners of the division's apps (section "Product")
+        ctx.db.execute("UPDATE c_virtual_employees SET section = 'Product', level = 'owner' WHERE id = ?", (lead["id"],))
+    ctx.db.commit()
+    mine, other = leads[0]["id"], leads[1]["id"]
+    wf = call(st, "workflow-add", {"name": "Repo track", "app": "kathasutra", "steps": [{"key": "a", "taskTemplateId": tpl(st, next(x for x in d["employees"] if x["id"] not in (mine, other))["role_template_id"]), "dependsOn": []}]})["data"]["workflow"]["id"]
+    ask = {"name": "app-one", "divisionId": d["divisionId"], "workflowId": wf, "title": "Change", "description": "Do it."}
+    made = call(st, "repo-work", ask | {"productOwnerId": mine})
+    assert made["ok"], made
+    members = {m["employeeId"]: m for m in call(st, "project-show", {"projectId": made["data"]["projectId"]})["data"]["members"]}
+    assert members[mine]["isProductOwner"] and other not in members
+    assert [i for i, m in members.items() if m["isProductOwner"]] == [mine]
+    wrong = call(st, "repo-work", ask | {"name": "app-two", "productOwnerId": "VE9999"})
+    assert not wrong["ok"] and "product owner" in wrong["error"]["message"]
