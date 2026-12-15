@@ -10,7 +10,8 @@
 ## 2. Finish authorization and recovery
 
 - [x] Gate configured advisory and reminder schedules. Request approval and advance the schedule clock in one SQLite transaction. Recheck a schedule before dispatch and queue local work before trying the transport. Smoke-checked reminder approval, stale occurrence rejection, one-time reuse, and no dispatch after pausing the schedule with in-memory SQLite.
-- [ ] Apply the shared gate to manual and scheduled product starts, built-in availability and deadline jobs, and entry points that can bypass the Dhi office. Keep existing task review and creative acceptance separate.
+- [x] Gate built-in Sunday availability requests and compliance and funding deadline reminders. Deduplicate by occurrence, recheck the current template and record or recipient, and keep a named obligation from falling back to broadcast.
+- [ ] Apply the shared gate to manual and scheduled product starts and entry points that can bypass the Dhi office. Keep existing task review and creative acceptance separate.
 - [ ] Reconcile interrupted dispatch and report queue, expiry, stale definition and retry state in Dhi. Enforce approved resource, company and tool boundaries, including a change to an existing grant. Keep failed schedule requests visible with a bounded retry policy.
 - [ ] Verify display and authority from Dhi and Telegram. Add safe Telegram start decisions only when the director can inspect the scope, or keep first approval in Dhi. Prove one human decision wins on competing requests and on restart.
 - [ ] Check what Dhi private fields Smriti exports and apply the intended backup rules for new approval records and notification content before enabling unattended operation.

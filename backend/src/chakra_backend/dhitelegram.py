@@ -46,20 +46,18 @@ def set_hours(ctx, person: str, hours: float, channel: str) -> tuple[str, str]:
     return name, week
 
 
-def ask_hours(ctx) -> None:
-    """On Sunday, ask each linked person who has not given this week's hours (in Dhi or here), by name; repeat once in the evening."""
-    now = datetime.fromtimestamp(ctx.now())
-    if now.weekday() != 6:
-        return
-    week = week_of(now.date())
+def _missing_hours(ctx, week: str) -> list[tuple[str, str]]:
     have = {r.get("person") for r in dhi.rows(ctx, "capacity") if r.get("week") == week}
-    end = (now.date() + timedelta(days=6)).isoformat()
-    for person, name in sorted(dhi.employees(ctx).items()):
-        if person not in dhi.linked(ctx) or name in have:
-            continue
+    linked = dhi.linked(ctx)
+    return [(person, name) for person, name in sorted(dhi.employees(ctx).items()) if person in linked and name not in have]
+
+
+def _send_hours(ctx, today: date, slot: int) -> None:
+    week = week_of(today)
+    end = (today + timedelta(days=6)).isoformat()
+    for person, name in _missing_hours(ctx, week):
         text = dhi.say(ctx, "dhi-hours-ask", name=name, week=week, end=end)
-        for slot in (1, 2) if now.hour >= 17 else (1,):
-            dhi.notify(ctx, person, text if slot == 1 else dhi.say(ctx, "dhi-hours-reminder", text=text), f"{HOURS_KEY}{week}:{slot}:{person}")
+        dhi.notify(ctx, person, text if slot == 1 else dhi.say(ctx, "dhi-hours-reminder", text=text), f"{HOURS_KEY}{week}:{slot}:{person}")
 
 
 def _ext(ctx, token: str, chat: dict, text: str) -> bool:
@@ -348,23 +346,82 @@ def _flush(ctx, token: str) -> int:
     return sent
 
 
+def _hours_rule(ctx) -> dict:
+    return {"kind": "availability", "ask": dhi.say(ctx, "dhi-hours-ask", name="{name}", week="{week}", end="{end}"),
+            "repeat": dhi.say(ctx, "dhi-hours-reminder", text="{text}")}
+
+
+def _deadline_rule(ctx, kind: str, row: dict, today: date) -> dict | None:
+    if kind == "obligations":
+        if row["status"] == "done":
+            return None
+        deadline = row.get("due_date")
+    elif row["status"] in ("applied", "closed") or row["eligibility"] == "not_eligible":
+        return None
+    else:
+        deadline = row.get("closes")
+    try:
+        if not deadline or (date.fromisoformat(deadline) - today).days > REMIND_DAYS:
+            return None
+    except ValueError:
+        return None
+    person = None
+    if kind == "obligations":
+        names = dhi.employees(ctx)
+        requested = row.get("person")
+        matches = [eid for eid, name in names.items() if requested in (eid, name)] if requested else []
+        if requested and len(matches) != 1:
+            return None  # a private recipient must never turn into a broadcast after a rename or departure
+        person = matches[0] if matches else None
+        text = dhi.say(ctx, "dhi-compliance-due", title=row["title"], due=deadline, applicability=row["applicability"])
+    else:
+        text = dhi.say(ctx, "dhi-funding-closes", opportunity=row["opportunity"], closes=deadline, eligibility=row["eligibility"])
+    return {"kind": kind, "id": row["id"], "deadline": deadline, "text": text, "person": person}
+
+
 def _queue_service_notifications(ctx) -> None:
-    """Built-in deadline and weekly availability notifications."""
-    today = date.today()
-    names = {n: i for i, n in dhi.employees(ctx).items()}
-    for o in dhi.rows(ctx, "obligations"):
-        if o["status"] == "done" or not o["due_date"] or (date.fromisoformat(o["due_date"]) - today).days > REMIND_DAYS:
-            continue
-        text = dhi.say(ctx, "dhi-compliance-due", title=o["title"], due=o["due_date"], applicability=o["applicability"])
-        person = o["person"] if o["person"] in names.values() else names.get(o["person"])
-        key = f"due:{o['id']}:{o['due_date']}:{today}"  # once a day until done
-        scope = dhi.scope_of(o)
-        dhi.notify(ctx, person, text, key, scope) if person else dhi.notify_all(ctx, key, text, scope)
-    for f in dhi.rows(ctx, "funding"):  # an opportunity that closes soon and has not been applied for
-        if f["status"] in ("applied", "closed") or f["eligibility"] == "not_eligible" or not f["closes"] or (date.fromisoformat(f["closes"]) - today).days > REMIND_DAYS:
-            continue
-        dhi.notify_all(ctx, f"closes:{f['id']}:{f['closes']}:{today}", dhi.say(ctx, "dhi-funding-closes", opportunity=f["opportunity"], closes=f["closes"], eligibility=f["eligibility"]), dhi.scope_of(f))
-    ask_hours(ctx)
+    """Prepare review requests for built-in notices, with no outbound reminder before approval."""
+    from . import dhiapproval
+
+    now = datetime.fromtimestamp(ctx.now())
+    today = now.date()
+    group = sorted(dhi.allowed(ctx, "cli"))
+    if today.weekday() == 6 and _missing_hours(ctx, week_of(today)):
+        for slot in (1, 2) if now.hour >= 17 else (1,):
+            dhiapproval.request_service_notice(ctx, _hours_rule(ctx), f"{today}:{slot}", "Sunday availability",
+                                               "Ask linked employees who have not submitted hours for this week.", group)
+    for kind, title in (("obligations", "Compliance deadline"), ("funding", "Funding deadline")):
+        for row in dhi.rows(ctx, kind):
+            rule = _deadline_rule(ctx, kind, row, today)
+            if rule:
+                audience = f"Recipient: {dhi.employees(ctx)[rule['person']]}" if rule["person"] else "Recipients: linked employees and email subscribers"
+                dhiapproval.request_service_notice(ctx, rule, today.isoformat(), title, f"{rule['text']}\n\n{audience}", dhi.scope_of(row) or group)
+
+
+def dispatch_service_notice(ctx, payload: dict) -> None:
+    today = datetime.fromtimestamp(ctx.now()).date()
+    occurrence, _, slot = payload["occurrence"].partition(":")
+    if today.isoformat() != occurrence:
+        raise ChakraError("validation_failed", "The notification occurrence has passed.")
+    rule = payload["service"]
+    kind = rule["kind"]
+    group = sorted(dhi.allowed(ctx, "cli"))
+    if kind == "availability":
+        if today.weekday() != 6 or slot not in {"1", "2"} or rule != _hours_rule(ctx) or group != payload["scope"]:
+            raise ChakraError("validation_failed", "The availability request is no longer current.")
+        _send_hours(ctx, today, int(slot))
+        return
+    if kind not in {"obligations", "funding"}:
+        raise ChakraError("validation_failed", "Unknown scheduled notification.")
+    row = dhi.get(ctx, kind, rule["id"])
+    if rule != _deadline_rule(ctx, kind, row, today) or sorted(dhi.scope_of(row) or group) != payload["scope"]:
+        raise ChakraError("validation_failed", "The deadline or recipient changed. Request approval again.")
+    prefix = "due" if kind == "obligations" else "closes"
+    key = f"{prefix}:{row['id']}:{rule['deadline']}:{today}"
+    if rule["person"]:
+        dhi.notify(ctx, rule["person"], rule["text"], key, payload["scope"])
+    else:
+        dhi.notify_all(ctx, key, rule["text"], payload["scope"])
 
 
 def run_schedules(ctx) -> list[str]:

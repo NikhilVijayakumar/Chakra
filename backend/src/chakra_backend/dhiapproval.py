@@ -38,7 +38,7 @@ def is_director(ctx, actor: str) -> bool:
 
 
 def _fingerprint(ctx, wf: dict | None, payload: dict) -> str:
-    approved = {k: v for k, v in payload.items() if k != "requested_by"}
+    approved = {k: v for k, v in payload.items() if k not in {"requested_by", "occurrence"}}
     if wf is None:
         return hashlib.sha256(json.dumps(approved, sort_keys=True).encode()).hexdigest()
     steps = json.loads(wf["steps"])
@@ -67,10 +67,20 @@ def request_reminder(ctx, schedule: dict) -> dict:
     return _enqueue(ctx, None, payload, schedule)
 
 
+def request_service_notice(ctx, rule: dict, occurrence: str, title: str, description: str, scope: list[str]) -> dict:
+    """Queue a built-in notification. The rule identifies the grant, the occurrence identifies one delivery."""
+    payload = {"kind": "service_notice", "name": title, "question": description,
+               "scope": sorted(scope), "product": "", "requested_by": "cli", "settings": {},
+               "service": rule, "occurrence": occurrence}
+    return _enqueue(ctx, None, payload, None)
+
+
 def _enqueue(ctx, wf: dict | None, payload: dict, schedule: dict | None) -> dict:
     if schedule is not None:
         payload["schedule"] = _schedule_revision(schedule)
     fingerprint = _fingerprint(ctx, wf, payload)
+    occurrence = payload.get("occurrence")
+    rid = hashlib.sha256(f"{fingerprint}:{occurrence}".encode()).hexdigest()[:20] if occurrence else uuid4().hex[:20]
     db = _db(ctx)
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -82,16 +92,22 @@ def _enqueue(ctx, wf: dict | None, payload: dict, schedule: dict | None) -> dict
             # the new marker, and a rollback leaves the occurrence eligible on the next tick.
             dhi._put(db, "schedules", current["id"], {k: v for k, v in current.items() if k != "id"} | {"last_run": ctx.now()}, "scheduler")
             dhi.log(ctx, "scheduler", "schedule:request", current["id"])
-        pending = db.execute("SELECT id,status FROM workflow_approvals WHERE fingerprint=? AND status IN ('pending','queued','dispatching') ORDER BY rowid DESC LIMIT 1", (fingerprint,)).fetchone()
+        if occurrence:
+            pending = db.execute("SELECT id,status FROM workflow_approvals WHERE id=?", (rid,)).fetchone()
+            if not pending:
+                db.execute("""UPDATE workflow_approvals SET status='expired' WHERE fingerprint=? AND status='pending'
+                    AND substr(json_extract(request, '$.occurrence'),1,10)<>?""", (fingerprint, occurrence[:10]))
+        else:
+            pending = db.execute("SELECT id,status FROM workflow_approvals WHERE fingerprint=? AND status IN ('pending','queued','dispatching') ORDER BY rowid DESC LIMIT 1", (fingerprint,)).fetchone()
         if pending:
             return {"approval": dict(pending)}
         grant = db.execute("SELECT mode,decided_by FROM workflow_approvals WHERE fingerprint=? AND decided_at IS NOT NULL ORDER BY decided_at DESC, rowid DESC LIMIT 1", (fingerprint,)).fetchone()
         # Limited automatic decision: an unchanged local scheduler request may run under the conditional grant.
         # Online calls, different inputs or settings, and a director losing access always ask again.
-        routine = (schedule is not None and payload["settings"].get("harness", "lmstudio") == "lmstudio"
+        routine = ((schedule is not None or occurrence is not None) and payload["settings"].get("harness", "lmstudio") == "lmstudio"
                    and not payload["settings"].get("web"))
         allowed = grant and is_director(ctx, grant["decided_by"]) and (grant["mode"] == "one_time" or (grant["mode"] == "ai_decides" and routine))
-        rid, status = uuid4().hex[:20], "queued" if allowed else "pending"
+        status = "queued" if allowed else "pending"
         db.execute("INSERT INTO workflow_approvals (id,fingerprint,request,status,created_at,decided_by) VALUES (?,?,?,?,?,?)",
                    (rid, fingerprint, json.dumps(payload), status, time.time(), grant["decided_by"] if allowed else None))
     return {"approval": {"id": rid, "status": status}}
@@ -112,6 +128,8 @@ def waiting(ctx) -> list[dict]:
             objective += f" · {request['product']}"
         if schedule := request.get("schedule"):
             objective += f" · {schedule['name']} ({schedule['frequency']})"
+        if occurrence := request.get("occurrence"):
+            objective += f"\nOccurrence: {occurrence}"
         items.append({"projectId": PROJECT, "project": "Workflow start", "taskId": row["id"], "title": request["name"],
                       "objective": objective, "work": [], "kind": "workflow_start"})
     return items
@@ -184,8 +202,13 @@ def dispatch(ctx) -> None:
             if schedule := payload.get("schedule"):
                 if _schedule_revision(dhi.get(ctx, "schedules", schedule["id"])) != schedule:
                     raise ChakraError("validation_failed", "The schedule was changed or paused. Request approval again.")
-            if payload.get("kind") == "reminder":
-                dhi.notify_all(ctx, f"approved-reminder:{rid}", payload["question"], payload["scope"])
+            if payload.get("kind") in {"reminder", "service_notice"}:
+                if payload["kind"] == "service_notice":
+                    from . import dhitelegram
+
+                    dhitelegram.dispatch_service_notice(ctx, payload)
+                else:
+                    dhi.notify_all(ctx, f"approved-reminder:{rid}", payload["question"], payload["scope"])
                 with db:
                     db.execute("UPDATE workflow_approvals SET status='started' WHERE id=?", (rid,))
                 continue
