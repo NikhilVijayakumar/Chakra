@@ -70,9 +70,30 @@ def _replace(ctx, sid: str, content) -> int:
     return len(data)
 
 
+AI_ONLY_APPS = ("vyasa",)  # Software Solution's studio is all virtual employees: only human data goes to the sheet
+
+
+_OWNER_OF = {"role_template_id": "role_templates", "division_id": "divisions"}  # rows with no app of their own follow their parent's
+
+
+def _ai_only(ctx, content, row) -> bool:
+    if "app" in content.columns:
+        return str(row["app"]).lower() in AI_ONLY_APPS
+    for col, parent in _OWNER_OF.items():
+        if col in content.columns and row[col]:
+            got = ctx.db.execute(f"SELECT app FROM c_{parent} WHERE id=?", (row[col],)).fetchone()
+            return bool(got) and str(got[0]).lower() in AI_ONLY_APPS
+    return False
+
+
 def _push(ctx, sid: str, content) -> int:
     """Send dirty rows to the sheet; clear a dirty flag only for rows that were actually sent."""
     dirty = ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE is_dirty=1").fetchall()
+    kept = [d for d in dirty if _ai_only(ctx, content, d)]  # never sent, never pending
+    if kept:
+        ctx.db.executemany(f"UPDATE c_{content.id} SET is_dirty=0 WHERE {dbm.kwhere(content)}", [dbm.kvals(content, d) for d in kept])
+        dirty = [d for d in dirty if not _ai_only(ctx, content, d)]
+        ctx.db.commit()
     if content.id in localmode.PROJECT_CONTENTS:  # a project that is not enabled for Google keeps its master rows here
         dirty = [d for d in dirty if localmode.may_push(ctx, d[localmode.PROJECT_CONTENTS[content.id]])]
     if not dirty:
@@ -146,7 +167,7 @@ def _merge(ctx, sid: str, content) -> int:
             continue
         ctx.db.execute(f"INSERT OR REPLACE INTO c_{content.id} ({', '.join([*cols, 'is_dirty', 'is_deleted'])}) VALUES ({', '.join('?' * (len(cols) + 2))})", vals)
     for row in ctx.db.execute(f"SELECT * FROM c_{content.id} WHERE is_deleted=0 AND is_dirty=0").fetchall():
-        if dbm.key_of(content, row) not in seen_ids:
+        if dbm.key_of(content, row) not in seen_ids and not _ai_only(ctx, content, row):
             ctx.db.execute(f"UPDATE c_{content.id} SET is_deleted=1 WHERE {dbm.kwhere(content)}", dbm.kvals(content, row))
     ctx.db.commit()
     return ctx.db.execute(f"SELECT COUNT(*) FROM c_{content.id} WHERE is_deleted=0").fetchone()[0]

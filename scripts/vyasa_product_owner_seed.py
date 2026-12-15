@@ -144,6 +144,10 @@ def main() -> int:
     ctx.db.commit()
     shutil.copy2(root / "riddhi.sqlite", root / "riddhi.sqlite.before-vyasa-owners.bak")
     print(seed(ctx))
+    for t in ("virtual_employees", "role_templates", "workflows", "divisions"):  # Vyasa's studio is AI only: nothing goes to the sheet
+        ctx.db.execute(f"UPDATE c_{t} SET is_dirty=0 WHERE app=?", (APP,))
+    ctx.db.execute("UPDATE c_task_templates SET is_dirty=0 WHERE role_template_id IN (SELECT id FROM c_role_templates WHERE app=?)", (APP,))
+    ctx.db.commit()
     return 0
 
 
