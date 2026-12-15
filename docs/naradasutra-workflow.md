@@ -1,67 +1,89 @@
 # NaradaSutra: from idea to audience and back
 
-Source material, not an approved contract. Summary of market research, publishing, analysis and the team, for any agent or person to read.
+Source material, not an approved contract. Summary of market research, publishing, analysis and the team, for any agent or person to read. Updated 2026-12-16 to split division research (NaradaSutra) from project research (inside the project).
 
 **Status:** design only. Nothing in publishing is built.
 
 **Sources:** `planning/openspec/changes/naradasutra-creative-market`, `planning/openspec/changes/naradasutra-publishing-workflows` (design §9 for product teams), and the NaradaSutra repository `README.md`. Items marked *suggested* are additions, not in those sources.
 
-## 1. The journey
+## 1. Where work happens: two levels
+
+Research and planning run as Riddhi Yojana tasks: **multi-step, several AI employees each on one aspect, every task with a plan and a QA check**, like any other Yojana task. Samanvaya defines the workflows; NaradaSutra's team runs them.
+
+| Level | Where it runs | Scope | Started by |
+|---|---|---|---|
+| **A. Division research** (core) | NaradaSutra's own Yojana project | One division = genre × product (for example crime thriller × comics). Plus a **common** layer shared by all divisions | The owner or Marketing Director, once per division, refreshed when stale |
+| **B. Project work** | The project's own Yojana project (the plot, comic, film, game or audio project) | One work | The project, once it is approved and started, at each stage that needs it |
+
+NaradaSutra does **not** run project research itself. Its team does that work *inside the project*, using the plans from level A. Stages where a project asks for it (for example plot approved, comic started, film started, before release) are specified in the Samanvaya workflow for that project type, not in NaradaSutra.
 
 ```mermaid
-flowchart LR
-    subgraph Before[Before development]
-        M1[M?1 Market research<br>owner decides go, change, stop] --> M2[M?2 Definition and creative direction] --> M3[M?3 Platform requirements,<br>API, analytics, marketing tips]
+flowchart TD
+    subgraph A[A. Division research: NaradaSutra Yojana, per division and common]
+        direction LR
+        C1[Common creative plan<br>all divisions] --> C2[Division creative plan<br>genre x product]
+        C2 --> R1[Market research]
+        C2 --> R2[Publishing research<br>channels, formats, rules]
+        C2 --> R3[Promotion and marketing research]
+        R1 & R2 & R3 --> PL[Division publishing and marketing plan<br>plan + QA, owner approves]
     end
-    M3 --> DEV[Development<br>plot, comic, film, game, audio]
-    DEV --> W3[W3 Work intake]
-    W3 --> W1[W1 Genre x product direction]
-    W1 --> W4[W4 Release plan]
-    W4 --> W5[W5 Asset kit]
-    W5 --> W6[W6 Publish]
-    W6 --> W7[W7 Campaign]
-    W6 --> W9[W9 Retrospective]
-    W9 -. lessons as knowledge notes .-> W1
-    W9 -. lessons .-> M1
+    subgraph B[B. Project: project's own Yojana, NaradaSutra team works inside]
+        direction LR
+        P1[Project market research<br>at the stages Samanvaya names] --> P2[Release plan for this work]
+        P2 --> P3[Asset kit] --> P4[Publish] --> P5[Campaign]
+        P4 --> P6[Analysis and retrospective]
+    end
+    PL --> P1
+    P6 -. lessons as knowledge notes .-> A
 ```
 
-- **Human gate [H]** in every workflow. No model publishes, spends money or accepts a platform's terms.
-- Every workflow ends with **QA Lead sign-off**.
+- **Human gate [H]** in every workflow. No model publishes, spends money or accepts a platform's terms. Every workflow ends with **QA Lead sign-off**.
 - NaradaSutra asks Dhi to review at each stage so the product is in the right shape to publish. The Dhi review screen is planned, not built (`human-ai-handover-and-review`, `dhi-workflow-rollout` W-R1/W-R2).
-- W2 (channel rules review) repeats every 180 days. W8 (support setup) runs once.
+- Level A must be complete for a division before a project in it can plan a release. A missing or stale division plan blocks the project's release plan.
+- The old workflow ids still describe the steps: W1 direction, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers W1 and W2; level B covers W3 to W9.
 
-| Step | What it does | Output |
+### Level A tasks (division and common)
+
+| Task | Employees and aspects | Output |
 |---|---|---|
-| M?1 | Market research for the idea | owner decides go, change or stop |
-| M?2 | Definition and creative direction | direction for the product |
-| M?3 | Platform requirements, API and analytics availability, marketing tips from official pages | channel facts |
-| W3 Work intake | Read source project, record rating, rights, AI use, list missing files, **[H] confirm** | catalogue record |
-| W1 Direction | Check research freshness, research audience and comparables, write do and don't, check claims against sources, **[H] approve** | direction note |
-| W4 Release plan | Recommend channels, order windows, price and exclusivity, calendar, rights and policy check, **[H] approve** | plan |
-| W5 Asset kit | List assets per channel, draft copy, **[H] supply or approve media**, validate limits and spoilers | approved variants |
-| W6 Publish | Validate, **[H] publish** or run adapter, verify live, record URL | published posts |
-| W7 Campaign | Goal and audience, phases (announce, teaser, launch, after), content calendar, **[H] approve** | campaign |
-| W8 Support setup | Choose services, tiers and perks the studio can deliver, page copy, **[H] create accounts** | support plan |
-| W9 Retrospective | Import metrics, compare with goal, lessons as hypotheses, propose notes, **[H] activate** | notes for W1 and KathaSutra |
+| Common creative plan | Creative Strategist (rules for every division), Research Analyst (shared audience and policy facts), Rights and Policy Checker (rights, AI disclosure, rating), QA Lead | Studio-wide do and don't, hard limits |
+| Division creative plan | Research Analyst (audience, comparables, craft details), Creative Strategist (hook, tone, spoiler limit, do and don't), QA Lead | Direction note per genre × product |
+| Division market research | Research Analyst (what audience likes and dislikes, what the market wants now), Insights Analyst (comparable results) | Genre research notes with freshness date |
+| Division publishing research | Channel Planner (channels and windows), Rights and Policy Checker (platform rules, AI and content rules), Research Analyst (official pages, dated) | Verified channel entries, formats and limits |
+| Division promotion and marketing research | Creative Strategist (hooks), Copy and Asset Adapter (formats per channel), Community and Support Lead (support options) | Promotion options and do and don't |
+| Division publishing and marketing plan | Channel Planner, Product Owner, Rights and Policy Checker, QA Lead; **[H] owner approves** | Plan that projects in this division reuse |
+
+The exact split of tasks and employees is a proposal; Samanvaya defines the final steps.
+
+### Level B tasks (inside the project)
+
+| Stage (named in Samanvaya) | NaradaSutra team does | Output |
+|---|---|---|
+| Plot approved / project started | Project market research on top of the division research, with the owner's comment | Suggestions with reasons, plot notes with examples |
+| Comic, film, game or audio started | Same, for each area of that product (panels and pacing, scenes and casting, loop and progression, score and songs) | Suggestions and notes per area |
+| Ready to release | W3 intake, release plan from the division plan, asset kit, publish | Approved variants, published posts |
+| After release | Campaign, analysis, retrospective | Lessons proposed as notes for level A |
+
+The owner adapts the work in the project (KathaSutra and others). NaradaSutra never writes story data.
 
 ## 2. Market research
 
 ### What it checks and why
 
-**Genre research** (once per genre and release type, refreshed when stale)
+**Division research** (level A; per genre × product, plus common; refreshed when stale)
 - What the audience likes and dislikes.
 - Craft details that matter: crime thriller = the crime and its sequence; romance = the chemistry.
 - What the market wants now; comparable works and hooks.
 - A freshness date and a "refresh due" state (new, not built).
-- Why: no project redoes the same research. Stored as knowledge notes tagged to the genre, so every Karma app reads them.
+- Why: no project redoes the same research. Stored as knowledge notes tagged to the division, so every Karma app reads them.
 
-**Project research** (per plot, comic, film, game or audio project, on top of genre research)
+**Project research** (level B; inside the project, at the stages Samanvaya names)
 - Keyed by genre, release type (comic, novel, film-2d, film-3d, game-2d, game-3d, audio), the project, and the owner's comment (for example "focus on the Indian market", "the villain must stay male").
 - Checks every area of the product: story = character arc, relationship, crime detail; comic = panels, pacing, art style; audio = score, songs, ambience; game = loop, progression; film = scenes, casting.
 - Returns market suggestions with a reason and plot knowledge notes with examples from other works or real cases.
-- Why: the owner adapts the work in KathaSutra while it is still cheap to change. NaradaSutra reads KathaSutra data and never writes plot data.
+- Why: the owner adapts the work while it is still cheap to change.
 
-**Checks before it says "go"**
+**Checks before it says "go"** (both levels)
 - Owner's hard limits in the creative guideline. A suggestion that breaks one is refused (check is new, not built).
 - Audience, age, maturity rating, and which channels that removes.
 - Rights: music, voice, likeness, source material.
@@ -141,7 +163,7 @@ What it changes: lessons are proposed as knowledge notes and a human activates t
 ### Build order
 
 1. Catalogue and verified channels (W3, W2).
-2. Direction and plan (W1, W4).
+2. Division research and plan (level A), then release plan (W4).
 3. Asset kit and publish, manual only (W5, W6).
 4. Campaign, support setup, retrospective (W7, W8, W9).
 5. API adapters, YouTube first: draft, publish after approval, status, analytics. A platform stays manual until M?3 confirms from the official page that its API allows it.
