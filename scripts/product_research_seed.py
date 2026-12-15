@@ -81,12 +81,12 @@ def seed_workflows(sctx) -> int:
         put({"name": f"{insight.ADVICE} - {product}", "app": "naradasutra", "section": product, "kind": "other",
              "steps": [take(market, "Find comparable", "market"), take(creative, "Write the creative direction", "creative")],
              "inputSpec": "The options of a brainstorming.", "description": "Marketing and creative advice before an option is chosen."})
-    direction = next((w for w in flows if w["section"] == insight.TEAM_SECTION[insight.PLOT] and "marketing direction" in w["name"]), None)
+    direction = next((w for w in flows if w["section"] == insight.TEAM_SECTION[insight.PLOT] and "audience research" in w["name"]), None)
     if direction:
         put({"name": f"{insight.WORKFLOW} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": json.loads(direction["steps"]),
              "inputSpec": "The core idea, or the options of a brainstorming.", "description": "Market and creative research for the plot."})
         put({"name": f"{insight.ADVICE} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other",
-             "steps": [take(direction, "Research who the audience is", "audience"), take(direction, "Write the audience and the promise", "strategy")],
+             "steps": [take(direction, "Research who the audience is", "audience"), take(direction, "Find comparable works", "comparables")],
              "inputSpec": "The options of a brainstorming.", "description": "Market and creative research for the plot."})
     sctx.db.commit()
     return made

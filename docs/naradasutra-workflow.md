@@ -40,29 +40,32 @@ flowchart TD
 - **Human gate [H]** in every workflow. No model publishes, spends money or accepts a platform's terms. Every workflow ends with **QA Lead sign-off**.
 - NaradaSutra asks Dhi to review at each stage so the product is in the right shape to publish. The Dhi review screen is planned, not built (`human-ai-handover-and-review`, `dhi-workflow-rollout` W-R1/W-R2).
 - Level A must be complete for a division before a project in it can plan a release. A missing or stale division plan blocks the project's release plan.
-- The old workflow ids still describe the steps: W1 direction, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers W1, W2, D2, D3 and M?1 to M?3; level B covers W3 to W9.
+- The old workflow ids still describe the steps: R1 audience research, W2 channel review (every 180 days), W3 intake, W4 release plan, W5 asset kit, W6 publish, W7 campaign, W8 support setup, W9 retrospective. Level A covers R1, W2, D2, D3 and M?1 to M?3; level B covers W3 to W9.
 
 ### What is a workflow and what is not
 
-**Plans are already set; creating them is not a workflow.** The common creative plan and the division publishing and marketing plan exist (creative guideline, direction per division, release rules). Their workflows (D1, D4) were made on 2026-12-16 and switched off the same day.
+**Plans and creative data are already set; creating them is not a workflow.** The common creative plan, the division direction (hook, tone, do and don't, spoiler limit) and the division publishing and marketing plan exist. Workflows D1, D4 and W1 (direction writing) were switched off; W1's research part lives on as **R1**.
 
-**Workflows are for three kinds of work** (all exist in the studio, shown in Samanvaya):
+**Workflows are for these kinds of work** (all in the studio, shown in Samanvaya):
 
-| Work | Workflows | Steps | Section | Roles that do it |
-|---|---|---|---|---|
-| Marketing and publishing R&D | **M?1** market research, **M?2** definition, **M?3** platform requirements (each of 5 products); **W2** channel rules review | 30, 19, 22; 22 | product team; Publishing | `<P>` Research Lead, Audience, Comparables, Revenue, Format, Rights Analysts, Platform Specialist, Source Verifier, Critical Reviewer; Channel Rules Researcher, Rules Verifier, Release Critic |
-| Post-publishing analysis | **D3** analysis research (which metrics, fair comparisons, manual fallback); **W9** release retrospective | 17; 14 | Audience | Insights Analyst, Insights Lead, Audience Product Owner **[H]** |
-| Marketing, ad and promotion | **D2** promotion and marketing research; **W7** campaign; **W8** support setup | 25; 18; 13 | Audience | Campaign Planner, Community and Support Lead, Insights Analyst, Audience Product Owner **[H]** |
+| Work | Workflows | Steps | Section |
+|---|---|---|---|
+| Marketing and publishing R&D | **R1** genre and product audience research; **M?1** market research, **M?2** definition, **M?3** platform requirements (each of 5 products); **W2** channel rules review | 16; 30, 19, 22; 22 | Direction; product team; Publishing |
+| Post-publishing analysis | **D3** analysis research; **W9** release retrospective | 17; 14 | Audience |
+| Promotion without ads (first) | **D2** promotion research; **W10** promotion without paid ads: free social media, communities, collaborations, press and listings, search and store pages, free analytics, what to stop; **W7** campaign; **W8** support setup | 25; 29; 18; 13 | Audience |
+| Paid advertising (later) | **W11**: defined but **switched off** until the owner confirms in writing that a budget exists; starts with that confirmation, then estimates the return, designs one small test, checks the ad platform's rules, sets spend limits and stop rules; a person approves the spend | 14 | Audience |
 
-Release work for one project, also workflows (level B): **W3** intake, **W4** release plan, **W5** asset kit, **W6** publish and verify. **W1** (genre and product marketing direction, 30 steps) still exists as the division's direction workflow.
+Release work for one project, also workflows (level B): **W3** intake, **W4** release plan, **W5** asset kit, **W6** publish and verify.
+
+To start paid advertising: switch W11 on in Samanvaya (workflow status active) once the budget exists.
 
 ### How deep each workflow is
 
-Each stage follows the KathaSutra plot pattern: narrow specialist tasks (one aspect each), the lead's review of the stage, then for each aspect its own QA specialist (plain-code measure, genre benchmark, in-depth review), then the stage QA lead's sign-off, then a person decides. Every task has 3 or more skills (shared, role-specific, format or review skills). Checked in the live studio after the change: 38 active NaradaSutra workflows, no broken dependencies, no retired tasks.
+Each stage follows the KathaSutra plot pattern: narrow specialist tasks (one aspect each), the lead's review of the stage, then for each aspect its own QA specialist (plain-code measure, genre benchmark, in-depth review), then the stage QA lead's sign-off, then a person decides. Every task has 3 or more skills (shared, role-specific, format or review skills). Checked in the live studio after the change: 39 active NaradaSutra workflows (W11 off), no broken dependencies, no retired tasks.
 
 | Workflow | Steps | Workflow | Steps |
 |---|---|---|---|
-| W1 | 30 | W6 | 10 |
+| R1 | 16 | W6 | 10 |
 | W2 | 22 | W7 | 18 |
 | W3 | 11 | W8 | 13 |
 | W4 | 15 | W9 | 14 |

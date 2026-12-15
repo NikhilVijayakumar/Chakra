@@ -19,7 +19,8 @@ DIRECTORS = (("Production Head", "Coordinate delivery across all products with t
 WEB = {"Research audience and comparable works", "Collect each channel's current rules", "Choose the support services"}
 GENRES = ("Action-crime thriller", "Psychological thriller", "Romantic drama", "Romantic thriller")
 HUMAN, QA = True, "Quality assurance"
-DROPPED = ("D1", "D4")  # plan creation is not a workflow: the common creative plan and the division publishing and marketing plan are already set
+DROPPED = ("D1", "D4", "W1")  # plan and creative-direction creation is not a workflow: that data is already set (W1 became R1, research only)
+OFF = ("W11",)  # defined, switched off until a budget exists (paid advertising)
 CHECKING = ("Verifier", "Critic", "Reviewer", "Checker", "Operator")  # roles that check or are people: their steps get no QA specialist of their own
 REVIEW_OUT = "JSON review: a score from 0 to 10, strengths, and a list of problems each with the taskId, what is wrong and one concrete fix."
 OK = "Complete, uses only the given input and sourced facts; unknowns are said to be unknown; nothing invented."
@@ -253,7 +254,10 @@ def seed(ctx) -> dict:
         full = f"{fid} {name}"
         req = {"name": full, "app": APP, "section": section, "kind": kind, "steps": out_steps, "inputSpec": inp, "description": f"{name}. Each stage: the specialists, the lead's review, the QA specialist of each aspect "
                "(measure, genre benchmark, in-depth review), the QA lead's sign-off; then a person decides. A person does every step that publishes, spends, generates or approves."}
-        old = next((w for w in studio._rows(ctx, "workflows", app=APP, name=full) if w["status"] == "active"), None)
+        rows = studio._rows(ctx, "workflows", app=APP, name=full)
+        old = next((w for w in rows if w["status"] == "active"), None) or next(iter(rows), None)
+        if fid in OFF:
+            req["status"] = "inactive"
         made.append((workflows.workflow_update(ctx, {"workflowId": old["id"]} | req) if old else workflows.workflow_add(ctx, req))["workflow"]["id"])
         print(f"  {full}: {len(out_steps)} steps")
 
