@@ -320,7 +320,9 @@ def _flush(ctx, token: str) -> int:
             continue
         try:
             if by_mail:
-                ctx.mailer.send(active[person], "[Dhi] " + m["text"].split("\n")[0][:120], m["text"])
+                subject = dhi.say(ctx, "dhi-email-subject", headline=m["text"].split("\n", 1)[0][:120])
+                body = dhi.say(ctx, "dhi-email-body", message=m["text"])
+                ctx.mailer.send(active[person], " ".join(subject.splitlines())[:180], body)
             else:
                 body = {"chat_id": chats[person], "text": m["text"]}
                 if str(m["key"] or "").startswith(notices.RETRY_KEY):  # the project id sits between the purpose and the notice number
@@ -393,6 +395,10 @@ def run_schedules(ctx) -> list[str]:
 def tick(ctx, req: dict) -> dict:
     """One round: take link codes, run what is due, send what is queued. `{waitSeconds?}` waits that long for a code."""
     dhi.actor_of(ctx, req)
+    if not req.get("appId"):
+        from . import dhiapproval
+
+        dhiapproval.dispatch(ctx)
     token = _ready(ctx)
     if not net.track(ctx):  # nothing can be sent or read: the messages wait in the outbox
         return {"online": False, "received": 0, "ran": [], "sent": 0}

@@ -20,9 +20,7 @@ DEFAULT_HARNESS = "claude"  # what answers when none is chosen; the person picks
 APPROVAL_KEY = "approval:"  # the purpose of a message goes in its key, one bot per purpose later
 CHAT_KEY = "chat:"
 SPACE = "space:operations"  # a group chat: the Operations team; its director answers for it
-RULES = ("You are chatting with a person who runs the company. Answer only from your role and the data below; where the data does not say, say so and say what you would "
-         "need. Name the source of each fact. If you are asked to do something, say in a few lines how you would do it and what the person must approve; never say it is done "
-         "unless the data says so. Write in Markdown. When you need the person to approve or reject something, end your message with one block in exactly this form, "
+RULES = ("Never claim a change was made unless the data says so. When you need a person to approve or reject something, end the response with one block in exactly this form, "
          "and wait: a line `APPROVAL: <short title>` then the details in Markdown (what, why, the evidence with its sources, cost and time, what happens if rejected). "
          "The person answers with a button; do not ask them to type yes.")
 APPROVAL = re.compile(r"^APPROVAL:[ 	]*(.+)$", re.M)
@@ -97,7 +95,8 @@ def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dic
     to, group = _who(ctx, s, to_id)
     history = "\n".join(f"{'Person' if m['who'] == 'person' else m.get('from') or to['name']}: {m['text']}" for m in _thread(ctx, to_id)[-HISTORY - 1:-1])
     waiting = [f"- {i['what']}: {i['title']} ({i['project']})" for i in dhiwatch.items(ctx)[:8]]
-    user = "\n\n".join(x for x in (RULES, group, "Waiting on people in the apps:\n" + ("\n".join(waiting) or "- nothing"), "The chat so far:\n" + history if history else "", f"Person: {text}") if x)
+    guidance = dhipeople._advice(s, "chat")["text"]
+    user = "\n\n".join(x for x in (guidance, RULES, group, "Waiting on people in the apps:\n" + ("\n".join(waiting) or "- nothing"), "The chat so far:\n" + history if history else "", f"Person: {text}") if x)
     mark = {"harness": runtime, "from": to["name"]}
     try:
         reply = dhi.model_answer(ctx, runtime, model, dhipeople._persona(s, to, dhipeople._roles(s).get(to["role_template_id"], {})), user)

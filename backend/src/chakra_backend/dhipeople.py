@@ -136,9 +136,8 @@ def team(ctx, req: dict) -> dict:
 
 
 def advise(ctx, req: dict) -> dict:
-    """`{workflow, question, product?, harness?, model?, web?}`: start a Dhi workflow as tasks of its project (Riddhi, tracked in Yojana) and run it until it needs a person.
-    A finished run returns the proposed recommendation; a run that waits returns what it waits for (the owner decides in Dhi or on Telegram, then it goes on)."""
-    from . import dhirun  # dhirun uses this module's helpers
+    """Request authorization for a Dhi advisory workflow. The bot dispatches approved requests."""
+    from . import dhiapproval
     actor = dhi.actor_of(ctx, req)
     company = dhi.company_of(ctx, req, actor)
     scope = {company} if company else dhi.allowed(ctx, actor)
@@ -148,8 +147,7 @@ def advise(ctx, req: dict) -> dict:
     wf = next((w for w in studio._rows(s, "workflows") if w["app"] == APP and w["status"] == "active" and wanted in (w["id"], w["name"])), None)
     if not wf:
         raise ChakraError("not_found", f"no active Dhi workflow '{wanted}' (define it in Samanvaya, or run scripts/dhi_studio_seed.py)")
-    run = dhirun.start(s, req, wf, question, sorted(scope), actor, str(req.get("product") or ""))
-    return dhirun.advance(ctx, run["id"], req)
+    return dhiapproval.request(ctx, wf, question, sorted(scope), actor, req)
 
 
 def _changes(ctx, answer: str, rec: dict) -> dict:

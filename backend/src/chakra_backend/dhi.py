@@ -28,10 +28,10 @@ DOMAINS = ["plot", "novels", "comics", "audio", "films", "games", "developer_too
 # Default names hold "{company}", filled from CHAKRA_COMPANY_NAME (setting `company_name`). A name a person types is kept as typed.
 BRAND = "Bavans"
 GROUP = "{company} Group of Companies"
-_APPS = {"CO001": ["chitrakathasutra", "kathasutra", "naradasutra", "vani"]}  # whose virtual employees and projects each starts with
+_APPS = {"CO002": ["chakra", "arpana", "dhi", "kaala", "mula", "rita", "samanvaya", "smrithi", "vyasa", "yojana", "dristi", "vani", "naradasutra", "kathasutra", "chitrakathasutra"]}  # whose virtual employees and projects each starts with
 _COMPANIES = (  # what a new database starts with: name, description, product lines
     ("{company} Entertainment", "Stories and entertainment: novels, films, comics, games and audio.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"))),
-    ("{company} Software", "Developer tools.", (("Developer tools", "developer_tools"),)),
+    ("{company} Software Solution", "Software products and developer tools.", (("Developer tools", "developer_tools"),)),
 )
 
 

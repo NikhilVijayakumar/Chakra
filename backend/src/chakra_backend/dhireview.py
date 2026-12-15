@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from . import dhi, dhirun, handover, policy, reviewpoints, studio, studioprojects
+from . import dhi, dhiapproval, dhirun, handover, policy, reviewpoints, studio, studioprojects
 from .errors import ChakraError
 
 KEY = "review:"  # the purpose of the message goes in its key; the project and the task follow
@@ -35,8 +35,9 @@ def waiting(ctx) -> list[dict]:
 
 
 def listing(ctx, req: dict) -> dict:
-    dhi.actor_of(ctx, req)
-    return {"items": waiting(ctx)}
+    actor = dhi.actor_of(ctx, req)
+    director = dhiapproval.is_director(ctx, actor)
+    return {"items": (dhiapproval.waiting(ctx) if director else []) + waiting(ctx), "standing": dhiapproval.standing(ctx) if director else []}
 
 
 def _decide(ctx, actor: str, project_id: str, task_id: str, decision: str, comment: str) -> dict:
@@ -62,6 +63,11 @@ def _decide(ctx, actor: str, project_id: str, task_id: str, decision: str, comme
 def decide(ctx, req: dict) -> dict:
     """`{projectId, taskId, decision: approve|reject, comment?}`: a person decides. Only a person."""
     actor = dhi.actor_of(ctx, req, human=True)
+    if req.get("projectId") == dhiapproval.PROJECT and req.get("decision") == "stop_standing":
+        return dhiapproval.stop_standing(ctx, actor, str(req.get("taskId") or ""))
+    if req.get("projectId") == dhiapproval.PROJECT:
+        return dhiapproval.decide(ctx, actor, str(req.get("taskId") or ""), str(req.get("decision") or ""),
+                                  str(req.get("mode") or "ask_every_time"), dhi._text(req, "comment"))
     return _decide(ctx, actor, str(req.get("projectId") or ""), str(req.get("taskId") or ""), str(req.get("decision") or ""), dhi._text(req, "comment"))
 
 
@@ -73,6 +79,11 @@ def decide_by(ctx, person: str, project_id: str, task_id: str, decision: str) ->
 def announce(ctx) -> int:
     """Tell the directors, once per task, what waits for them. Returns how many tasks wait."""
     n = 0
+    directors = [actor for actor in dhi.employees(ctx) if dhiapproval.is_director(ctx, actor)]
+    for i in dhiapproval.waiting(ctx):
+        for actor in directors:
+            dhi.notify(ctx, actor, dhi.say(ctx, "dhi-workflow-start", title=i["title"]), f"workflow-start:{i['taskId']}:{actor}")
+        n += 1
     for i in waiting(ctx):
         work = "\n".join(f"- {w['title']}" for w in i["work"]) or "- (nothing yet)"
         if dhi.notify_all(ctx, f"{KEY}{i['projectId']}:{i['taskId']}", dhi.say(ctx, "dhi-review-waiting", project=i["project"], title=i["title"], objective=i["objective"], work=work)):

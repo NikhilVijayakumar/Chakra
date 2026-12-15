@@ -129,6 +129,10 @@ DEFAULTS = [
     ("view:workflow", "view", "workflow", {"kinds": ["step", "workflow", "template"], "rels": ["depends_on", "of", "uses"], "layout": "layers", "scope": "company"}),
     *((f"aspect:{a.lower().replace(' ', '-')}", "aspect", a, {}) for a in ASPECTS),
     # Dhi's messages to people (Telegram, mail): text with {placeholders}, edited here. dhi.say fills them.
+    ("notice:dhi-email-subject", "notice", "dhi-email-subject", {"text": "[Dhi] {headline}"}),
+    ("notice:dhi-email-body", "notice", "dhi-email-body", {"text": "{message}"}),
+    ("advice:chat", "advice", "chat", {"text": "You are chatting with a person who runs the company. Answer only from your role and the supplied data. Cite the source of each fact, state what is unknown, and explain what the director would need to approve. Write in Markdown."}),
+    ("notice:dhi-workflow-start", "notice", "dhi-workflow-start", {"text": "{title} needs approval to start. Open Dhi to review the scope and choose the approval mode."}),
     ("notice:dhi-hours-ask", "notice", "dhi-hours-ask", {"text": "{name}, how many hours will you work this week (Sun {week} to Sat {end})? Reply with a number, or enter it in Dhi. It is a plan, not a promise: part time is fine. Anything done outside our tools last week? Send /ext to log it, or reply none."}),
     ("notice:dhi-hours-reminder", "notice", "dhi-hours-reminder", {"text": "Reminder: {text}"}),
     ("notice:dhi-hours-recorded", "notice", "dhi-hours-recorded", {"text": "Recorded {hours} h for {name}, week of {week}. Send /hours again to change it."}),
