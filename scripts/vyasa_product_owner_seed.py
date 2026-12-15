@@ -88,8 +88,6 @@ WORKFLOWS = {
 
 def seed(ctx) -> dict:
     """`ctx` is a studio context (`studio.studio_ctx`). Returns what was added."""
-    if APP not in studio.known_apps(ctx):
-        raise ChakraError("validation_failed", "add the app 'Vyasa' to the sheet's App tab and sync first")
     div = next((d for d in studio._rows(ctx, "divisions") if d["app"] == APP and d["name"] == DIVISION and d["status"] == "active"), None)
     if div is None:
         raise ChakraError("validation_failed", f"the division '{DIVISION}' does not exist")
