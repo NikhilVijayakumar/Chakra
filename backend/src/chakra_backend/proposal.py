@@ -13,6 +13,7 @@ from .errors import ChakraError
 
 TITLE = "Project proposal: "
 CHANGE_TITLE = "Studio change: "  # a change to the AI employees' own setup (change.py)
+OPTIONS_TITLE = "Publishing options: "  # NaradaSutra publishing options of one division, decided option by option (publishingoptions.py)
 WORKFLOW_TITLE = "Workflow change: "  # a proposal to change a workflow (evolve.py) is decided the same way
 
 
@@ -103,7 +104,7 @@ def _proposal(sctx, ref: str):
     pid, _, tid = str(ref or "").partition(":")
     p = studioprojects._p(sctx, {"projectId": pid}, write=False)
     t = p.need("Backlog", tid, "proposal")
-    if not t["title"].startswith((TITLE, WORKFLOW_TITLE, CHANGE_TITLE)):
+    if not t["title"].startswith((TITLE, WORKFLOW_TITLE, CHANGE_TITLE, OPTIONS_TITLE)):
         raise ChakraError("validation_failed", "not a proposal")
     return p, t
 
@@ -124,9 +125,9 @@ def _decide(ctx, req: dict, verdict: str) -> tuple:
 def proposals(ctx, req: dict) -> dict:
     """Open plans waiting for a person, with what the approval screen needs: divisions, the default roles, the actions a role may allow, and the people."""
     sctx, cctx = handover._ctxs(ctx)
-    plans = [{"id": f"{r['id']}:{t['id']}", "aspect": r["name"], "kind": "workflow" if t["title"].startswith(WORKFLOW_TITLE) else "change" if t["title"].startswith(CHANGE_TITLE) else "project",
+    plans = [{"id": f"{r['id']}:{t['id']}", "aspect": r["name"], "kind": "options" if t["title"].startswith(OPTIONS_TITLE) else "workflow" if t["title"].startswith(WORKFLOW_TITLE) else "change" if t["title"].startswith(CHANGE_TITLE) else "project",
               "name": t["title"].split(": ", 1)[1], "plan": t["description"]}
-             for r in studio._rows(sctx, "studio_projects") for t in projects._rows(sctx, r["id"], "Backlog") if t["title"].startswith((TITLE, WORKFLOW_TITLE, CHANGE_TITLE)) and t["status"] != "done"]
+             for r in studio._rows(sctx, "studio_projects") for t in projects._rows(sctx, r["id"], "Backlog") if t["title"].startswith((TITLE, WORKFLOW_TITLE, CHANGE_TITLE, OPTIONS_TITLE)) and t["status"] != "done"]
     return {"proposals": plans, "divisions": [{"id": d["id"], "name": d["name"]} for d in studio._rows(sctx, "divisions")], "defaultRoles": _default_roles(cctx),
             "actions": list(policy.ACTIONS), "people": [{"id": i, "name": e.get("name", i)} for i, e in projects._employees(cctx).items()]}
 
