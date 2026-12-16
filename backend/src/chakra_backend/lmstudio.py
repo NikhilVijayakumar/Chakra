@@ -159,6 +159,7 @@ def run_task(ctx, req: dict) -> dict:
             raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering or holds several (name one, or set lmstudio_model)")
     timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
     brief = briefs.build(ctx, p, task, req, resolve_private=True)
+    emp_app = next((e["app"] for e in studio._rows(ctx, "virtual_employees") if e["id"] == task["assignee_id"]), "")
     private = brief.pop("privateInputs")
     if private:
         from urllib.parse import urlsplit
@@ -273,6 +274,10 @@ def run_task(ctx, req: dict) -> dict:
         artifact_inputs=brief.get("artifactInputs"))
     status = "done" if not findings else "blocked"  # done goes to review; blocked waits for the owner or another harness
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status, "output_ref": path}})
+    if not findings and emp_app == "vyasa":  # what the employee decided to create or record is carried out as that employee, under its role
+        from . import employeework
+
+        employeework.act(ctx, task["assignee_id"], p.id, task["id"], answer)
     if not findings:
         qa.close_feedback(ctx, task["id"])
     if not findings:  # the project remembers what was finished: the first lines of the answer, for the tasks that come after
