@@ -39,6 +39,12 @@ if (!process.env.CHAKRA_ENV_FILE) {
   const envFile = [join(bundledCli, '..', 'config', '.env'), devEnv].find((f) => f && existsSync(f))
   if (envFile) process.env.CHAKRA_ENV_FILE = envFile // connection.ts passes it on to the CLI session
 }
+// Apps' own backends read the data folder too, and inherit it from here: only that one setting is taken from the env file.
+const envFile = process.env.CHAKRA_ENV_FILE
+if (!process.env.CHAKRA_HOME && envFile && existsSync(envFile)) {
+  const home = /^\s*CHAKRA_HOME\s*=\s*(.*?)\s*$/m.exec(readFileSync(envFile, 'utf8'))?.[1].replace(/^(["'])(.*)\1$/, '$2')
+  if (home) process.env.CHAKRA_HOME = isAbsolute(home) || /^[A-Za-z]:[\\/]/.test(home) ? home : resolve(dirname(envFile), home)
+}
 const preload = join(__dirname, '../preload/index.js')
 
 prepareAppHost()
