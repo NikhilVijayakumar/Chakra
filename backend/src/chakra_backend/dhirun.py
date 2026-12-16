@@ -14,6 +14,7 @@ import json
 import re
 import time
 from datetime import date, timedelta
+from uuid import uuid4
 
 from . import dhi, dhipeople, evolve, handover, kickoff, lmstudio, planning, policy, projects, proposal, studio, studioprojects, workflows
 from .errors import ChakraError
@@ -75,7 +76,7 @@ def _row(p, tab: str, key: str, field: str, value: str, make) -> dict:
     return next((r for r in p.rows(tab) if str(r.get(field, "")).strip().lower() == value.lower()), None) or make()
 
 
-def start(ctx, req: dict, wf: dict, question: str, scope: list[str], actor: str, product: str = "") -> dict:
+def start(ctx, req: dict, wf: dict, question: str, scope: list[str], actor: str, product: str = "", *, approval_id: str = "") -> dict:
     """Make the run: its project, story and tasks in Riddhi, and its record in Dhi."""
     section = wf["section"]
     pid = ensure_project(ctx, req, section, product, actor)
@@ -96,13 +97,15 @@ def start(ctx, req: dict, wf: dict, question: str, scope: list[str], actor: str,
     for s in steps:
         t = templates[s["taskTemplateId"]]
         rec = {"assignee_id": who[s["key"]]["id"], "depends_on": [ids[d] for d in s["dependsOn"]], "item_id": item["id"], "inputs": PRIVATE, **workflows.overrides(s)}
+        if s.get("sheet"):
+            rec["review_sheet"] = s["sheet"]
+        if s.get("template"):
+            rec["output_template"] = s["template"]
+            rec["output_schema"] = evolve.with_template(ctx, rec.get("output_schema") or t["output_schema"], s["template"])
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"]
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
-    rule = planning.rule(ctx, section)
-    if rule.get("backlog") and len({s.get("stage") or templates[s["taskTemplateId"]].get("stage", "") for s in steps}) > 1:  # Policy `planning`: this section plans a backlog first
-        kickoff.begin(sc, base, studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"], question)
     run = dhi.save(ctx, KIND, rid, {"workflow": wf["name"], "workflow_id": wf["id"], "section": section, "question": question, "scope": scope, "project_id": pid, "item_id": item["id"],
-                                    "tasks": ids, "outputs": {}, "status": "running", "recommendation": "", "settings": {k: req[k] for k in ("harness", "model", "web") if k in req}}, actor, "run-start")
+                                    "tasks": ids, "outputs": {}, "status": "running", "approval_id": approval_id, "evidence_project": req.get("evidence_project", ""), "recommendation": "", "settings": {k: req[k] for k in ("harness", "model", "web") if k in req}}, actor, "run-start")
     return run
 
 
@@ -117,19 +120,44 @@ def _stage_names(ctx) -> dict[str, str]:
 def _final(ctx, steps: list[dict], templates: dict, human: set[str], section: str) -> str:
     """The step whose answer is the recommendation: the last work step of the result stage (Policy `planning`), else the last that is not a review."""
     names, want = _stage_names(ctx), str(planning.rule(ctx, section).get("result_stage") or "")
-    work = [x for x in steps if x["key"] not in human and templates[x["taskTemplateId"]]["kind"] != "review"]
+    work = [x for x in steps if x["key"] not in human and templates[x["taskTemplateId"]]["kind"] not in {"review", "audit"}]
     staged = [x for x in work if names.get(x.get("stage") or next(iter(studio._split(templates[x["taskTemplateId"]]["stage"])), "")) == want]
     return (staged or work or steps)[-1]["key"]
 
 
 def advance(ctx, rid: str, req: dict) -> dict:
-    """Run what is ready, until the next step that waits for a person or nothing is left. Returns the recommendation when the run is finished."""
+    """Advance a run from one service, reviewer or recovery process at a time."""
+    db = dhi.db(ctx)
+    token = uuid4().hex
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS advisory_run_leases (run_id TEXT PRIMARY KEY, token TEXT NOT NULL, expires_at REAL NOT NULL)")
+        now = time.time()
+        changed = db.execute("""INSERT INTO advisory_run_leases VALUES (?,?,?)
+            ON CONFLICT(run_id) DO UPDATE SET token=excluded.token, expires_at=excluded.expires_at
+            WHERE advisory_run_leases.expires_at<=?""", (rid, token, now + 3600, now)).rowcount
+    if not changed:
+        return {"run": {"id": rid, "status": "running"}}
+    try:
+        return _advance(ctx, rid, req, token)
+    finally:
+        with db:
+            db.execute("DELETE FROM advisory_run_leases WHERE run_id=? AND token=?", (rid, token))
+
+
+def _advance(ctx, rid: str, req: dict, token: str) -> dict:
+    """Run what is ready, stopping when human review or an execution failure needs attention."""
     run = dhi.get(ctx, KIND, rid)
     if run["status"] == "finished":
         return {"run": run}
     base = _base(req) | {"projectId": run["project_id"]}
     s = studio.studio_ctx(ctx)
     wf = studio._get(s, "workflows", run["workflow_id"], "workflow")
+    if approval_id := run.get("approval_id"):
+        from . import dhiapproval
+
+        record = dhiapproval._db(ctx).execute("SELECT request,fingerprint FROM workflow_approvals WHERE id=?", (approval_id,)).fetchone()
+        if record and dhiapproval._fingerprint(s, wf, json.loads(record["request"])) != record["fingerprint"]:
+            raise ChakraError("validation_failed", "The approved workflow or tool scope changed. Request authorization for the current definition.")
     steps = json.loads(wf["steps"])
     templates = {t["id"]: t for t in studio._rows(s, "task_templates")}
     roles = dhipeople._roles(s)
@@ -142,9 +170,20 @@ def advance(ctx, rid: str, req: dict) -> dict:
     settings = run.get("settings") or {}
     final_format = next((t["output_schema"] for x in steps if x["key"] == final and "JSON" in (t := templates[x["taskTemplateId"]])["output_schema"]), dhipeople._advice(s, "format")["text"])
     data = dhi._snapshot(ctx, dhipeople._areas(s, run["section"]), set(run["scope"]))
+    if run.get("evidence_project"):
+        from . import dhievidence
+
+        observed = dhievidence.gather(ctx, run["evidence_project"], run["scope"], run["section"])
+        data += "\n\n### Project evidence\n" + json.dumps(observed, ensure_ascii=False)
     waiting = []
     progress = True
     while progress:
+        db = dhi.db(ctx)
+        with db:
+            changed = db.execute("UPDATE advisory_run_leases SET expires_at=? WHERE run_id=? AND token=?",
+                                 (time.time() + 3600, rid, token)).rowcount
+        if not changed:
+            raise ChakraError("validation_failed", "Another worker recovered this advisory run.")
         progress = False
         tasks = {t["id"]: t for t in p.rows("Backlog")}
         for pt in tasks.values():  # the backlog planning (brainstorm, milestones, epics, stories) runs as the project's own planning tasks, as in every other app
@@ -176,7 +215,8 @@ def advance(ctx, rid: str, req: dict) -> dict:
             user = "\n\n".join(y for y in (
                 f"Today is {date.today()}.", f"# Company data\n{data}", f"# Colleagues' work\n{upstream}" if upstream else "", f"# Question\n{run['question']}",
                 f"# Evidence\n{evidence}" if evidence else "", "# The owner's comments on your earlier answer; answer them\n" + "\n".join(f"- {n}" for n in notes) if notes else "",
-                f"# Your task\n{x.get('title') or t['title']}: {x.get('objective') or t['objective']}", final_format if x["key"] == final else "") if y)
+                f"# Your task\n{x.get('title') or t['title']}: {x.get('objective') or t['objective']}",
+                f"# Output structure\n{task['output_schema']}" if x.get("template") else "", final_format if x["key"] == final else "") if y)
             studioprojects.task_update(s, base | {"taskId": task["id"], "record": {"status": "doing"}})
             began = time.time()
             try:
@@ -194,7 +234,7 @@ def advance(ctx, rid: str, req: dict) -> dict:
     tasks = {t["id"]: t for t in p.rows("Backlog")}
     run = dhi.get(ctx, KIND, rid) | {"outputs": outputs}
     if any(t["status"] != "done" for t in (tasks[i] for i in ids.values())):
-        dhi.save(ctx, KIND, rid, run, "run", "waiting")
+        dhi.save(ctx, KIND, rid, run | {"waiting": waiting}, "run", "waiting")
         return {"run": {k: v for k, v in run.items() if k != "outputs"}, "waiting": waiting}
     return _finish(ctx, s, rid, run, steps, templates, final, emps, outputs, set(run["scope"]))
 
@@ -223,6 +263,13 @@ def carry_on(ctx, req: dict | None = None) -> list[str]:
     went = []
     for r in dhi.rows(ctx, KIND):
         if r["status"] == "running":
+            p = studioprojects._p(studio.studio_ctx(ctx), {"projectId": r["project_id"]}, write=False)
+            rows = {t["id"]: t for t in p.rows("Backlog")}
+            if any(rows.get(task, {}).get("status") in {"todo", "waiting_on_human", "doing"} for task in r.get("waiting", [])):
+                continue
+            active = {rows[task]["status"] for task in r["tasks"].values() if task in rows}
+            if active & {"doing", "blocked"}:
+                continue
             try:
                 advance(ctx, r["id"], req or {})
                 went.append(r["id"])

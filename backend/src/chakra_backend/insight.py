@@ -281,8 +281,13 @@ def research_start(ctx, req: dict) -> dict:
     if source:
         # ponytail: the documents are cut to what a task can carry; hand them over as files when stories outgrow it
         brief += "".join(f"\n\n--- {source['name']}: {d['title']} ---\n{d['content']}" for d in _documents(sctx, actor, source["id"]))
-    made = workflows.project_start(sctx, {"actorId": actor, "divisionId": team["id"], "workflowId": flow["id"], "name": name[:80], "inputs": brief[:workflows.MAX_INPUT]})
-    sctx.db.execute("INSERT INTO insight_research VALUES (?,?,?,?,?)", (made["projectId"], division["id"], source["id"] if source else "", _today().isoformat(), actor))
+    link = (division["id"], source["id"] if source else "", _today().isoformat(), actor)
+    caller = {k: req[k] for k in ("appId", "dataSource", "company") if k in req}
+    made = workflows.project_start(sctx, caller | {"actorId": actor, "divisionId": team["id"], "workflowId": flow["id"],
+                                                   "name": name[:80], "inputs": brief[:workflows.MAX_INPUT]}, research_link=link)
+    if "approval" in made:
+        return made
+    sctx.db.execute("INSERT INTO insight_research VALUES (?,?,?,?,?)", (made["projectId"], *link))
     sctx.db.commit()
     return {"projectId": made["projectId"]}
 

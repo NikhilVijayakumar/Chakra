@@ -35,9 +35,11 @@ Samanvaya SHALL expose the active Dhi workflows, task and role templates, planni
 
 ### Requirement: Dhi reports impact using provenance
 
-Dhi SHALL show direct and indirect effects using approved artifact version links and identify missing evidence. The analysis SHALL preserve company access boundaries and require authorized product work before applying rework. Use Chakra's existing graph and run evidence. [Shared data](../../../../../../knowledge/concepts/app-registry-and-shared-data.md) · [CLI contract](../../../../../../backend/knowledge/concepts/cli-contract.md) · [Host IPC](../../../../../../frontend/knowledge/concepts/library-surface.md)
+Dhi SHALL use Chakra’s graph and run evidence to show direct and indirect effects from approved artifact versions, within the viewer’s company access. It SHALL identify missing evidence and require authorization before applying rework.
 
 #### Scenario: An upstream plot changes after handoff
 
 - **WHEN** a director compares two approved artifact versions
 - **THEN** Dhi shows the affected open and completed work separately and identifies missing provenance
+
+[Shared data](../../../../../../knowledge/concepts/app-registry-and-shared-data.md) · [CLI contract](../../../../../../backend/knowledge/concepts/cli-contract.md) · [Host IPC](../../../../../../frontend/knowledge/concepts/library-surface.md)

@@ -7,6 +7,14 @@
 - [x] Add Samanvaya Policy defaults for chat guidance, workflow approval reminders, and email subjects and bodies.
 - [x] Build/typecheck the Dhi renderer and smoke-check first approval, non-director rejection, single dispatch and revocation with in-memory SQLite and a stub runner. No live execution or migration was performed.
 
+## Verification on database copies
+
+- Manual project start, import and story-run entry points, repository work, and the new `product_work` schedule action share the director ledger. The known Samanvaya, Yojana and Vyasa callers handle pending approvals and passed typechecking. Verify any other deployed clients before activation.
+- Your Reviews shows dispatch states. A recorded advisory run can be reconciled after restart. Reminder preparation has bounded retries. Interrupted product dispatch without a confirmed result remains visible for reconciliation. The source binds execution to the request, app, companies and current definition. Runtime resource enforcement and standing grant changes are still open.
+- Copied databases had two eligible directors. A plot start waited for authorization, rejected a second decision and created one project with 159 workflow tasks. A synthetic story record tested version acceptance and a separately approved novel start. A later approved version triggered the scoped handoff impact report. This used synthetic creative output and did not run the full model or timed reviewer path.
+- The seed took the copied studio from eight Dhi workflows to 17. Thirteen had substantial phases. Rerunning and reopening preserved IDs and definitions. Nine new advisory definitions accept evidence in their brief. The owning-app evidence integrations are still listed below.
+- Smriti skipped workflow approval, link, inbox and outbox rows for the Dhi database. A synthetic round-trip retained ordinary Dhi records and restored these four tables empty.
+
 ## 2. Finish authorization and recovery
 
 - [x] Gate configured advisory and reminder schedules. Request approval and advance the schedule clock in one SQLite transaction. Recheck a schedule before dispatch and queue local work before trying the transport. Smoke-checked reminder approval, stale occurrence rejection, one-time reuse, and no dispatch after pausing the schedule with in-memory SQLite.
@@ -14,7 +22,7 @@
 - [ ] Apply the shared gate to manual and scheduled product starts and entry points that can bypass the Dhi office. Keep existing task review and creative acceptance separate.
 - [ ] Reconcile interrupted dispatch and report queue, expiry, stale definition and retry state in Dhi. Enforce approved resource, company and tool boundaries, including a change to an existing grant. Keep failed schedule requests visible with a bounded retry policy.
 - [ ] Verify display and authority from Dhi and Telegram. Add safe Telegram start decisions only when the director can inspect the scope, or keep first approval in Dhi. Prove one human decision wins on competing requests and on restart.
-- [ ] Check what Dhi private fields Smriti exports and apply the intended backup rules for new approval records and notification content before enabling unattended operation.
+- [x] Add and verify the Smriti rules for new workflow approval records and notification content. Apply the updated backup tooling before enabling unattended operation.
 
 ## 3. Complete Samanvaya definitions in pilot order
 

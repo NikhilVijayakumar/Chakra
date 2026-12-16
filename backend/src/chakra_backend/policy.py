@@ -34,6 +34,9 @@ DEFAULTS = [
         {"text": "Could it be used as it is?", "type": "bool"},
         {"text": "Overall quality", "type": "choice", "options": ["poor", "fair", "good", "excellent"]},
         {"text": "What should change first?", "type": "text"}]}),
+    ("template:dhi-evidence-notes", "template", "Dhi evidence notes", {"sections": [
+        {"heading": "Findings and source references", "slot": True}, {"heading": "Missing evidence", "slot": True},
+        {"heading": "Implications for the decision", "slot": True}]}),
     ("difficulty:weights", "difficulty", "weights", {"failed": 40, "retry": 20, "cutOff": 15, "warning": 5, "confusion": 5, "hard": 50}),
     ("checklist:brainstorm", "checklist", "brainstorming", {"match": {"titleHas": ["brainstorm", "ideate"]}, "suggest": "Add a brainstorming step before the plan, so the ideas are consolidated first."}),
     ("checklist:plan", "checklist", "planning", {"match": {"titleHas": ["plan"]}, "suggest": "Add a planning step that follows the plan template."}),
@@ -158,7 +161,7 @@ DEFAULTS = [
         "The Pitch stage creates it (premise, protagonist, central pressure, stakes) and every later stage builds on what the earlier stages wrote. "
         "Where an instruction says to use only the input and invent nothing, read it so: inventing this story is the task; add nothing that contradicts what earlier stages wrote."}),
     # the common project of each Dhi section, by code name (renamed later in Yojana): it holds the recurring work in Riddhi and in Dharma
-    *((f"planning:{s}", "planning", s, {"project": f"DHI-{s.upper()}"}) for s in ("strategy", "commercial", "operations", "technology", "finance", "legal", "funding")),
+    *((f"planning:{s}", "planning", s, {"project": f"DHI-{s.upper()}", "backlog": False}) for s in ("strategy", "commercial", "operations", "technology", "finance", "legal", "funding")),
     # Dhi: what its advisors may read, what they are told, and the checks that run by themselves. Edited here; dhipeople.py and dhi.py only read them.
     ("access:default", "access", "default", {"areas": ["company"]}),  # a section with no row of its own reads the company profile only
     ("access:strategy", "access", "strategy", {"areas": ["company", "strategy", "operations", "intelligence"]}),
@@ -277,9 +280,13 @@ def check(db, kind: str, data: dict) -> None:
         raise ChakraError("validation_failed", "an access row needs `areas`, a list of Dhi data areas")
     if kind == "advice" and not (str(data.get("text") or data.get("role") or "").strip()):
         raise ChakraError("validation_failed", "an advice row needs `text` (charter, format) or `role` (reviewer)")
-    if kind == "schedule" and (data.get("action") not in ("remind", "advise") or data.get("frequency") not in ("daily", "weekly", "monthly", "quarterly", "annually")
+    if kind == "schedule" and data.get("action") == "product_work" and not all(
+        isinstance(data.get(key), str) and data[key].strip() for key in ("workflow", "projectId")
+    ):
+        raise ChakraError("validation_failed", "scheduled product work needs a workflow ID and an existing studio project ID")
+    if kind == "schedule" and (data.get("action") not in ("remind", "advise", "product_work") or data.get("frequency") not in ("daily", "weekly", "monthly", "quarterly", "annually")
                                or (data.get("action") == "advise" and not data.get("workflow"))):
-        raise ChakraError("validation_failed", "a schedule needs a frequency, an action of remind or advise, and for advise a workflow defined in Samanvaya")
+        raise ChakraError("validation_failed", "a schedule needs a frequency and an action of remind, advise or product_work; advise needs a Samanvaya workflow")
     if kind == "checklist" and not isinstance(data.get("match"), dict):
         raise ChakraError("validation_failed", "a checklist item needs `match` (titleHas, roleHas or stage words) and a `suggest` text")
 

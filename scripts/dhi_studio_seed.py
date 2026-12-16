@@ -60,6 +60,29 @@ WORKFLOWS = {
 }
 
 
+# Additional advisory definitions from the Dhi workflow guide. Each brief names the evidence the director or owning app must supply.
+ROLLOUT = {
+    "Product and genre selection": ("Strategy", "Market Opportunity Analyst", "generate", "W-P2",
+        "Compare unbuilt product and genre pairs using NaradaSutra audience research or Vyasa repository evidence, approved upstream work, cost and human review capacity. Rank options and state which evidence would change the ranking."),
+    "Division development plan": ("Operations", "Capacity Planner", "generate", "W-D1",
+        "Use the selected division, its workflow, approved upstream artifacts and named human availability. Propose milestones, owners, estimates, review checkpoints and a dependency chain. Identify missing approvals and capacity shortfalls."),
+    "Upstream acceptance check": ("Operations", "Delivery Coordinator", "other", "W-D2",
+        "Use the given project IDs, dependency graph and artifact reviews. List blocked downstream steps with the precise missing upstream version or decision. Distinguish completion from acceptance and state which dependencies remain unverified."),
+    "Daily progress and blocker check": ("Operations", "Delivery Coordinator", "other", "W-O1",
+        "List overdue commitments, blocked work and work waiting on human review using the project tracking evidence. Give each intervention a responsible person and its related project or task ID."),
+    "External work evidence review": ("Technology", "Technology Evaluator", "other", "W-X1",
+        "For external work records supplied by the director, map each entry to a tracked project or division. Identify what was accepted or remains outside, the time and tool evidence, and what is missing for a comparison."),
+    "Division progress report": ("Operations", "Delivery Coordinator", "other", "W-V1",
+        "Summarize accepted outputs, pending reviews, blockers and outside work for the given division. Cite project, task or artifact references and report task counts alongside accepted deliverables."),
+    "Release readiness review": ("Commercial", "Marketing Analyst", "generate", "W-R1",
+        "Review a division's accepted release candidate, NaradaSutra release plan and publishing checklist, channel assets, budget approval, and licence evidence. Identify open holds and the publication decision still needed."),
+    "Release retrospective": ("Commercial", "Audience Analyst", "generate", "W-R2",
+        "Use the NaradaSutra retrospective, launch dates, actual costs, hours, audience outcomes and commercial results. Compare the plan with actuals, label missing measurements and propose follow-up owners."),
+    "AI employee performance review": ("Technology", "Technology Evaluator", "generate", "W-H1",
+        "Use the supplied HR report, accepted outputs, audit results, costs, feedback and human time for the named employee. Give evidence and sample sizes for each finding and propose one testable improvement."),
+}
+
+
 def seed(ctx) -> None:
     """`ctx` is a studio context (`studio.studio_ctx`)."""
     if APP not in studio.known_apps(ctx):
@@ -106,6 +129,19 @@ def seed(ctx) -> None:
             steps.append({"key": "ceo", "taskTemplateId": task(CEO[0], "Executive recommendation", "Weigh the recommendation against company direction and capacity."), "dependsOn": ["lead"]})
         steps.append({"key": "review", "taskTemplateId": task(REVIEWER[0], "Independent review", REVIEWER[2], "review"), "dependsOn": [steps[-1]["key"]]})
         workflows.workflow_add(ctx, {"name": name, "app": APP, "section": section, "steps": steps, "inputSpec": "The question to answer.", "description": f"{section} advice for the directors."})
+    for name, (section, specialist, kind, code, objective) in ROLLOUT.items():
+        if name in existing:
+            continue
+        lead = DIVISIONS[section][0]
+        gather = task(specialist, f"Gather evidence for {name.lower()}", objective)
+        result = task(lead, f"Prepare the {name.lower()}", objective + " Cite evidence, state unknowns and identify the director decision required.")
+        review = task(REVIEWER[0], "Independent review", REVIEWER[2], "review")
+        steps = [{"key": "s0", "taskTemplateId": gather, "dependsOn": [], "template": "Dhi evidence notes"},
+                 {"key": "lead", "taskTemplateId": result, "dependsOn": ["s0"]},
+                 {"key": "review", "taskTemplateId": review, "dependsOn": ["lead"]}]
+        workflows.workflow_add(ctx, {"name": name, "app": APP, "section": section, "kind": kind, "steps": steps,
+                                     "inputSpec": "Provide the company, target IDs and current evidence referenced in the brief.",
+                                     "description": f"{code}. {objective}"})
     ctx.db.commit()
 
 

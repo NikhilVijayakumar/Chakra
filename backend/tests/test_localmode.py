@@ -32,7 +32,6 @@ def test_without_sign_in_one_local_person_has_the_installed_apps(env, monkeypatc
     assert env.call("auth", "login", {"email": "local@localhost", "password": "x", "appId": apps[0]["id"]})["error"]["code"] == "invalid_credentials"
 
 
-def test_a_companys_data_is_never_opened_without_a_password(synced, monkeypatch):
+def test_sign_in_off_works_on_a_data_folder_that_has_people(synced, monkeypatch):
     monkeypatch.setenv("CHAKRA_LOGIN", "off")
-    assert synced.call("auth", "local", {"appName": "Chakra"})["error"]["code"] == "forbidden"
-    assert synced.call("app", "list", {"appName": "App One", "employeeId": "e1"})["error"]["code"] == "forbidden"
+    assert synced.call("auth", "local", {"appName": "Chakra"})["data"]["user"]["id"] == "LOCAL"

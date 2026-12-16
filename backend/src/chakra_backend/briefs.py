@@ -125,7 +125,7 @@ def _plans_of(p, task: dict) -> list[dict]:
     return list(found.values())
 
 
-def build(ctx, p, task: dict, req: dict) -> dict:
+def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
     """The brief for `task` (a backlog row of project `p`)."""
     emp_id = task["assignee_id"]
     if not emp_id:
@@ -143,9 +143,16 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     values = {"genre": pack["name"], "role": role["name"], "department": emp["department"], "name": emp["name"], **(req.get("variables") or {})}
     left: set = set()
     parts = {}
+    private = {}
     for key in ("objective", "inputs", "output_schema", "acceptance"):
         parts[key], miss = _fill(task.get(key, ""), values)
         left |= miss
+    if resolve_private:
+        from . import dhiproduct
+
+        parts["inputs"], private = dhiproduct.resolve_input(ctx, p.id, p.actor, parts["inputs"])
+        if private:
+            parts["inputs"] += "\n\nUse the private brief for the task. Keep its source text out of the output and shared work notes."
     if task.get("kind", "").startswith("brainstorm_") and task["kind"] not in ("brainstorm_ideate", "brainstorm_consolidate"):
         session = vfs.read_json(ctx, f"projects/{p.id}/brainstorming/{task['plan_for']}.json", {})
         if session.get("humanFeedback"):
@@ -159,12 +166,20 @@ def build(ctx, p, task: dict, req: dict) -> dict:
 
     # a check is made against the plan the checked work was done from; the plan goes first
     earlier = []
+    artifact_inputs = []
+    artifact_base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
+
+    def take_artifact(source):
+        artifact = studioprojects.artifact_read(ctx, artifact_base | {"path": source["output_ref"]}, include_version=True)
+        artifact_inputs.append({"path": artifact["path"], "version": artifact["version"], "taskId": source["id"]})
+        return artifact["content"]
+
     plans = _plans_of(p, task) if kind_of in CHECKS else []
     if plans:
         parts["objective"] += ("\n\nCheck the work against its plan (given first below): name every point of the plan that the work missed or contradicts, "
                                "as a problem of the task that did it.")
     for plan in plans:
-        text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": plan["output_ref"]})["content"]
+        text = take_artifact(plan)
         earlier.append([f"The plan to check against: {plan['title']}", text])
 
     # earlier work this task builds on: the saved output of each dependency
@@ -173,7 +188,7 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         if not dep.get("output_ref"):
             warnings.append(f"dependency {dep_id} ({dep['title']}) has no output yet")
             continue
-        text = studioprojects.artifact_read(ctx, {**{k: req[k] for k in ("appId", "actorId") if k in req}, "projectId": p.id, "path": dep["output_ref"]})["content"]
+        text = take_artifact(dep)
         earlier.append([f"{dep['title']} ({dep['output_ref']})", text])
 
     info = evolve.task_info(ctx, p, task)  # the upstream map and what the template's tools fetch from the project
@@ -265,6 +280,7 @@ def build(ctx, p, task: dict, req: dict) -> dict:
     if over > 0 and earlier:  # the finished work is cut first, evenly
         share = max(0, sum(len(t) for _, t in earlier) - over) // len(earlier)
         earlier = [[n, _cut(t, share)] for n, t in earlier]
+        artifact_inputs = [ref | {"truncated": True} for ref in artifact_inputs] if share else []
         warnings.append("earlier work was cut to fit the context")
         usr_t = user(earlier)
         over = len(sys_t) + len(usr_t) - limit
@@ -277,7 +293,7 @@ def build(ctx, p, task: dict, req: dict) -> dict:
         raise ChakraError("validation_failed", f"task {task['id']} does not fit the {limit // CHARS_PER_TOKEN + ANSWER_TOKENS}-token context even after cutting; split it into smaller tasks")
     return {"system": sys_t, "user": usr_t, "schema": parts["output_schema"], "tools": (tpl["tools"] if tpl else ""),
             "skills": [{"id": s[2], "name": s[0], "chars": len(s[1])} for s in skill_texts], "tokensEstimate": (len(sys_t) + len(usr_t)) // CHARS_PER_TOKEN,
-            "promptVersion": hashlib.sha256((sys_t + "\0" + usr_t).encode()).hexdigest()[:12], "warnings": warnings,
+            "artifactInputs": artifact_inputs, "privateInputs": private, "promptVersion": hashlib.sha256((sys_t + "\0" + usr_t).encode()).hexdigest()[:12], "warnings": warnings,
             "sections": sections, "contextTokens": limit // CHARS_PER_TOKEN + ANSWER_TOKENS, "answerTokens": ANSWER_TOKENS,
             "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]}, "taskTemplateId": task.get("task_template_id", "")}
 

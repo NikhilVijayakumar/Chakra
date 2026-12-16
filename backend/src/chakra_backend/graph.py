@@ -275,6 +275,97 @@ def _latest(db, project: str) -> dict[str, tuple[int, str, int]]:
     return out
 
 
+def _story_impact(ctx, req, project, reviews):
+    from . import appfeatures, dhi, dhiproduct, story
+
+    if not req.get("appId") or studio.app_slug(ctx, req["appId"]) != "dhi":
+        return []
+    actor = dhi.actor_of(ctx, req, human=True)
+    app = appfeatures.resolve_app(ctx, {"appName": dhi.APP_NAME})
+    appfeatures.require_user_access(ctx, app, actor)
+    visible = dhi.allowed(ctx, actor)
+    s = studio.studio_ctx(ctx)
+
+    def company_scope(project_id):
+        approval = dhiproduct.approved_project(s, project_id)
+        return set(json.loads(approval["request"])["scope"]) if approval else None
+
+    scope = company_scope(project)
+    if scope is None or not scope <= visible:
+        return []
+    producer = next((r for r in studio._rows(s, "studio_projects") if r["id"] == project), None)
+    if producer is None:
+        return []
+    app = studio._get(s, "divisions", producer["division_id"], "division")["app"]
+    frozen = {entry["id"]: entry for entry in story._stories(s, app) if entry["projectId"] == project}
+    if not frozen:
+        return []
+    decisions = {}
+    for review in reviews:
+        version = str(review.get("version") or "")
+        if review.get("artifact_path") and version.isdigit():
+            decisions[(review["artifact_path"], int(version))] = review["verdict"]
+    updated = {}
+    for story_id, entry in frozen.items():
+        for ref in entry.get("sources", []):
+            if not ref["approved"]:
+                continue
+            path, version = ref["path"], ref["version"]
+            later = [v for (p, v), verdict in decisions.items() if p == path and v > version and verdict == "approved"]
+            if later:
+                updated.setdefault(story_id, []).append({"path": path, "usedVersion": version, "approvedVersion": max(later)})
+    if not updated:
+        return []
+    projects_by_id = {r["id"]: r for r in studio._rows(s, "studio_projects")}
+    affected = []
+    for record in s.db.execute("SELECT path,body FROM docs WHERE path LIKE 'projects/%/story.json' AND is_deleted=0"):
+        downstream = record["path"].split("/")[1]
+        item = projects_by_id.get(downstream)
+        if item is None:
+            continue
+        linked = json.loads(record["body"])["storyId"]
+        if linked not in updated or studio._get(s, "divisions", item["division_id"], "division")["app"] != app:
+            continue
+        downstream_scope = company_scope(downstream)
+        if downstream_scope is not None and downstream_scope <= visible:
+            affected.append({"projectId": downstream, "name": item["name"], "storyId": linked, "inputs": updated[linked]})
+    return sorted(affected, key=lambda r: r["name"].casefold())
+
+
+def _version_impact(g, tasks, references, reviews, available):
+    approved = defaultdict(set)
+    rejected = set()
+    for review in reviews:
+        path = review.get("artifact_path")
+        version = str(review.get("version") or "")
+        if path and version.isdigit() and (path in available and int(version) <= available[path][0]):
+            key = (path, int(version))
+            if review["verdict"] == "approved":
+                approved[path].add(key[1])
+                rejected.discard(key)
+            else:
+                rejected.add(key)
+    approved = {path: {version for version in versions if (path, version) not in rejected} for path, versions in approved.items()}
+    direct = {}
+    for task, inputs in references.items():
+        if task not in tasks:
+            continue
+        for ref in inputs:
+            versions = approved.get(ref["path"], set())
+            consumed = ref["version"]
+            if consumed in versions and max(versions) > consumed:
+                entry = {"path": ref["path"], "usedVersion": consumed, "approvedVersion": max(versions),
+                         "truncated": bool(ref.get("truncated"))}
+                if entry not in direct.setdefault(task, []):
+                    direct[task].append(entry)
+    downstream = {target for task in direct for target in g.walk(task, ("depends_on",), reverse=True) if target in tasks} - direct.keys()
+    affected = [{"id": task, "label": tasks[task]["label"], "state": tasks[task]["state"], "direct": task in direct,
+                 "inputs": direct.get(task, [])} for task in sorted(set(direct) | downstream)]
+    return {"open": [item for item in affected if item["state"] not in DONE],
+            "completed": [item for item in affected if item["state"] in DONE],
+            "missing": sum(1 for task in tasks if task not in references and any(rel == "depends_on" for _, rel in g.out.get(task, [])))}
+
+
 def analyze(ctx, req: dict) -> dict:
     """`{projectId}`: what the graph shows about a real project, from its own data, and what it would cost to give a task its context today."""
     project = str(req.get("projectId") or "")
@@ -287,10 +378,16 @@ def analyze(ctx, req: dict) -> dict:
     tasks = {i: n for i, n in g.node.items() if n["kind"] == "task"}
     secs = defaultdict(float)
     last_run: dict[str, float] = {}
+    references = {}
     for w in projects._rows(sctx, project, "WorkLog"):
         secs[f"task:{project}/{w['task_id']}"] += float(w.get("duration_s") or 0)
         k = f"task:{project}/{w['task_id']}"
         last_run[k] = max(last_run.get(k, 0.0), _epoch(w.get("at")))
+        if w.get("outcome") == "success":
+            if w.get("artifact_inputs"):
+                references[k] = json.loads(w["artifact_inputs"])
+            else:
+                references.pop(k, None)
     latest = _latest(db, project)
     by_state: dict[str, int] = defaultdict(int)
     for n in tasks.values():
@@ -332,9 +429,15 @@ def analyze(ctx, req: dict) -> dict:
             cut += chars > room
     fan = sorted(({"id": i, "label": n["label"], "dependents": len([x for x in g.walk(i, ("depends_on",), True) if x in tasks])} for i, n in tasks.items()), key=lambda x: -x["dependents"])[:5]
     with_ctx = ctxrows
+    reviews = projects._rows(sctx, project, "Reviews")
+    version_impact = _version_impact(g, tasks, references, reviews, latest)
+    version_impact["handoffs"] = _story_impact(ctx, req, project, reviews)[:25]
+    for group in ("open", "completed"):
+        version_impact[group + "Count"] = len(version_impact[group])
+        version_impact[group] = version_impact[group][:25]
     return {"project": project, "nodes": db.execute("SELECT COUNT(*) FROM graph_node WHERE scope=?", (project,)).fetchone()[0], "edges": sum(rel_counts.values()), "relations": dict(rel_counts), "tasks": len(tasks), "taskStates": dict(by_state),
             "cycle": cycle, "dangling": [{"id": d} for d in dangling][:20], "danglingCount": len(dangling), "criticalPath": crit | {"labels": [tasks[t]["label"] for t in crit["path"] if t in tasks][:12]},
-            "stuck": sorted(stuck, key=lambda x: -x["holdsUp"])[:10], "stale": stale[:20], "staleCount": len(stale), "mostDepended": fan,
+            "stuck": sorted(stuck, key=lambda x: -x["holdsUp"])[:10], "stale": stale[:20], "staleCount": len(stale), "mostDepended": fan, "versionImpact": version_impact,
             "context": {"roomChars": room, "tasksWithDependencies": len(ctxrows), "tasksCutToday": cut,
                         "avgDirectChars": round(sum(r["directChars"] for r in ctxrows) / len(ctxrows)) if ctxrows else 0, "maxDirectChars": max((r["directChars"] for r in ctxrows), default=0),
                         "avgAncestors": round(sum(r["ancestors"] for r in with_ctx) / len(with_ctx), 1) if with_ctx else 0, "maxAncestors": max((r["ancestors"] for r in ctxrows), default=0),

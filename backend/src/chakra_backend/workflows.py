@@ -138,7 +138,7 @@ def workflow_show(ctx, req: dict) -> dict:
         st = s.get("stage") or next(iter(studio._split(t.get("stage", ""))), "")
         out.append({"order": n, "key": s["key"], "title": s.get("title") or t.get("title", ""), "taskTemplateId": s["taskTemplateId"], "dependsOn": s["dependsOn"], "note": s.get("note", ""),
                     "taskOverrides": {key: s[key] for key in ("title", "objective", "output", "covers") if key in s},
-                    "stageId": st, "stage": stages.get(st, {}).get("name", ""), "role": role.get("name", ""), "level": role.get("level", ""), "team": role.get("department", ""),
+                    "stageId": st, "stage": stages.get(st, {}).get("name", ""), "sheet": s.get("sheet", ""), "template": s.get("template", ""), "role": role.get("name", ""), "level": role.get("level", ""), "team": role.get("department", ""),
                     "assigneeId": s.get("assigneeId", ""), "who": {"id": who["id"], "name": who["name"]} if who else None, "objective": s.get("objective") or t.get("objective", ""), "input": t.get("input_spec", ""), "output": s.get("output") or t.get("output_schema", ""),
                     "acceptance": t.get("acceptance", ""), "skills": [skills[i] for i in studio._split(t.get("skill_ids", "")) if i in skills]})
     used = {s["stageId"] for s in out}
@@ -226,12 +226,19 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
 
 
 def workflow_run(ctx, req: dict) -> dict:
+    from . import dhiproduct
+
+    pending = dhiproduct.request(ctx, 'workflow-run', req)
+    return pending if pending is not None else _workflow_run(ctx, req)
+
+
+def _workflow_run(ctx, req: dict, *, protect=None) -> dict:
     """`{projectId, workflowId, itemId, after?}`: build one story with the product's workflow, in the project that holds it.
     `after` lists stories whose tasks must all finish first (integration waits for the tracks it joins).
     With `inputs` (the text) instead of `itemId`: an import into a project that has no result yet."""
     p = studioprojects._p(ctx, req, manager=True)
     if not req.get("itemId") and req.get("inputs"):
-        return _import_into(ctx, req, p)
+        return _import_into(ctx, req, p, protect=protect)
     item = p.need("Items", req.get("itemId"), "story")
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
     brainstorm = wf.get("kind") == BRAINSTORM
@@ -267,6 +274,13 @@ def workflow_run(ctx, req: dict) -> dict:
 
 
 def repo_work(ctx, req: dict) -> dict:
+    from . import dhiproduct
+
+    pending = dhiproduct.request(ctx, 'repo-work', req)
+    return pending if pending is not None else _repo_work(ctx, req)
+
+
+def _repo_work(ctx, req: dict, *, protect=None) -> dict:
     """`{projectId?, name, divisionId, workflowId, title, description?, productOwnerId?}`: one piece of work on a repository, as a story in the repository's own
     project. With no `projectId` the project of that `name` in the division is taken, or made: the caller keeps the returned id, so renaming
     either the repository or the project keeps them together."""
@@ -290,8 +304,12 @@ def repo_work(ctx, req: dict) -> dict:
             start = date.today()
             sprint = studioprojects._via(projects.sprint_create)(ctx, base | {"name": "Work", "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": title})["sprint"]
             studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
-        story_id = studioprojects.item_save(dataclasses.replace(ctx, space=studioprojects.STUDIO), base | {"title": title, "description": studio._t(req, "description", limit=MAX_INPUT)})["item"]["id"]
-        run = workflow_run(ctx, base | {"workflowId": wf["id"], "itemId": story_id})
+        description = studio._t(req, "description", limit=MAX_INPUT)
+        if protect:
+            description = protect(pid, description)
+        story_id = studioprojects.item_save(dataclasses.replace(ctx, space=studioprojects.STUDIO),
+                                            base | {"title": title, "description": description})["item"]["id"]
+        run = _workflow_run(ctx, base | {"workflowId": wf["id"], "itemId": story_id})
     except BaseException:  # a project made for this call must not be left half set up
         if made:
             studioprojects.discard(ctx, pid)
@@ -299,7 +317,7 @@ def repo_work(ctx, req: dict) -> dict:
     return {"projectId": pid, "storyId": story_id, "tasks": run["allTasks"]}
 
 
-def _import_into(ctx, req: dict, p) -> dict:
+def _import_into(ctx, req: dict, p, *, protect=None) -> dict:
     """The import workflow's tasks join the project; the tasks that were waiting to write a plot of their own leave the sprint (they are kept)."""
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
     div = studio._get(ctx, "divisions", p.row["division_id"], "division")
@@ -315,6 +333,8 @@ def _import_into(ctx, req: dict, p) -> dict:
     templates = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
     team = studio.team_of(ctx, div)
     who = assign_steps(steps, templates, team)
+    if protect:
+        brief = protect(p.id, brief)
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id}
     genre = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"]
     ids, made = _make_tasks(ctx, base, steps, templates, who, team, planning.workflow_settings(ctx, wf["id"]), brief, lambda s: (
@@ -328,7 +348,14 @@ def _import_into(ctx, req: dict, p) -> dict:
     return {"tasks": ids, "allTasks": made}
 
 
-def project_start(ctx, req: dict) -> dict:
+def project_start(ctx, req: dict, *, research_link=None) -> dict:
+    from . import dhiproduct
+
+    pending = dhiproduct.request(ctx, 'project-start', req, research_link=research_link)
+    return pending if pending is not None else _project_start(ctx, req)
+
+
+def _project_start(ctx, req: dict, *, protect=None) -> dict:
     """Create a project for a division from a workflow, with every task assigned and ordered, and its first sprint running."""
     div = studio._get(ctx, "divisions", req.get("divisionId"), "division")
     wf = studio._get(ctx, "workflows", req.get("workflowId"), "workflow")
@@ -359,7 +386,8 @@ def project_start(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", f"the input is {len(brief):,} characters; a task can carry at most {MAX_INPUT:,}. Split the story and start a project per part")
     genre = studio._get(ctx, "genre_packs", div["genre_pack_id"], "genre pack")["name"]
     plan = planning.rule(ctx, wf["section"])  # Policy `planning` in Samanvaya: whether this section plans a backlog first, and what to say when no input was given
-    if not brief.strip() and not tale and plan.get("brief") and wf.get("kind") in ("", "generate"):
+    submitted_brief = bool(brief.strip())
+    if not submitted_brief and not tale and plan.get("brief") and wf.get("kind") in ("", "generate"):
         brief = plan["brief"].format(genre=genre)
     made = studioprojects.project_create(ctx, {**req, "name": studio._t(req, "name", required=True, limit=80), "divisionId": div["id"]})
     base = {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": made["projectId"]}
@@ -367,11 +395,16 @@ def project_start(ctx, req: dict) -> dict:
     staged = (bool(plan.get("backlog")) and wf.get("kind") in ("", "generate") and not tale
               and len({s.get("stage") or templates[s["taskTemplateId"]].get("stage", "") for s in steps}) > 1)
     try:
+        tale_context = story.overview(tale) if tale else ""
+        if protect:
+            if submitted_brief:
+                brief = protect(base["projectId"], brief)
+            tale_context = protect(base["projectId"], tale_context)
         start = date.today()
         sprint = studioprojects._via(projects.sprint_create)(ctx, base | {"name": "Planning" if staged else "Sprint 1", "start": start.isoformat(), "end": (start + timedelta(days=14)).isoformat(), "goal": wf["name"]})["sprint"]
         ids, new_tasks = _make_tasks(ctx, base, steps, templates, who, team, plan_first, brief, lambda s: (
             templates[s["taskTemplateId"]]["input_spec"], s.get("note", ""), f"Genre: {genre}", f"Project input:\n{brief}" if brief and not s["dependsOn"] else "",
-            story.overview(tale) if tale and not s["dependsOn"] else ""), brainstorm_workflow_id=wf["id"] if brainstorm else "", plans_later=staged)
+            tale_context if not s["dependsOn"] else ""), brainstorm_workflow_id=wf["id"] if brainstorm else "", plans_later=staged)
         studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": new_tasks})
         studioprojects._via(projects.sprint_start)(ctx, base | {"sprintId": sprint["id"]})
         if staged:
@@ -386,7 +419,14 @@ def project_start(ctx, req: dict) -> dict:
     return {"projectId": made["projectId"], "sprintId": sprint["id"], "tasks": ids}
 
 
+def workflow_start_status(ctx, req: dict) -> dict:
+    from . import dhiproduct
+
+    return dhiproduct.status(ctx, req)
+
+
 COMMANDS = {
+    ("studio", "workflow-start-status"): workflow_start_status,
     ("studio", "studio-map"): studio_map,
     ("studio", "workflow-add"): workflow_add, ("studio", "workflow-update"): workflow_update, ("studio", "workflow-list"): workflow_list, ("studio", "workflow-show"): workflow_show,
     ("studio", "project-start"): project_start, ("studio", "workflow-run"): workflow_run, ("studio", "repo-work"): repo_work,

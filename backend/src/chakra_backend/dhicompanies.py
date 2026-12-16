@@ -60,12 +60,15 @@ def company_save(ctx, req: dict) -> dict:
         raise ChakraError("invalid_request", "record must be an object")
     if rid and rid not in dhi.allowed(ctx, actor):
         raise ChakraError("not_found", f"no company '{rid}'")
-    record = {**(dhi.get(ctx, "companies", rid) if rid else {}), **record}
+    input_record = record
+    record = {**(dhi.get(ctx, "companies", rid) if rid else {}), **input_record}
+    # Existing assignments may include apps unavailable on the current machine.
+    apps = _list(input_record, "apps", _app_choices(studio.studio_ctx(ctx))) if "apps" in input_record else record.get("apps", [])
     name = studio._t(record, "name", required=True, limit=120)
     if any(c["name"].lower() == name.lower() and c["id"] != rid for c in dhi.rows(ctx, "companies")):
         raise ChakraError("validation_failed", f"there is already a company '{name}'")
     data = {"name": name, "description": studio._t(record, "description", limit=dhi.MAX_TEXT), "domains": _list(record, "domains", dhi.DOMAINS),
-            "apps": _list(record, "apps", _app_choices(studio.studio_ctx(ctx))), "employees": [], "teams": []}
+            "apps": apps, "employees": [], "teams": []}
     if taken := next((c for c in dhi.rows(ctx, "companies") if c["id"] != rid and set(c["apps"]) & set(data["apps"])), None):
         raise ChakraError("validation_failed", f"an app can belong to one company only; {taken['name']} already has one of these")
     old = next((c["name"] for c in dhi.stored(ctx, "companies") if c["id"] == rid), "")

@@ -158,7 +158,18 @@ def run_task(ctx, req: dict) -> dict:
         if not model:
             raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering or holds several (name one, or set lmstudio_model)")
     timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
-    brief = briefs.build(ctx, p, task, req)
+    brief = briefs.build(ctx, p, task, req, resolve_private=True)
+    private = brief.pop("privateInputs")
+    if private:
+        from urllib.parse import urlsplit
+
+        if rt != RUNTIME or urlsplit(base).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ChakraError("forbidden", "Tasks using a private workflow brief require the local model server.")
+
+    def redact(text):
+        for ref, value in private.items():
+            text = text.replace(value, f"[dhi-input:{ref}]")
+        return text
     if session_run:
         timeout = min(timeout, session_run["remaining"]["durationS"])
         prompt_tokens = brief["tokensEstimate"]
@@ -180,7 +191,7 @@ def run_task(ctx, req: dict) -> dict:
                  "runtime": rt, "model": model, "endpoint": base if rt == RUNTIME else "", "temperature": temperature, "timeoutS": timeout, "structuredOutput": bool(fmt),
                  "skills": brief["skills"], "sections": brief["sections"], "contextTokens": brief["contextTokens"], "answerTokens": brief["answerTokens"],
                  "tokensEstimate": brief["tokensEstimate"], "promptVersion": brief["promptVersion"], "warnings": list(brief["warnings"]),
-                 "system": brief["system"], "user": brief["user"], "attempts": [], "outputRef": path, "coldStart": _cold(base, model) if rt == RUNTIME and not session_run else None}
+                 "system": redact(brief["system"]), "user": redact(brief["user"]), "attempts": [], "outputRef": path, "coldStart": _cold(base, model) if rt == RUNTIME and not session_run else None}
     sent_back = bool(task.get("output_ref")) and any(r["project_id"] == p.id and r["task_id"] == task["id"] and r["source"] == "qa" and r["status"] == "open" for r in studio._rows(ctx, "feedback"))
     notes: dict = {}
     n = 0
@@ -210,7 +221,8 @@ def run_task(ctx, req: dict) -> dict:
                 extra = {"harness": {k: res[k] for k in ("sessionId", "apiMs", "turns", "reportedCostUsd", "costBasis")} | {"cacheRead": tk["cacheRead"], "cacheWrite": tk["cacheWrite"]}}
             tokens += int(u["total"] or 0)
             answer, said = promptnotes.split(answer, structured)
-            notes = said or notes
+            notes = {} if private else said or notes
+            answer = redact(answer)
             deviated = not session_run and answer.lstrip().startswith(planning.DEVIATION)
             findings = [] if deviated else check(answer, brief["schema"])
             if task.get("kind") == "brainstorm_recommend" and not findings:
@@ -226,7 +238,7 @@ def run_task(ctx, req: dict) -> dict:
                 findings = [*findings, "the answer was cut off: the model ran out of tokens before it finished"]
             dur = round(time.monotonic() - t0, 1)
             log["attempts"].append({"n": n, "durationS": dur, "model": used, "finishReason": finish, "cutOff": cut, "usage": u, "stats": stats, **extra,
-                                    "sentMessages": len(chat), "sent": chat[-2:] if n > 1 else [], "answer": answer, "findings": findings})
+                                    "sentMessages": len(chat), "sent": [{**msg, "content": redact(msg["content"])} for msg in chat[-2:]] if n > 1 else [], "answer": redact(answer), "findings": findings})
             studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": answer,
                                                     "reason": ("qa rework · " if sent_back else "") + f"{rt} {used} attempt {n}: " + ("passed the checks" if not findings else "; ".join(findings))[:300]})
             if not findings:
@@ -257,7 +269,8 @@ def run_task(ctx, req: dict) -> dict:
     studioprojects.worklog_add(ctx, me | {
         "quality": str(quality), "taskId": task["id"], "runtime": rt, "model": used, "outcome": outcome, "inputVersions": brief["promptVersion"], "outputRef": path,
         "validation": "ok" if not findings else "; ".join(findings), "retries": str(n - 1), "durationS": f"{time.monotonic() - started:.3f}", **_sheet(log, began),
-        "summary": f"{'answered' if not findings else 'answered, checks still failing'} in {n} attempt{'s' if n > 1 else ''}"})
+        "summary": f"{'answered' if not findings else 'answered, checks still failing'} in {n} attempt{'s' if n > 1 else ''}"},
+        artifact_inputs=brief.get("artifactInputs"))
     status = "done" if not findings else "blocked"  # done goes to review; blocked waits for the owner or another harness
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status, "output_ref": path}})
     if not findings:

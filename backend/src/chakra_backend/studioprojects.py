@@ -20,7 +20,7 @@ STUDIO_TASK = ["task_template_id", "objective", "depends_on", "inputs", "output_
                "retry_max", "attempts", "runtime", "model", "reviewer_id", "review_status", "output_ref", "needs_decomposition", "stage", "kind", "item_id", "plan_for",
                "brainstorm_workflow_id", "workflow_step_key", "output_template"]  # output_template: the policy template this output follows (evolve.py)
 WORKLOG = ["id", "task_id", "employee_id", "runtime", "model", "input_versions", "output_ref", "validation", "retries", "duration_s", "tokens", "blockers", "at", "note",
-           "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out", "quality"]
+           "outcome", "summary", "harness_ref", "attempt", "started_at", "ended_at", "tokens_in", "tokens_out", "quality", "artifact_inputs"]
 REVIEWS = ["id", "task_id", "artifact_path", "version", "reviewer_id", "verdict", "notes", "at"]
 # planning above tasks, for AI employees only: a milestone groups work items (what agile calls a story; "story" is narrative here)
 MILESTONES = ["id", "name", "goal", "due", "status"]
@@ -316,7 +316,7 @@ def task_list(ctx, req: dict) -> dict:
 
 
 # ---- work log (append only)
-def worklog_add(ctx, req: dict) -> dict:
+def worklog_add(ctx, req: dict, *, artifact_inputs: list[dict] | None = None) -> dict:
     actor, kind = _actor(ctx, req)
     p = _p(ctx, req)
     task = _own_task(p, req.get("taskId"))
@@ -331,6 +331,8 @@ def worklog_add(ctx, req: dict) -> dict:
     row["outcome"] = studio._one_of(row["outcome"] or studio._t(req, "outcome", required=True), OUTCOMES, "outcome")
     attempt = 1 + sum(1 for r in p.rows("WorkLog") if r["task_id"] == task["id"])
     row |= {"id": projects._next(p.ctx, p.id, "WL", "WorkLog"), "task_id": task["id"], "employee_id": who, "at": str(int(ctx.now())), "attempt": str(attempt)}
+    if artifact_inputs is not None:
+        row["artifact_inputs"] = json.dumps(artifact_inputs, separators=(",", ":"))
     p.put("WorkLog", row)
     if row["runtime"] != "deterministic" and row["duration_s"].replace(".", "", 1).isdigit() and float(row["duration_s"]) > 0:  # an AI employee's working time is time like a person's
         time_add(ctx, p, task, who, float(row["duration_s"]), f"{row['runtime']} {row['model']}: {row['outcome']}".strip())
@@ -400,8 +402,13 @@ def review_add(ctx, req: dict) -> dict:
     if task and verdict == "approved" and any(f["project_id"] == p.id and f["task_id"] == task["id"] and f["priority"] == "critical" and f["status"] not in ("applied", "dismissed")
                                               for f in studio._rows(ctx, "feedback")):
         raise ChakraError("validation_failed", f"task {task['id']} has unresolved critical feedback")
-    row = {"id": projects._next(p.ctx, p.id, "RV", "Reviews"), "task_id": task["id"] if task else "", "artifact_path": studio._t(req, "artifactPath"),
-           "version": studio._t(req, "version"), "reviewer_id": actor, "verdict": verdict, "notes": studio._t(req, "notes", limit=8000), "at": str(int(ctx.now()))}
+    path = studio._t(req, "artifactPath") or (task.get("output_ref", "") if task else "")
+    version = studio._t(req, "version")
+    if path and not version and (task is None or task.get("output_ref") == path):
+        latest = ctx.db.execute("SELECT MAX(version) FROM artifact_versions WHERE project_id=? AND path=?", (p.id, path)).fetchone()[0]
+        version = str(latest) if latest is not None else ""
+    row = {"id": projects._next(p.ctx, p.id, "RV", "Reviews"), "task_id": task["id"] if task else "", "artifact_path": path,
+           "version": version, "reviewer_id": actor, "verdict": verdict, "notes": studio._t(req, "notes", limit=8000), "at": str(int(ctx.now()))}
     p.put("Reviews", row)
     if task:
         tab = "Backlog" if p.find("Backlog", task["id"]) else "Archive"
@@ -453,7 +460,7 @@ def artifact_history(ctx, req: dict) -> dict:
     return {"path": rel, "versions": _versions(ctx, p, rel)}
 
 
-def artifact_read(ctx, req: dict) -> dict:
+def artifact_read(ctx, req: dict, *, include_version: bool = False) -> dict:
     _actor(ctx, req)
     p = _p(ctx, req, write=False)
     rel = _artifact(p, req.get("path"))
@@ -464,7 +471,7 @@ def artifact_read(ctx, req: dict) -> dict:
         row = ctx.db.execute("SELECT version, body FROM artifact_versions WHERE project_id=? AND path=? AND version=?", (p.id, rel, str(version))).fetchone()
     if not row:
         raise ChakraError("not_found", f"no artifact '{rel}'" if version is None else f"no version {version} of '{rel}'")
-    return {"path": rel, "content": row["body"]} | ({} if version is None else {"version": row["version"]})
+    return {"path": rel, "content": row["body"]} | ({} if version is None and not include_version else {"version": row["version"]})
 
 
 def artifact_list(ctx, req: dict) -> dict:

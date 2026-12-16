@@ -24,13 +24,13 @@ MAX_TEXT = 8000
 DECISIONS = ("approved", "modified", "deferred", "rejected")
 APPROVED = "approved"  # a register record with this status was approved by a person
 
-DOMAINS = ["plot", "novels", "comics", "audio", "films", "games", "developer_tools", "company"]
+DOMAINS = ["plot", "novels", "comics", "audio", "audiobooks", "films", "games", "developer_tools", "company"]
 # Default names hold "{company}", filled from CHAKRA_COMPANY_NAME (setting `company_name`). A name a person types is kept as typed.
 BRAND = "Bavans"
 GROUP = "{company} Group of Companies"
 _APPS = {"CO002": ["chakra", "arpana", "dhi", "kaala", "mula", "rita", "samanvaya", "smrithi", "vyasa", "yojana", "dristi", "vani", "naradasutra", "kathasutra", "chitrakathasutra"]}  # whose virtual employees and projects each starts with
 _COMPANIES = (  # what a new database starts with: name, description, product lines
-    ("{company} Entertainment", "Stories and entertainment: novels, films, comics, games and audio.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"))),
+    ("{company} Entertainment", "Stories and entertainment: novels, films, comics, games, audio and audiobooks.", (("Novel", "novels"), ("Film", "films"), ("Comics", "comics"), ("Game", "games"), ("Audio", "audio"), ("Audiobook", "audiobooks"))),
     ("{company} Software Solution", "Software products and developer tools.", (("Developer tools", "developer_tools"),)),
 )
 
@@ -52,13 +52,13 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "monthly_plans": ("strategy", "Monthly plans", [_f("month"), _f("product", "number"), _f("rnd", "number"), _f("marketing", "number"), _f("operations", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
     "capacity": ("operations", "Human capacity", [_f("person"), _f("week"), _f("hours", "number"), _f("commitments", "long"), _f("skills")]),
     # work a person did outside our tools for a division's workflow step: it still counts toward progress and hours (hours reach Kaala later)
-    "external_work": ("operations", "External work", [_f("what", "long"), _f("person"), _f("date", "date"), _f("division"), _f("workflow_step"),
+    "external_work": ("operations", "External work", [_f("what", "long"), _f("person"), _f("date", "date"), _f("division"), _f("workflow_step"), _f("project_id"),
                                                      _f("tool", options=["assistant", "spreadsheet", "document", "design_tool", "manual", "other"]), _f("tool_name"),
                                                      _f("hours", "number"), _f("output"), _s("in_progress", "done", "needs_review", "handed_to_ai"),
                                                      _f("why_outside", options=["tool_lacks_feature", "tool_failed", "faster_elsewhere", "no_tool_yet", "other"]),
                                                      _f("brought_back", options=["no", "yes"]), _f("kaala")]),  # kaala: set by Dhi when the hours are put in Kaala, never typed
 
-    "releases": ("operations", "Release calendar", [_f("product"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
+    "releases": ("operations", "Release calendar", [_f("product"), _f("project_id"), _f("budget_id"), _f("licence_ids"), _f("narada_work_id"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
     "rnd": ("strategy", "R&D portfolio", [_f("experiment"), _f("hours_limit", "number"), _f("outcome", "long"), _f("business_value", "long"), _s("proposed", APPROVED, "running", "done", "dropped")]),
     "operations_log": ("operations", "Operations log", [_f("entry", "long"), _f("type", options=["progress", "blocker", "intervention"]), _f("person"), _f("date", "date"), _s("open", "closed")]),
     "budgets": ("finance", "Budgets", [_f("item"), _f("month"), _f("amount", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
@@ -68,7 +68,7 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "licences": ("licensing", "Licensing register", [_f("name"), _f("category", options=["software", "language_model", "image_model", "video_model", "audio_model", "extension", "dependency", "asset", "distribution", "training_data"]), _f("licence"), _f("assessment", options=["insufficient_evidence", "recommended", "conditional", "avoid"]), _f("conditions", "long"), _f("evidence", "long"), _s("proposed", APPROVED, "refused")]),
     "funding": ("funding", "Funding opportunities", [_f("opportunity"), _f("organization"), _f("type", options=["grant", "loan", "seed", "incubator", "competition", "partnership"]), _f("eligibility", options=["unverified", "eligible", "not_eligible"]), _f("closes", "date"), _f("url"), _f("notes", "long"), _s("found", "investigating", APPROVED, "applied", "closed")]),
     "maturity": ("company", "Company maturity", [_f("area"), _f("level", options=["1", "2", "3", "4", "5"]), _f("evidence", "long")]),
-    "schedules": ("company", "Monitoring schedules", [_f("name"), _f("frequency", options=["daily", "weekly", "monthly", "quarterly", "annually"]), _f("action", options=["remind", "advise"]), _f("workflow"), _f("web", options=["no", "yes"]), _f("message", "long"), _s("off", "on")]),
+    "schedules": ("company", "Monitoring schedules", [_f("name"), _f("frequency", options=["daily", "weekly", "monthly", "quarterly", "annually"]), _f("action", options=["remind", "advise", "product_work"]), _f("workflow"), _f("project_id"), _f("business_company_id"), _f("web", options=["no", "yes"]), _f("message", "long"), _s("off", "on")]),
 }
 
 _OPEN: dict[Path, sqlite3.Connection] = {}
@@ -98,7 +98,7 @@ def db(ctx) -> sqlite3.Connection:
         if not c.execute("SELECT 1 FROM kv WHERE k='seeded'").fetchone():
             for i, r in enumerate(policy.rows(studio.studio_db(ctx), "schedule"), 1):  # the schedules are defined in Samanvaya (Policy); all start off: a person turns each one on
                 d = r["data"]
-                _put(c, "schedules", f"SCH{i:03d}", {"name": r["name"], "frequency": d["frequency"], "action": d["action"], "workflow": d.get("workflow", ""), "web": "no", "message": d.get("message", ""), "status": "off"}, "dhi")
+                _put(c, "schedules", f"SCH{i:03d}", {"name": r["name"], "frequency": d["frequency"], "action": d["action"], "workflow": d.get("workflow", ""), "project_id": d.get("projectId", ""), "business_company_id": d.get("company", ""), "web": "no", "message": d.get("message", ""), "status": "off"}, "dhi")
             c.execute("INSERT INTO kv VALUES ('seeded', '1')")
         if not c.execute("SELECT 1 FROM kv WHERE k='companies'").fetchone():
             n = 0
@@ -297,6 +297,9 @@ def record_save(ctx, req: dict) -> dict:
     if kind == "external_work":  # whose work it was comes from who is signed in, never from what is typed; it cannot be moved to someone else later
         record = {**record, "person": old.get("person") or employees(ctx).get(who, "")}
     data = _clean(kind, {**{f["name"]: old[f["name"]] for f in KINDS[kind][2] if f["name"] in old}, **record})  # last_run and the like are not fields
+    if kind == "schedules" and data.get("action") == "product_work" and data.get("status") == "on":
+        if not data.get("workflow") or not data.get("project_id") or data.get("web") == "yes":
+            raise ChakraError("validation_failed", "Scheduled product work needs an existing studio project and a workflow ID. Its tools come from the approved workflow.")
     human = APPROVED in (old.get("status"), data.get("status")) or kind == "schedules"
     actor = actor_of(ctx, req, human=human)
     if kind == "external_work":
@@ -385,13 +388,22 @@ def delegate(ctx, req: dict) -> dict:
 
 
 # ---- what the virtual employees are given (dhipeople.py runs them)
-def work_progress(ctx, apps: set[str] | None = None) -> list[dict]:
+def work_progress(ctx, apps: set[str] | None = None, *, companies: set[str] | None = None, actor: str = "cli") -> list[dict]:
     """Observe the AI-employee projects: task counts by status. `apps`: only projects of those apps' divisions."""
     sdb = studio.studio_db(ctx)
     app_of = {d["id"]: d["app"] for d in studio._rows(studio.studio_ctx(ctx), "divisions")}
+    owners = {}
+    if companies is not None:
+        records = db(ctx).execute("""SELECT data FROM records WHERE kind='product_dispatches' AND is_deleted=0
+            AND json_extract(data,'$.operation')='project-start' ORDER BY updated_at,id""")
+        owners = {row["project_id"]: row for row in (json.loads(r["data"]) for r in records)}
+    permitted = allowed(ctx, actor) if companies is not None else set()
     out = []
     for p in sdb.execute("SELECT id, name, division_id FROM c_studio_projects WHERE is_deleted=0").fetchall():
-        if apps is not None and app_of.get(p["division_id"]) not in apps:
+        if receipt := owners.get(p["id"]):
+            if receipt["company"] not in companies or not set(receipt["scope"]) <= permitted:
+                continue
+        elif apps is not None and app_of.get(p["division_id"]) not in apps:
             continue
         counts: dict[str, int] = {}
         for r in sdb.execute("SELECT data FROM project_rows WHERE project_id=? AND tab IN ('Backlog','Archive') AND is_deleted=0", (p["id"],)):
@@ -409,7 +421,7 @@ def _snapshot(ctx, areas: set[str], companies: set[str]) -> str:
     parts += [f"## {label}\n{json.dumps(data[-40:], ensure_ascii=False)}" for k, (a, label, _) in KINDS.items()
               if a in areas and k != "schedules" and (data := mine(k))]
     if "operations" in areas:
-        parts.append(f"## AI employee projects\n{json.dumps(work_progress(ctx, apps_of(ctx, companies)))}")
+        parts.append(f"## AI employee projects\n{json.dumps(work_progress(ctx, apps_of(ctx, companies), companies=companies))}")
     if recs := [{k: r[k] for k in ("id", "title", "status", "outcome")} for r in mine("recommendations")[-20:]]:
         parts.append(f"## Earlier recommendations\n{json.dumps(recs)}")
     return "\n\n".join(parts)[:60000]
@@ -500,7 +512,7 @@ def dashboard(ctx, req: dict) -> dict:
         "blockers": [r for r in mine("operations_log") if r["type"] == "blocker" and r["status"] == "open"],
         "maturity": mine("maturity"),
         "revenue": total("revenue"), "expense": total("expense"),
-        "projects": work_progress(ctx, apps_of(ctx, {company}) if company else None),
+        "projects": work_progress(ctx, apps_of(ctx, {company}) if company else None, companies={company} if company else None, actor=actor),
     }
 
 

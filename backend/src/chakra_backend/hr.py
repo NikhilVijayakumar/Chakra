@@ -235,8 +235,11 @@ def review_start(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", "no 'HR review' workflow (run scripts/hr_seed.py)")
     stage = studio._t(req, "stage", limit=80)
     when = time.strftime("%Y-%m-%d %H:%M")
-    out = workflows.project_start(ctx, {"divisionId": hr["id"], "workflowId": wf["id"], "name": f"HR review · {target.row['name']} · {stage or 'whole project'} · {when}",
+    caller = {k: req[k] for k in ("appId", "actorId", "dataSource", "company") if k in req}
+    out = workflows.project_start(ctx, caller | {"divisionId": hr["id"], "workflowId": wf["id"], "name": f"HR review · {target.row['name']} · {stage or 'whole project'} · {when}",
                                         "inputs": f"Review project {target.id}. Scope: {stage or 'the whole project'}. {studio._t(req, 'note', limit=500)}".strip()})
+    if "approval" in out:
+        return out | {"reviewing": target.id}
     return {"hrProjectId": out["projectId"], "reviewing": target.id, "tasks": out["tasks"]}
 
 

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from chakra_backend import dhi, dhitelegram, studio
+from chakra_backend import dhi, dhiapproval, dhitelegram, studio
 
 _spec = importlib.util.spec_from_file_location("dhi_studio_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_studio_seed.py")
 seed = importlib.util.module_from_spec(_spec)
@@ -19,6 +19,7 @@ def d(synced):
     synced.mailer.mails = []
     synced.sheets.tabs["App"][1][1] = "Dhi"
     synced.sheets.tabs["App"][1][5] = "200"  # newer than the cached row
+    synced.sheets.tabs["Designation"][1] = ["g1", "Director", "active", "200"]
     synced.call("sync", "run")
     return synced
 
@@ -29,8 +30,79 @@ def ok(env, cmd, req):
     return out["data"]
 
 
+def approve_start(env, req):
+    approval = ok(env, "advise", APP | req)["approval"]
+    assert approval["status"] == "pending"
+    ok(env, "review-decide", APP | {"projectId": "start", "taskId": approval["id"], "decision": "approve"})
+    dhiapproval.dispatch(env.ctx())
+    active = next(item for item in ok(env, "review-list", APP)["dispatches"] if item["id"] == approval["id"])
+    assert active["status"] == "started", active
+    return dhi.get(env.ctx(), "runs", active["runId"])
+
+
 def code(env, cmd, req):
     return env.call("dhi", cmd, req)["error"]["code"]
+
+
+
+def test_workflow_start_decision_is_atomic_across_connections(tmp_path, monkeypatch):
+    import sqlite3
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Barrier, local
+    from types import SimpleNamespace
+
+    from chakra_backend.errors import ChakraError
+
+    path = tmp_path / "approval.sqlite"
+    current = local()
+    ctx = SimpleNamespace(now=lambda: 1_700_000_000)
+    monkeypatch.setattr(dhi, "db", lambda _: current.db)
+    monkeypatch.setattr(dhi, "allowed", lambda _, actor: {"company"})
+    monkeypatch.setattr(dhi, "log", lambda *args: None)
+    monkeypatch.setattr(dhiapproval, "is_director", lambda _, actor: actor in {"first", "second"})
+    barrier = Barrier(2)
+
+    def open_db():
+        db = sqlite3.connect(path, timeout=5)
+        db.row_factory = sqlite3.Row
+        current.db = db
+        return db
+
+    with closing(open_db()):
+        approval = dhiapproval.request_service_notice(ctx, {"kind": "test"}, "2026-12-15", "Test", "Brief", ["company"])["approval"]
+
+    def decide(actor):
+        with closing(open_db()):
+            barrier.wait(timeout=5)
+            try:
+                decision = dhiapproval.decide(ctx, actor, approval["id"], "approve", "one_time", "")
+                return decision["approvalStatus"]
+            except ChakraError as error:
+                return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert sorted(workers.map(decide, ["first", "second"])) == ["queued", "validation_failed"]
+    with closing(open_db()):
+        changed = dhiapproval.change_standing(ctx, "second", approval["id"], "ai_decides", "2030-01-01")
+        assert changed["approvalStatus"] == "ai_decides"
+        approval_row = current.db.execute("SELECT status,decided_by,grant_by FROM workflow_approvals").fetchone()
+        assert approval_row["decided_by"] in {"first", "second"}
+        assert (approval_row["status"], approval_row["grant_by"]) == ("queued", "second")
+        assert dhiapproval.standing(ctx, "first")[0]["expiresOn"] == "2030-01-01"
+
+
+def test_reference_to_private_workflow_input_cannot_cross_projects(d):
+    from chakra_backend import dhiproduct
+    from chakra_backend.errors import ChakraError
+
+    ctx = d.ctx()
+    scope = sorted(dhi.allowed(ctx, "cli"))
+    private = "Private release brief"
+    marker = dhiproduct.store_input(ctx, "source", scope, private)
+    assert private not in marker and dhiproduct.resolve_input(ctx, "source", "e1", marker)[0] == private
+    with pytest.raises(ChakraError, match="does not belong"):
+        dhiproduct.resolve_input(ctx, "different", "e1", marker)
 
 
 def test_only_a_person_decides(d):
@@ -127,12 +199,13 @@ def test_studio_employees_run_the_workflow_and_dhi_data_stays_home(d, monkeypatc
     seen = []
     monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((system, user)) or json.dumps({"title": "T", "summary": "S", "risks": ["a", "b"]}))
     wf = {w["name"]: w for w in team["workflows"]}
-    rec = ok(d, "advise", APP | {"workflow": wf["Licensing assessment"]["name"], "question": "q"})["recommendation"]
+    run = approve_start(d, {"workflow": wf["Licensing assessment"]["name"], "question": "q"})
+    rec = dhi.get(d.ctx(), "recommendations", run["recommendation"])
     assert rec["status"] == "proposed" and rec["risks"] == "- a\n- b" and rec["review"]
     assert len(seen) == wf["Licensing assessment"]["steps"] and not any("SECRET-GPU" in u for _, u in seen)
     seen.clear()
-    ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
-    assert all("SECRET-GPU" in u for _, u in seen)
+    approve_start(d, {"workflow": "Financial review", "question": "q"})
+    assert seen and all("SECRET-GPU" in u for _, u in seen)
     assert "SECRET-GPU" not in shared_text(d.ctx())
 
 
@@ -175,6 +248,10 @@ def test_weekly_hours_by_telegram(d, monkeypatch):
     assert [t for c, t in sent if str(c) == "9"] == []  # a stranger's hours are ignored
     mine = [t for c, t in sent if str(c) == "7"]
     assert mine[0] == "Linked. Dhi's notifications will arrive here."
+    assert not [t for _, t in sent if "how many hours" in t]
+    ok(d, "tick", {})  # schedule collection sees the newly linked recipient on the next tick
+    start = next(i for i in ok(d, "review-list", APP)["items"] if i["title"] == "Sunday availability")
+    ok(d, "review-decide", APP | {"projectId": "start", "taskId": start["taskId"], "decision": "approve"})
     ok(d, "tick", {})  # Sunday: the linked person is asked once, by name
     asked = [t for c, t in sent if str(c) == "7" and "how many hours" in t]
     assert len(asked) == 1 and "week" in asked[0]
@@ -240,16 +317,17 @@ def test_sheets_mirror(d):
 def test_companies_are_separate_and_can_be_moved(d, monkeypatch):
     seed.seed(studio.studio_ctx(d.ctx()))
     got = ok(d, "companies", APP)
-    assert got["group"] == "Bavans Group of Companies" and [c["name"] for c in got["companies"]] == ["Bavans Entertainment", "Bavans Software"]
+    assert got["group"] == "Bavans Group of Companies" and [c["name"] for c in got["companies"]] == ["Bavans Entertainment", "Bavans Software Solution"]
     ent, soft = (c["id"] for c in got["companies"])
     ok(d, "record-save", APP | {"company": soft, "kind": "finance", "record": {"description": "SECRET-SOFT", "amount": "7"}})
     assert ok(d, "record-list", APP | {"company": ent, "kind": "finance"})["rows"] == []
     assert ok(d, "dashboard", APP | {"company": soft})["revenue"] == 7
     seen = []
     monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append(user) or '{"title": "T", "summary": "S"}')
-    ok(d, "advise", APP | {"company": ent, "workflow": "Financial review", "question": "q"})
+    approve_start(d, {"company": ent, "workflow": "Financial review", "question": "q"})
     assert not any("SECRET-SOFT" in u for u in seen)
-    rec = ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})["recommendation"]  # the whole group
+    run = approve_start(d, {"workflow": "Financial review", "question": "q"})  # the whole group
+    rec = dhi.get(d.ctx(), "recommendations", run["recommendation"])
     assert any("SECRET-SOFT" in u for u in seen) and rec["scope"] == [ent, soft]
 
     # whoever has Dhi sees every company; an old access list is ignored
@@ -259,11 +337,11 @@ def test_companies_are_separate_and_can_be_moved(d, monkeypatch):
 
     assert code(d, "export", {}) == "forbidden"
     data = ok(d, "export", APP)["data"]
-    assert [c["name"] for c in data["companies"]] == ["Bavans Entertainment", "Bavans Software"]
+    assert [c["name"] for c in data["companies"]] == ["Bavans Entertainment", "Bavans Software Solution"]
     data["companies"][0]["name"] = "Nikhil Company"
-    assert ok(d, "import", APP | {"data": data})["companies"] == ["Nikhil Company", "Bavans Software (imported)"]
+    assert ok(d, "import", APP | {"data": data})["companies"] == ["Nikhil Company", "Bavans Software Solution (imported)"]
     new = next(c for c in ok(d, "companies", APP)["companies"] if c["name"] == "Nikhil Company")
-    assert len(ok(d, "record-list", APP | {"company": new["id"], "kind": "portfolio"})["rows"]) == 5
+    assert len(ok(d, "record-list", APP | {"company": new["id"], "kind": "portfolio"})["rows"]) == 6
     assert ok(d, "group-save", APP | {"name": "Nikhil Group"})["group"] == "Nikhil Group"
     assert code(d, "company-delete", APP | {"id": new["id"]}) == "validation_failed"
 
@@ -276,10 +354,10 @@ def test_a_company_has_its_own_virtual_employees(d):
     role = studio._simple_add("role_templates")(sctx, {"name": "Voice Lead", "app": "vani", "section": "Audio", "department": "Voice", "level": "director", "responsibility": "Voices."})["role_template"]
     studio.app_team_create(sctx, {"app": "vani", "roleTemplateIds": [role["id"]]})
     ent, soft = ok(d, "companies", APP)["companies"]
-    assert ent["virtualEmployees"] == 1 and soft["virtualEmployees"] == 0
-    assert [c["app"] for c in ok(d, "colleagues", APP | {"company": ent["id"]})["colleagues"]] == ["vani"]
-    assert ok(d, "colleagues", APP | {"company": soft["id"]})["colleagues"] == []
-    assert code(d, "company-save", APP | {"id": soft["id"], "record": {"apps": ["vani"]}}) == "validation_failed"
+    assert ent["virtualEmployees"] == 0 and soft["virtualEmployees"] > 0
+    assert {c["app"] for c in ok(d, "colleagues", APP | {"company": soft["id"]})["colleagues"]} == {"dhi", "vani"}
+    assert ok(d, "colleagues", APP | {"company": ent["id"]})["colleagues"] == []
+    assert code(d, "company-save", APP | {"id": ent["id"], "record": {"apps": ["vani"]}}) == "validation_failed"
 
 
 def test_company_name_comes_from_the_environment(d, monkeypatch):
@@ -287,7 +365,7 @@ def test_company_name_comes_from_the_environment(d, monkeypatch):
     ent = ok(d, "companies", APP)["companies"][0]
     monkeypatch.setenv("CHAKRA_COMPANY_NAME", "Nikhil")
     got = ok(d, "companies", APP)
-    assert got["group"] == "Nikhil Group of Companies" and [c["name"] for c in got["companies"]] == ["Nikhil Entertainment", "Nikhil Software"]
+    assert got["group"] == "Nikhil Group of Companies" and [c["name"] for c in got["companies"]] == ["Nikhil Entertainment", "Nikhil Software Solution"]
     ok(d, "company-save", APP | {"id": ent["id"], "record": {"name": "Nikhil Entertainment", "description": "x"}})  # saved, not renamed
     ok(d, "group-save", APP | {"name": "Nikhil Group of Companies"})
     ok(d, "company-save", APP | {"id": got["companies"][1]["id"], "record": {"name": "Dev Tools"}})
@@ -479,13 +557,13 @@ def test_what_advisors_may_read_and_are_told_is_edited_in_samanvaya(d, monkeypat
     ok(d, "record-save", APP | {"kind": "finance", "record": {"description": "SECRET-GPU", "amount": "5"}})
     seen = []
     monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: seen.append((system, user)) or json.dumps({"title": "T", "summary": "S"}))
-    ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
+    approve_start(d, {"workflow": "Financial review", "question": "q"})
     assert any("SECRET-GPU" in u for _, u in seen) and any("You advise; humans decide" in s for s, _ in seen)  # the seeded rows
     seen.clear()
     for kind, name, data in (("access", "finance", {"areas": ["company"]}), ("advice", "charter", {"text": "EDITED-CHARTER"})):
         assert d.call("policy", "save", {"dataSource": "virtual", "id": f"{kind}:{name}", "kind": kind, "name": name, "data": data})["ok"]  # editing a row, as the screen does
-    ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
-    assert not any("SECRET-GPU" in u for _, u in seen) and all("EDITED-CHARTER" in s for s, _ in seen)
+    approve_start(d, {"workflow": "Financial review", "question": "q"})
+    assert seen and not any("SECRET-GPU" in u for _, u in seen) and all("EDITED-CHARTER" in s for s, _ in seen)
     assert d.call("policy", "save", {"dataSource": "virtual", "kind": "schedule", "name": "x", "data": {"frequency": "weekly", "action": "advise"}})["error"]["code"] == "validation_failed"
 
 
@@ -501,14 +579,14 @@ def test_dhi_phases_are_workflow_data(d):
     spec.loader.exec_module(phases)
     s = studio.studio_ctx(d.ctx())
     seed.seed(s)
-    assert len(phases.seed(s)) == 8 and phases.seed(s) == []  # every workflow once; again changes nothing
+    assert len(phases.seed(s)) == len(seed.WORKFLOWS) + sum(x[2] != "other" for x in seed.ROLLOUT.values()) and phases.seed(s) == []  # every workflow once; again changes nothing
     tpl = {t["id"]: t for t in studio._rows(s, "task_templates")}
-    for wf in (w for w in studio._rows(s, "workflows") if w["app"] == "dhi"):
+    for wf in (w for w in studio._rows(s, "workflows") if w["app"] == "dhi" and w["kind"] != "other"):
         steps = json.loads(wf["steps"])
         keys = [x["key"] for x in steps]
-        assert keys[:3] == ["propose", "permit", "plan"] and keys[-2:] == ["audit", "owner_review"], keys
+        assert keys[0] == "plan" and "permit" not in keys and keys[-2:] == ["audit", "owner_review"], keys
         human = [x["key"] for x in steps if tpl[x["taskTemplateId"]]["runtimes"] == "human"]
-        assert human == ["permit", "owner_review"] and all(x.get("stage") for x in steps)
+        assert human == ["owner_review"] and all(x.get("stage") for x in steps)
         assert all(x["dependsOn"] == ["plan"] for x in steps if x["key"].startswith("s"))
 
 
@@ -536,7 +614,7 @@ def test_owner_decisions_on_dhi_work_in_dhi_and_on_telegram(d, monkeypatch):
 
 
 def test_a_dhi_run_is_tasks_in_yojana_and_waits_for_the_owner(d, monkeypatch):
-    from chakra_backend import dhirun, projects
+    from chakra_backend import projects
     spec = importlib.util.spec_from_file_location("dhi_phases_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_phases_seed.py")
     phases = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(phases)
@@ -545,15 +623,12 @@ def test_a_dhi_run_is_tasks_in_yojana_and_waits_for_the_owner(d, monkeypatch):
     phases.seed(s)
     ok(d, "record-save", APP | {"kind": "finance", "record": {"description": "SECRET-GPU", "amount": "5"}})
     monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: json.dumps({"title": "T", "summary": "S", "risks": ["a", "b"]}))
-    out = ok(d, "advise", APP | {"workflow": "Financial review", "question": "q"})
-    run = out["run"]
-    assert "recommendation" not in out and out["waiting"]  # stops at the owner's permission
+    run = approve_start(d, {"workflow": "Financial review", "question": "q"})
+    assert not run["recommendation"]
     rows = projects._rows(s, run["project_id"], "Backlog")
-    assert {t["title"] for t in rows} >= {"Propose and justify", "Owner permission to start", "Owner reviews the result"}
-    assert "SECRET-GPU" not in json.dumps(rows) and next(t for t in rows if t["title"] == "Propose and justify")["status"] == "done"
-    assert not any(t["status"] == "done" for t in rows if t["title"] in ("Owner permission to start", "Plan the work as epics, stories and tasks"))
-    for _ in range(2):  # permission, then the final review: each is the owner's decision in Dhi
-        item = ok(d, "review-list", APP)["items"][0]
-        ok(d, "review-decide", APP | {"projectId": item["projectId"], "taskId": item["taskId"], "decision": "approve"})
+    assert "SECRET-GPU" not in json.dumps(rows)
+    assert next(t for t in rows if t["title"] == "Plan the work as epics, stories and tasks")["status"] == "done"
+    item = next(i for i in ok(d, "review-list", APP)["items"] if i["title"] == "Owner reviews the result")
+    ok(d, "review-decide", APP | {"projectId": item["projectId"], "taskId": item["taskId"], "decision": "approve"})
     fin = dhi.get(d.ctx(), "runs", run["id"])
     assert fin["status"] == "finished" and dhi.get(d.ctx(), "recommendations", fin["recommendation"])["status"] == "proposed"

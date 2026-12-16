@@ -270,6 +270,7 @@ export const OPS = {
   'studio.brainstormFeedback': ['studio', 'brainstorm-feedback'],
   'studio.brainstormDecide': ['studio', 'brainstorm-decide'],
   'studio.workflowRun': ['studio', 'workflow-run'],
+  'studio.workflowStartStatus': ['studio', 'workflow-start-status'],
   'studio.repoWork': ['studio', 'repo-work'],
   'studio.consultUp': ['studio', 'consult-up'],
   'studio.messageList': ['studio', 'message-list'],

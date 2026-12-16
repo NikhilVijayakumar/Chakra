@@ -1,8 +1,7 @@
 """Chakra without the company: no splash (CHAKRA_SPLASH=off) and no sign-in or Google Sheet (CHAKRA_LOGIN=off).
 
 Without sign-in there is one local person with every installed app. Their records go into the same tables a sheet would
-fill, so every access rule works unchanged. It is refused on a data folder that holds a company's people: turning the
-setting on can never open an existing company's data without a password.
+fill, so every access rule works unchanged. It works on any data folder, an existing one included; nothing is synced.
 """
 from __future__ import annotations
 
@@ -63,8 +62,6 @@ def _put(db, content, values: dict) -> None:
 def ensure(ctx, names: list[str]) -> None:
     """The local person, a record for each named app and the grant to open it. Safe to repeat."""
     db = ctx.cdb or ctx.db
-    if db.execute("SELECT 1 FROM c_employees WHERE id<>?", (USER,)).fetchone():
-        raise ChakraError("forbidden", "CHAKRA_LOGIN=off needs a data folder of its own: this one holds a company's people. Point CHAKRA_HOME at an empty folder.")
     _put(db, ctx.registry.get("employees"), {"id": USER, "name": _name(), "email": "local@localhost", "status": "active"})  # no password hash: it cannot be signed in to
     apps = {r["name"].strip().lower(): r["id"] for r in dbm.effective_rows(db, ctx.registry.get("apps"))}
     for name in names:

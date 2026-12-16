@@ -458,7 +458,7 @@ def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) 
             print(f"removed {old.name} from {variant}: it is not in apps.json")
     apps_dir.mkdir(parents=True, exist_ok=True)
     (apps_dir / "variant.json").write_text(json.dumps(
-        {"name": cfg["name"], "hostAppName": cfg["hostApp"], **({"standalone": True} if cfg["standalone"] else {})}, indent=2), encoding="utf-8")
+        {"name": cfg["name"], "hostAppName": cfg["hostApp"], **({"standalone": True} if cfg.get("standalone") else {})}, indent=2), encoding="utf-8")
     # Helper programs (ComfyUI, audio.cpp ...) are per machine like apps.json: copied beside variant.json, or removed when the machine has none
     helpers_src, helpers_dst = ROOT / "variants" / variant / "helpers.json", apps_dir / "helpers.json"
     if helpers_src.is_file():
@@ -599,9 +599,12 @@ def main() -> int:
     ap.add_argument("--app", help="build only these apps (comma-separated names, e.g. Mula,Vani), ignoring the build cache; nothing else")
     ap.add_argument("--reuse-cli", action="store_true", help="use the CLI already built instead of building it again")
     ap.add_argument("--yes", action="store_true", help="do not ask: with nothing picked, rebuild everything")
+    ap.add_argument("--login", action="store_true", help="build with the splash and sign-in (default: both off, one local user)")
     ap.add_argument("--no-installer", action="store_true", help="release only: skip the CLI installer")
     a = ap.parse_args()
     load_env()
+    for key in ("CHAKRA_LOGIN", "CHAKRA_SPLASH"):  # written into the CLI's config/.env
+        os.environ[key] = "on" if a.login else "off"
     if a.no_pull:
         os.environ["CHAKRA_BUILD_PULL"] = "0"
     state = lambda: subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD", "HEAD^{commit}"], capture_output=True, text=True, check=False).stdout

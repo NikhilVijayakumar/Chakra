@@ -39,6 +39,12 @@ def _app(ctx, division_id: str) -> str:
     return studio._get(ctx, "divisions", division_id, "division")["app"]
 
 
+def _accepted(reviews, task, artifact):
+    matches = [r for r in reviews if r.get("task_id") == task["id"] and r.get("artifact_path") == artifact["path"]
+               and str(r.get("version")) == str(artifact["version"])]
+    return bool(matches and matches[-1]["verdict"] == "approved" and task["review_status"] == "approved")
+
+
 def handover(ctx, req: dict) -> dict:
     """Freeze the story of a plot project: `{projectId, name?}`."""
     studio._owner(ctx, req)
@@ -51,9 +57,18 @@ def handover(ctx, req: dict) -> dict:
     if not tasks or any(t["status"] != "done" or not t.get("output_ref") for t in tasks):
         raise ChakraError("validation_failed", f"the project needs its '{RECORD_TASK}' task done")
     base = audit._base(req, p)
-    chapters, extra = [], {k: [] for k in LISTS}
+    from . import dhiproduct
+
+    governed = dhiproduct.approved_project(ctx, p.id) is not None
+    chapters, extra, sources = [], {k: [] for k in LISTS}, []
+    reviews = p.rows("Reviews")
     for t in tasks:  # a large story may be recorded by several tasks: their chapters are joined
-        rec = qa._json_of(studioprojects.artifact_read(ctx, base | {"path": t["output_ref"]})["content"])
+        artifact = studioprojects.artifact_read(ctx, base | {"path": t["output_ref"]}, include_version=True)
+        accepted = _accepted(reviews, t, artifact)
+        if governed and not accepted:
+            raise ChakraError("validation_failed", "Approve the current story record version in the owning app before handover.")
+        sources.append({"taskId": t["id"], "path": artifact["path"], "version": artifact["version"], "approved": accepted})
+        rec = qa._json_of(artifact["content"])
         chapters += [c for c in rec.get("chapters", []) if isinstance(c, dict)]
         for k in LISTS:
             extra[k] += rec.get(k, [])
@@ -62,7 +77,7 @@ def handover(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", "the story record needs chapters with events, each with its own id")
     sid = f"STY{len(_stories(ctx, app)) + 1:03d}"
     story = {"id": sid, "name": studio._t(req, "name", limit=80) or p.row["name"], "app": app, "projectId": p.id, "divisionId": p.row["division_id"],
-             "at": qa._now(), "chapters": chapters, **extra}
+             "at": qa._now(), "chapters": chapters, "sources": sources, **extra}
     vfs.write_json(ctx, _path(app, sid), story)
     return {"storyId": sid, "chapters": len(chapters), "events": sum(len(c["events"]) for c in chapters)}
 
@@ -101,7 +116,17 @@ def story_project(ctx, req: dict) -> dict:
     records = [t for t in audit._tasks(p).values() if t.get("task_template_id") in makers]
     handed = next((s["id"] for s in _stories(ctx, div["app"]) if s["projectId"] == p.id), "")
     link = vfs.read_json(ctx, f"projects/{p.id}/story.json")
-    out = {"canHandover": bool(records) and not handed and all(t["status"] == "done" for t in records), "handedOver": handed, "story": None, "world": ""}
+    can_handover = bool(records) and not handed and all(t["status"] == "done" and t.get("output_ref") for t in records)
+    if can_handover:
+        from . import dhiproduct
+
+        if dhiproduct.approved_project(ctx, p.id) is not None:
+            reviews = p.rows("Reviews")
+            versions = {r["path"]: r["version"] for r in ctx.db.execute(
+                "SELECT path, MAX(version) AS version FROM artifact_versions WHERE project_id=? GROUP BY path", (p.id,))}
+            can_handover = all(_accepted(reviews, task, {"path": task["output_ref"], "version": versions.get(task["output_ref"])})
+                               for task in records)
+    out = {"canHandover": can_handover, "handedOver": handed, "story": None, "world": ""}
     if link:
         story = _load(ctx, div["app"], link["storyId"])
         built = [x["part"] for x in link["parts"]]
@@ -154,10 +179,8 @@ def setup_steps(ctx, wf: dict) -> list[dict]:
     return [s for s in json.loads(wf["steps"]) if stages.get(s.get("stage")) in once]
 
 
-def part_add(ctx, req: dict) -> dict:
-    """Build one part of the story in a format project: `{projectId, part}`, `part` an event or chapter id."""
-    studio._owner(ctx, req)
-    p = studioprojects._p(ctx, req, manager=True)
+def part_definition(ctx, p, req):
+    """Resolve the workflow and frozen source for an approved story part."""
     link = vfs.read_json(ctx, f"projects/{p.id}/story.json")
     if not link:
         raise ChakraError("validation_failed", "this project was not started from a story (project-start with storyId)")
@@ -167,6 +190,25 @@ def part_add(ctx, req: dict) -> dict:
     world = _world(ctx, div) if part == WORLD else None
     if part == WORLD and not world:
         raise ChakraError("validation_failed", "this division has no game world workflow")
+    if part != WORLD:
+        slice_of(story, part)  # validate the event or chapter against the frozen story
+    return world or studio._get(ctx, "workflows", link["workflowId"], "workflow"), story, link, div
+
+
+def part_add(ctx, req: dict) -> dict:
+    from . import dhiproduct
+
+    pending = dhiproduct.request(ctx, "story-part", req)
+    return pending if pending is not None else _part_add(ctx, req)
+
+
+def _part_add(ctx, req: dict, *, protect=None) -> dict:
+    """Build a single event, chapter or world in the existing format project."""
+    studio._owner(ctx, req)
+    p = studioprojects._p(ctx, req, manager=True)
+    wf, story, link, div = part_definition(ctx, p, req)
+    part = studio._t(req, "part", required=True, limit=40)
+    world = part == WORLD
     text = overview(story) if world else slice_of(story, part)
     tasks = audit._tasks(p)
     built = link["parts"]
@@ -176,7 +218,6 @@ def part_add(ctx, req: dict) -> dict:
     waiting = [i for ids in [link["setup"], *(x["tasks"] for x in (told if world else told[-1:]))] for i in ids if tasks.get(i, {}).get("status") != "done"]
     if waiting and not req.get("force"):
         raise ChakraError("validation_failed", f"finish the work before this part first: {', '.join(waiting[:8])} (force=true to go on)")
-    wf = world or studio._get(ctx, "workflows", link["workflowId"], "workflow")
     once = set() if world else {s["key"] for s in setup_steps(ctx, wf)}
     steps = [s for s in json.loads(wf["steps"]) if s["key"] not in once]
     from . import workflows  # workflows imports this module
@@ -192,6 +233,8 @@ def part_add(ctx, req: dict) -> dict:
     base = audit._base(req, p)
     sprint = audit._sprint(ctx, p, base, f"Part {part}")
     waits = list(dict.fromkeys(first_deps))
+    if protect:
+        text = protect(p.id, text)
     # a step with nothing before it inside this part waits for the earlier work; each team plans this part first
     ids, made = workflows._make_tasks(
         ctx, base, [s | {"title": f"{s.get('title') or templates[s['taskTemplateId']]['title']} · {part}", "dependsOn": [d for d in s["dependsOn"] if d in who]} for s in steps],

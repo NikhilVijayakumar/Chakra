@@ -210,7 +210,7 @@ def _tap(ctx, token: str, tap: dict) -> None:
     if row and verdict in ("va", "vr"):
         return _decided(ctx, token, chat_id, tap, row["person"], card_id, "approve" if verdict == "va" else "reject")
     if row and verdict in ("r", "h", "m", "g"):
-        return _fix(ctx, token, chat_id, tap, data)
+        return _fix(ctx, token, chat_id, tap, data, row["person"])
     if not row or verdict not in ("approve", "reject") or not card_id:
         return
     try:
@@ -235,11 +235,30 @@ def _decided(ctx, token: str, chat_id: str, tap: dict, person: str, ref: str, de
     api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
 
 
-def _fix(ctx, token: str, chat_id: str, tap: dict, data: str) -> None:
+def _fix(ctx, token: str, chat_id: str, tap: dict, data: str, actor: str) -> None:
     """The retry buttons on a blocked-task message: retry as before, or choose another harness, then a model."""
     kind, *a = data.split(":")
     api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": "Working on it" if kind in ("r", "g") else ""})
     try:
+        from . import dhiapproval, dhiproduct, dhirun
+
+        project_id = a[0]
+        advisory = [r for r in dhi.rows(ctx, dhirun.KIND) if r["project_id"] == project_id and r["status"] == "running"]
+        product = dhiproduct.approved_project(studio.studio_ctx(ctx), project_id)
+        scopes = [r["scope"] for r in advisory] + ([json.loads(product["request"])["scope"]] if product else [])
+        if scopes:
+            if not dhiapproval.is_director(ctx, actor) or any(not set(scope) <= dhi.allowed(ctx, actor) for scope in scopes):
+                raise ChakraError("forbidden", "A director with access to the project must authorize this retry.")
+            if kind != "r":
+                raise ChakraError("forbidden", "Retry with the authorized harness, or request approval for the changed scope in Dhi.")
+        if advisory:
+            tasks = dhiretry.blocked(studio.studio_ctx(ctx), project_id)
+            runs = [r for r in advisory if any(t["id"] in r["tasks"].values() for t in tasks)]
+            for run in runs:
+                dhirun.advance(ctx, run["id"], {})
+            text = dhiretry._report(studio.studio_ctx(ctx), project_id, tasks) if tasks else "Nothing is blocked there any more."
+            api(token, "sendMessage", {"chat_id": chat_id, "text": text})
+            return
         if kind in ("h", "m"):
             text, keys = dhiretry.harness_menu(ctx, a[0]) if kind == "h" else dhiretry.model_menu(ctx, a[0], int(a[1]))
             api(token, "sendMessage", {"chat_id": chat_id, "text": text if keys else "No harness is available right now.", "reply_markup": {"inline_keyboard": keys}})
@@ -426,7 +445,7 @@ def dispatch_service_notice(ctx, payload: dict) -> None:
 
 def run_schedules(ctx) -> list[str]:
     """Request approvals for due schedules and queue notifications without transport access."""
-    from . import dhiapproval
+    from . import dhiapproval, dhiproduct
 
     ran = []
     _queue_service_notifications(ctx)
@@ -437,6 +456,8 @@ def run_schedules(ctx) -> list[str]:
             if s["action"] == "advise":
                 result = dhipeople.advise(ctx, {"workflow": s["workflow"], "question": s["message"] or s["name"],
                                                 "web": s.get("web") == "yes", **({"harness": "claude"} if s.get("web") == "yes" else {})}, schedule=s)
+            elif s["action"] == "product_work":
+                result = dhiproduct.scheduled_work(ctx, s)
             else:
                 result = dhiapproval.request_reminder(ctx, s)
             if result["approval"]["status"] != "schedule_changed":
@@ -464,6 +485,9 @@ def tick(ctx, req: dict) -> dict:
     if not req.get("appId"):
         from . import dhiapproval
 
+        from . import dhirun
+
+        dhirun.carry_on(ctx)
         ran = run_schedules(ctx)
         dhiapproval.dispatch(ctx)
     token = _ready(ctx)
