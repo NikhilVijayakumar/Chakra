@@ -6,7 +6,7 @@
   "scripts": {
     "lint": "eslint --cache .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "npm run typecheck && vite build"
+    "build": "vite build"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

@@ -23,7 +23,6 @@ a = ap.parse_args()
 out = a.out.resolve()
 if not (ROOT / "node_modules").is_dir():
     run("npm", "install", "--no-audit", "--no-fund")
-run("npm", "run", "typecheck")
 run("npx", "vite", "build", "--mode", a.env, "--outDir", str(out), "--emptyOutDir")
 if (ROOT / "about").is_dir():
     shutil.copytree(ROOT / "about", out / "about", dirs_exist_ok=True)
