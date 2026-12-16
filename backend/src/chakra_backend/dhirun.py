@@ -16,7 +16,7 @@ import time
 from datetime import date, timedelta
 from uuid import uuid4
 
-from . import dhi, dhipeople, evolve, handover, kickoff, lmstudio, planning, policy, projects, proposal, studio, studioprojects, workflows
+from . import dhi, dhipeople, dhiproposal, evolve, handover, kickoff, lmstudio, planning, policy, projects, proposal, studio, studioprojects, workflows
 from .errors import ChakraError
 
 KIND = "runs"
@@ -204,6 +204,8 @@ def _advance(ctx, rid: str, req: dict, token: str) -> dict:
                         handover.create(ctx, base | {"taskId": task["id"]})
                     except ChakraError:  # no Dharma project yet: the owner still decides in Dhi
                         studioprojects.task_update(s, base | {"taskId": task["id"], "record": {"status": "waiting_on_human"}})
+                if run.get("proposal"):
+                    dhiproposal.with_directors(s, run)
                 waiting.append(task["id"])
                 continue
             if task["status"] not in ("todo", "blocked"):
@@ -216,11 +218,12 @@ def _advance(ctx, rid: str, req: dict, token: str) -> dict:
                 f"Today is {date.today()}.", f"# Company data\n{data}", f"# Colleagues' work\n{upstream}" if upstream else "", f"# Question\n{run['question']}",
                 f"# Evidence\n{evidence}" if evidence else "", "# The owner's comments on your earlier answer; answer them\n" + "\n".join(f"- {n}" for n in notes) if notes else "",
                 f"# Your task\n{x.get('title') or t['title']}: {x.get('objective') or t['objective']}",
-                f"# Output structure\n{task['output_schema']}" if x.get("template") else "", final_format if x["key"] == final else "") if y)
+                f"# Output structure\n{task['output_schema']}" if x.get("template") else "", final_format if x["key"] == final and not run.get("proposal") else "") if y)
+            persona = dhiproposal.speaker(s, run["proposal"], x["key"]) if run.get("proposal") and x["key"] in dhiproposal.ANSWERED_BY else dhipeople._persona(s, e, roles.get(e["role_template_id"], {}))
             studioprojects.task_update(s, base | {"taskId": task["id"], "record": {"status": "doing"}})
             began = time.time()
             try:
-                answer = dhi.model_answer(ctx, dhipeople._runtime(settings, t), str(settings.get("model") or ""), dhipeople._persona(s, e, roles.get(e["role_template_id"], {})), user,
+                answer = dhi.model_answer(ctx, dhipeople._runtime(settings, t), str(settings.get("model") or ""), persona, user,
                                           bool(settings.get("web")) and t["kind"] != "review")
             except ChakraError as err:
                 studioprojects.task_update(s, base | {"taskId": task["id"], "record": {"status": "blocked", "blocker_kind": "ai_unavailable", "blocker_reason": err.message[:200]}})
@@ -231,11 +234,15 @@ def _advance(ctx, rid: str, req: dict, token: str) -> dict:
                                                    "durationS": f"{time.time() - began:.1f}", "outputRef": f"dhi:{rid}/{x['key']}", "summary": PRIVATE})
             studioprojects.task_update(s, base | {"taskId": task["id"], "record": {"status": "done", "output_ref": f"dhi:{rid}/{x['key']}", "blocker_reason": ""}})
             progress = True
+            if run.get("proposal") and x["key"] == dhiproposal.RECOMMENDS and dhiproposal.dismissed(answer):
+                return dhiproposal.conclude(ctx, rid, dhi.get(ctx, KIND, rid) | {"outputs": outputs}, "declined")
     tasks = {t["id"]: t for t in p.rows("Backlog")}
     run = dhi.get(ctx, KIND, rid) | {"outputs": outputs}
     if any(t["status"] != "done" for t in (tasks[i] for i in ids.values())):
         dhi.save(ctx, KIND, rid, run | {"waiting": waiting}, "run", "waiting")
         return {"run": {k: v for k, v in run.items() if k != "outputs"}, "waiting": waiting}
+    if run.get("proposal"):  # the directors' step is the decision: no second recommendation to decide
+        return dhiproposal.conclude(ctx, rid, run, "approved")
     return _finish(ctx, s, rid, run, steps, templates, final, emps, outputs, set(run["scope"]))
 
 

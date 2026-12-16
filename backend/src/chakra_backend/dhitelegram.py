@@ -466,6 +466,12 @@ def run_schedules(ctx) -> list[str]:
             dhi.log(ctx, "scheduler", "failed", f"schedules/{s['id']}", e.code)
             dhi.db(ctx).commit()
     try:
+        from . import dhiproposal
+
+        dhiproposal.pick(ctx)  # proposals shared by Vyasa's product owners
+    except ChakraError as e:
+        dhi.log(ctx, "scheduler", "failed", "proposals", e.message)
+    try:
         dhireview.announce(ctx)  # what waits for the owner, once per task
     except ChakraError as e:  # no studio yet: nothing waits
         dhi.log(ctx, "scheduler", "review-announce-failed", "", e.message)
