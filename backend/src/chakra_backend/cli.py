@@ -132,9 +132,30 @@ def ask_main(argv: list[str]) -> int:
     return code
 
 
+def work_main(argv: list[str]) -> int:
+    """`chakra work <verb> --as <employee> ...`: what an AI employee creates and records itself (see employeework.py)."""
+    req, it = {"verb": argv[0] if argv else ""}, iter(argv[1:])
+    for a in it:
+        if a.startswith("--"):
+            value = next(it, "")
+            req[a[2:]] = sys.stdin.read() if value == "-" else value
+    if mine := os.environ.get("CHAKRA_EMPLOYEE", ""):  # set by Chakra for a model at work: it cannot act as someone else
+        if req.get("as", mine) != mine:
+            sys.stdout.write(json.dumps({"ok": False, "error": {"code": "forbidden", "message": "you may act only as yourself"}}) + "\n")
+            return 1
+        req["as"] = mine
+    req.setdefault("task", os.environ.get("CHAKRA_TASK", ""))
+    req.setdefault("project", os.environ.get("CHAKRA_PROJECT", ""))
+    out, code = run(["work", "run"], json.dumps(req))
+    sys.stdout.write(json.dumps(out) + "\n")
+    return code
+
+
 def main() -> None:
     if sys.argv[1:] == ["--persistent"]:
         sys.exit(serve())
+    if sys.argv[1:2] == ["work"]:
+        sys.exit(work_main(sys.argv[2:]))
     if sys.argv[1:2] == ["ask"]:
         sys.exit(ask_main(sys.argv[2:]))
     out, code = run(sys.argv[1:], "" if sys.stdin.isatty() else sys.stdin.read())

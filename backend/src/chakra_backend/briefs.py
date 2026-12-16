@@ -227,6 +227,12 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
         lookup = (f"You can look things up about this project by running `chakra ask <what>` (project {p.id}, task {task['id']}; set CHAKRA_PROJECT and CHAKRA_TASK or pass --project and --task). "
                   f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
 
+    if emp["app"] == "vyasa":
+        lookup += (f"\n\nTo create or record something in Yojana (project {p.id}, task {task['id']}), end your answer with a block that Chakra carries out as you, "
+                   "one JSON object per line:\n```work\n{\"verb\": \"task-create\", \"title\": \"...\", \"objective\": \"...\"}\n```\n"
+                   "The verbs and their fields are in your skill `Recording work in Yojana`. \"$1\" means the id made by the first line, \"$2\" by the second. "
+                   "Write only what your task asks and your role allows; no block when there is nothing to record.")
+
     sections: dict = {}  # what each part of the prompt is and how long, for the run log
 
     def system(rules_t: str, skill_t: list) -> str:
