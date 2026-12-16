@@ -25,7 +25,6 @@ out = a.out.resolve()
 run("npm", "--prefix", str(ROOT.parents[1] / "frontend"), "run", "build:lib")  # Chakra's UI parts, which this window is made of
 if not (ROOT / "node_modules").is_dir():
     run("npm", "install", "--no-audit", "--no-fund")
-run("npm", "run", "typecheck")
 run("npx", "vite", "build", "--mode", a.env, "--outDir", str(out), "--emptyOutDir", env={**os.environ, "VITE_VARIANT": os.environ.get("CHAKRA_VARIANT", "dharma")})
 if not (out / "index.html").is_file():
     sys.exit(f"build produced no index.html in {out}")

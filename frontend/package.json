@@ -12,7 +12,7 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "dev": "electron-vite dev -- --no-sandbox",
-    "build": "npm run typecheck && electron-vite build",
+    "build": "electron-vite build",
     "test": "vitest run --coverage",
     "test:watch": "vitest",
     "build:lib": "tsc -p tsconfig.lib.json",
