@@ -32,45 +32,32 @@ def test_a_shared_proposal_is_discussed_in_dhi_and_any_director_decides(d, monke
         return said["recommend"] if "PASS or DISMISS" in user else "noted"
 
     monkeypatch.setattr(dhi, "model_answer", model)
-    state = lambda tid: next(t for t in projects._rows(s, "SP-V", "Backlog") if t["id"] == tid)  # noqa: E731
 
-    def shared(n, title, answer):  # what Vyasa's workflow leaves behind: a story, its draft and the owner's word
-        projects._put(s, "SP-V", "Items", {"id": f"W{n}", "title": title, "status": "approved"})
-        for tid, step, text in ((f"T{n}0", dhiproposal.DRAFT, "Add it."), (f"T{n}1", dhiproposal.SHARES, answer)):
-            path = f"{tid}/out.md"
-            projects._put(s, "SP-V", "Backlog", {c: "" for c in studioprojects.STUDIO.backlog} | {"id": tid, "title": step, "status": "done", "item_id": f"W{n}", "output_ref": path})
-            studioprojects.artifact_save(s, {"projectId": "SP-V", "taskId": tid, "path": path, "content": text, "reason": "test"})
+    def send(title):  # what another app does: only save it
+        return dhiproposal.send(handover._ctxs(d.ctx())[0], {"app": "vyasa", "appId": "appv", "actorId": "e1", "product": "Vyasa", "title": title, "description": "Add it."})["proposalId"]
 
-    def proposal(title):
-        return next(t for t in projects._rows(s, "SP-V", "Backlog") if t.get("kind") == "proposal" and t["title"] == title)
+    state = lambda pid: dhiproposal._row(d.ctx(), pid)["status"]  # noqa: E731
 
     def decide(decision, **kw):
         item = next(i for i in ok(d, "review-list", APP)["items"] if i["kind"] != "workflow_start")
         ok(d, "review-decide", APP | {"projectId": item["projectId"], "taskId": item["taskId"], "decision": decision, **kw})
         return item
 
-    shared(1, "Dark mode", "SHARE it is useful")
-    assert len(dhiproposal.pick(d.ctx())) == 1 and dhiproposal.pick(d.ctx()) == []
-    assert proposal("Dark mode")["status"] == "waiting_on_human"
-    assert any("Software Architect of vyasa" in system for system, _ in asked)  # Vyasa's own people answered
+    first = send("Dark mode")
+    assert state(first) == "sent" and not asked and not ok(d, "review-list", APP)["items"]  # nothing happens until Dhi is opened
+    ok(d, "intake", APP)
+    assert state(first) == "with_directors"
+    assert ok(d, "intake", APP)["taken"] == []
+    assert any("Software Architect of vyasa" in system for system, _ in asked)
     item = decide("approve")
-    assert "Add it." in item["objective"] and "PASS worth" in item["objective"]
-    assert (proposal("Dark mode")["status"], proposal("Dark mode")["output_ref"]) == ("done", "approved")
-    assert any(i["title"] == "Build: Dark mode" for i in projects._rows(s, "SP-V", "Items"))  # active work
+    assert "Add it." in item["objective"] and "PASS worth" in item["objective"] and state(first) == "approved"
 
-    shared(2, "Sounds", "SHARE")
-    dhiproposal.pick(d.ctx())
+    second = send("Sounds")
+    ok(d, "intake", APP)
     decide("reject", comment="not this year")
-    assert proposal("Sounds")["output_ref"] == "declined" and "not this year" not in str(proposal("Sounds"))
+    assert state(second) == "declined" and "not this year" not in str(dhiproposal._row(d.ctx(), second))
 
     said["recommend"] = "DISMISS no need"
-    shared(3, "Confetti", "SHARE")
-    dhiproposal.pick(d.ctx())
-    assert proposal("Confetti")["output_ref"] == "declined" and not ok(d, "review-list", APP)["items"]
-
-    shared(4, "Kept", "DROP not worth it")
-    assert dhiproposal.pick(d.ctx()) == [] and not any(t["title"] == "Kept" for t in projects._rows(s, "SP-V", "Backlog"))
-    assert state("T41")["status"] == "done"
-    d._db.execute("INSERT INTO c_designations (id, name, status, sync, is_dirty, is_deleted) VALUES ('dg1', 'Director', 'active', 0, 0, 0)")
-    d._db.commit()
-    assert not dhiapproval.is_director(d.ctx(), "e1")  # once the company names directors, only they are
+    third = send("Confetti")
+    ok(d, "intake", APP)
+    assert state(third) == "declined" and not ok(d, "review-list", APP)["items"]
