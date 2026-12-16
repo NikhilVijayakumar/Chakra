@@ -7,7 +7,7 @@ from datetime import date, datetime, time as day_time, timedelta
 import time
 from uuid import uuid4
 
-from . import appfeatures, dhi, planning, policy, studio
+from . import appfeatures, dhi, localmode, planning, policy, studio
 from .errors import ChakraError
 
 PROJECT = "start"
@@ -35,11 +35,15 @@ def _db(ctx):
 
 
 def is_director(ctx, actor: str) -> bool:
+    """An active person with access to Dhi. Where the company has a `Director` designation, they must also hold it; a machine
+    without that data (Dharma's, not synced here; or no sign-in) has no such designation, and access to Dhi is enough."""
+    if actor == localmode.USER and not localmode.login_off():  # left over from running without sign-in
+        return False
     company = studio.company(ctx)
-    found = company.execute("""SELECT 1 FROM c_employees e JOIN c_designations d ON d.id=e.designation_id
-        WHERE e.id=? AND e.is_deleted=0 AND d.is_deleted=0
-        AND lower(trim(e.status))='active' AND lower(trim(d.name))='director'""", (actor,)).fetchone()
-    if not found:
+    named = company.execute("SELECT 1 FROM c_designations WHERE is_deleted=0 AND lower(trim(name))='director'").fetchone()
+    found = company.execute("""SELECT d.name FROM c_employees e LEFT JOIN c_designations d ON d.id=e.designation_id AND d.is_deleted=0
+        WHERE e.id=? AND e.is_deleted=0 AND lower(trim(e.status))='active'""", (actor,)).fetchone()
+    if not found or (named and str(found["name"] or "").strip().lower() != "director"):
         return False
     try:
         app = appfeatures.resolve_app(ctx, {"appName": dhi.APP_NAME})

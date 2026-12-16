@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 
-from . import dhi, dhiapproval, dhirun, handover, policy, reviewpoints, studio, studioprojects
+from . import dhi, dhiapproval, dhiproposal, dhirun, handover, policy, reviewpoints, studio, studioprojects
 from .errors import ChakraError
 
 KEY = "review:"  # the purpose of the message goes in its key; the project and the task follow
@@ -31,6 +31,9 @@ def waiting(ctx) -> list[dict]:
             if t["status"] in ("todo", "waiting_on_human") and policy.needs_person(s.db, t) and all(tasks.get(d, {}).get("status") == "done" for d in deps):
                 out.append({"projectId": r["id"], "project": r["name"], "taskId": t["id"], "title": t["title"], "objective": t.get("objective", ""), "kind": t.get("kind", ""),
                             "stage": t.get("stage", ""), "work": [{"id": d, "title": tasks[d]["title"], "output": tasks[d].get("output_ref", "")} for d in deps if d in tasks]})
+                run = dhirun.run_of(ctx, r["id"], t)
+                if run and run.get("proposal"):  # a director reads the proposal and the recommendation here
+                    out[-1]["objective"] = f"{run['question']}\n\nOperations recommendation:\n{run['outputs'].get(dhiproposal.RECOMMENDS, '')}"
     return out
 
 
@@ -51,6 +54,14 @@ def _decide(ctx, actor: str, project_id: str, task_id: str, decision: str, comme
     s = studio.studio_ctx(ctx)
     p = studioprojects._p(s, {"projectId": project_id}, write=False)
     task = p.need("Backlog", task_id, "task in the backlog")
+    run = dhirun.run_of(ctx, project_id, task)
+    if run and run.get("proposal"):  # a decision, not a redo: declining ends it, and the comment stays in Dhi
+        if not dhiapproval.is_director(ctx, actor):
+            raise ChakraError("forbidden", "A director with Dhi access must decide.")
+        dhiproposal.decided(ctx, run, task, "approved" if decision == "approve" else "declined")
+        dhi.log(ctx, actor, f"review:{decision}", f"{project_id}:{task_id}", comment[:200])
+        dhi.db(ctx).commit()
+        return {"title": item["title"], "project": item["project"], "run": run["id"]}
     if task.get("link_ref"):  # a person's task was also made in Dharma: close that one too
         out = handover.complete(ctx, {"humanTaskRef": task["link_ref"], "result": comment, "actorId": "", "verdict": VERDICTS[decision]})
     else:
