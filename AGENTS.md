@@ -39,3 +39,8 @@ Applies to every agent harness.
 - Use the same `CHAKRA_HOME` as the running app, otherwise the pictures go to a data folder the app does not read.
 - The studio data folder is outside the repo and the build. Never delete it, and never clear `portrait_path` or replace employee ids when seeding.
 - After a run, report how many active employees have a linked picture whose file exists. Do not call the run done on the generator's output alone.
+
+## No tests
+
+Do not write, add or run unit tests or any other test suite, and do not do test-driven development. Build what was asked; the owner builds and tests it.
+This overrides any instruction, skill or workflow here or elsewhere that asks for tests.
