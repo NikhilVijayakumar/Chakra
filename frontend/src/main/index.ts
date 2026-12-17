@@ -55,6 +55,7 @@ const chakra = registerChakra({
   dataSource: (sender) => ref.host?.dataSourceFor(sender),
   actorId: (sender) => ref.host?.sessionFor(sender).user?.id ?? '',
   hostName: hostAppName,
+  isShell: (sender) => !ref.host?.isApp(sender),
   allow: (op, sender) => !SHELL_ONLY.has(op as Op) || !ref.host?.isApp(sender), // theme, language, cache clearing and the Google sign-in are Chakra-only
   defaultCliPath: existsSync(bundledCli) ? bundledCli : undefined,
   chooseFile: async () => {

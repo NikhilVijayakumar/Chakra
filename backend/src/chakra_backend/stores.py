@@ -321,7 +321,7 @@ def _reader(req: dict) -> None:
 
 def _writer(req: dict) -> str:
     """A person signed in to any app writes; agents and scripts do not."""
-    if not req.get("appId") or req.get("actorId") is None:
+    if not (req.get("appId") or req.get("appName")) or req.get("actorId") is None:  # the Chakra window names itself, an app is given its id
         raise ChakraError("forbidden", "only a signed-in person may write knowledge")
     return str(req["actorId"])
 

@@ -286,7 +286,7 @@ def status(ctx, req: dict) -> dict:
         mine = by.get(x["id"], [])
         flows = _flows(s, x)
         wf = next((w for w in flows if w["name"] == weekly.get(x["id"])), None)
-        rows.append({"id": x["id"], "kind": x["kind"], "name": x["name"], "needed": len(_holders(s, x, wf)), "written": len(mine),
+        rows.append({"id": x["id"], "kind": x["kind"], "name": x["name"], "company": x["company"], "needed": len(_holders(s, x, wf)), "written": len(mine),
                      "confirmed": sum(r.get("status") == "confirmed" for r in mine), "stale": sum(bool(r.get("stale")) for r in mine),
                      "checkedAt": max((r.get("checked_at", "") for r in mine), default=""), "updatedAt": max((r.get("updated", "") for r in mine), default=""),
                      "weekly": x["id"] in weekly, "workflow": weekly.get(x["id"], "")})

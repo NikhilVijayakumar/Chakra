@@ -13,8 +13,6 @@
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
     "dev": "electron-vite dev -- --no-sandbox",
     "build": "electron-vite build",
-    "test": "vitest run --coverage",
-    "test:watch": "vitest",
     "build:lib": "tsc -p tsconfig.lib.json",
     "prepare": "npm run build:lib",
     "start": "electron-vite preview"

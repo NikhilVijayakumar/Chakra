@@ -17,6 +17,8 @@ export interface RegisterOptions {
   actorId?: (sender: unknown) => string
   /** The host's own name in the sheet's App tab; the CLI resolves its id from the synced sheet when `appId` is empty. */
   hostName?: string
+  /** Whether a calling window is Chakra's own, not an app's: there the actor is whoever signed in to Chakra. */
+  isShell?: (sender: unknown) => boolean
   /** Directory for the CLI location file. Defaults to Electron's userData. */
   configDir?: string
   /** Optional bundled CLI, verified when no user selection exists. */
@@ -77,6 +79,7 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
     if (r.ok) store.set({ cliPath: path, version: r.data.version, verifiedAt: Date.now() })
     return r
   })
+  let shellUser = '' // kept after sign-out: the sign-in screen calls nothing, and the next sign-in replaces it
   ipc.handle(IPC.call, async (e, req: unknown) => {
     const { op, payload } = (req ?? {}) as { op?: string; payload?: unknown }
     if (typeof op !== 'string' || !(op in OPS)) return fail('invalid_request', 'unknown operation')
@@ -93,7 +96,8 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
     }
     if (ACTOR_SCOPED.has(op as Op)) { // who is acting is decided here, never by the renderer
       delete body.actorId
-      const who = opts.actorId?.((e as { sender?: unknown })?.sender)
+      const from = (e as { sender?: unknown })?.sender
+      const who = opts.actorId?.(from) || (opts.isShell?.(from) ? shellUser : '')
       if (!who) return fail('forbidden', 'Sign in to use projects.')
       body.actorId = who
     }
@@ -109,6 +113,7 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
       if (!running) { running = go().finally(() => inflight.delete(key)); inflight.set(key, running) }
       r = await running
     } else r = await go()
+    if (r.ok && (op === 'auth.login' || op === 'auth.local') && opts.isShell?.((e as { sender?: unknown })?.sender)) shellUser = (r.data as { user?: { id?: string } }).user?.id ?? ''
     if (r.ok && op === 'prefs.set') broadcast(IPC.prefsChanged, r.data) // every open app follows the change
     return r
   })
