@@ -335,6 +335,44 @@ export const OPS = {
   'dhi.mailPrefer': ['dhi', 'mail-prefer'],
   'dhi.messageList': ['dhi', 'message-list'],
   'dhi.tick': ['dhi', 'tick'],
+  'dhi.board': ['dhi', 'board'],
+  'orders.list': ['orders', 'list'],
+  'orders.plan': ['orders', 'plan'],
+  'orders.execute': ['orders', 'execute'],
+  'orders.control': ['orders', 'control'],
+  'orders.review': ['orders', 'review'],
+  'orders.trust': ['orders', 'trust'],
+  'orders.read': ['orders', 'read'],
+  'knowledge.open': ['knowledge', 'open'],
+  'knowledge.confirm': ['knowledge', 'confirm'],
+  'knowledge.gaps': ['knowledge', 'gaps'],
+  'knowledge.gapDiscuss': ['knowledge', 'gap-discuss'],
+  'knowledge.gapDraft': ['knowledge', 'gap-draft'],
+  'knowledge.gapSave': ['knowledge', 'gap-save'],
+  'knowledge.gapBook': ['knowledge', 'gap-book'],
+  'knowledge.noteSave': ['knowledge', 'note-save'],
+  'knowledge.storeDeclare': ['knowledge', 'store-declare'],
+  'knowledge.people': ['knowledge', 'people'],
+  'service.notifications': ['service', 'notifications'],
+  'service.work': ['service', 'work'],
+  'dhi.knowledgeStatus': ['dhi', 'knowledge-status'],
+  'dhi.knowledgeCheck': ['dhi', 'knowledge-check'],
+  'dhi.knowledgeWeekly': ['dhi', 'knowledge-weekly'],
+  'dhi.teamWork': ['dhi', 'team-work'],
+  'dhi.meetingHold': ['dhi', 'meeting-hold'],
+  'dhi.cycleAdvance': ['dhi', 'cycle-advance'],
+  'dhi.gates': ['dhi', 'gates'],
+  'dhi.gateSave': ['dhi', 'gate-save'],
+  'dhi.knowledgeSubjects': ['dhi', 'knowledge-subjects'],
+  'dhi.knowledgeSubject': ['dhi', 'knowledge-subject'],
+  'dhi.sheetSave': ['dhi', 'sheet-save'],
+  'dhi.sheetFill': ['dhi', 'sheet-fill'],
+  'dhi.productMap': ['dhi', 'product-map'],
+  'dhi.productReport': ['dhi', 'product-report'],
+  'dhi.planDraft': ['dhi', 'plan-draft'],
+  'dhi.planThread': ['dhi', 'plan-thread'],
+  'dhi.planDiscuss': ['dhi', 'plan-discuss'],
+  'dhi.planCompare': ['dhi', 'plan-compare'],
   'dhi.reviewList': ['dhi', 'review-list'],
   'dhi.reviewDecide': ['dhi', 'review-decide'],
   'handover.create': ['handover', 'create'],
@@ -403,13 +441,13 @@ export const OPS = {
 } as const
 export type Op = keyof typeof OPS
 /** Operations about a project's work: main adds the signed-in employee as `actorId`, so a renderer cannot act as someone else. */
-export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.', 'insight.', 'handover.', 'policy.', 'review.', 'workflow.', 'template.', 'graph.', 'change.']
+export const ACTOR_PREFIXES = ['project.', 'role.', 'sprint.', 'task.', 'time.', 'report.', 'studio.', 'dhi.', 'flow.', 'insight.', 'handover.', 'policy.', 'review.', 'workflow.', 'template.', 'graph.', 'change.', 'knowledge.', 'orders.']
 export const ACTOR_SCOPED: ReadonlySet<Op> = new Set<Op>((Object.keys(OPS) as Op[]).filter((o) => ACTOR_PREFIXES.some((p) => o.startsWith(p))))
 export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
   (Object.keys(OPS) as Op[]).filter((o) => o === 'auth.login' || o === 'auth.local' || o.startsWith('content.') || o.startsWith('quarantine.') || o.startsWith('app.') || o.startsWith('attendance.') || ACTOR_SCOPED.has(o))
 )
 /** Operations only the Chakra window may run (never an embedded app). */
-export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local'])
+export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local', 'service.work'])
 export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.setRemote', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart'])
 
 export interface ChakraApi {

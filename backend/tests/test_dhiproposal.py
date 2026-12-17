@@ -22,12 +22,18 @@ def test_a_shared_proposal_is_discussed_in_dhi_and_any_director_decides(d, monke
                      (f"VE-V{i}", role, f"RT-V{i}"))
     s.db.commit()
     assert flow.seed(studio.studio_ctx(d.ctx())) == {"added": 2} and flow.seed(studio.studio_ctx(d.ctx())) == {"added": 0}
+    phases_spec = importlib.util.spec_from_file_location("dhi_phases_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_phases_seed.py")
+    phases = importlib.util.module_from_spec(phases_spec)
+    phases_spec.loader.exec_module(phases)
+    assert phases.seed(studio.studio_ctx(d.ctx()))
     assert dhiapproval.is_director(d.ctx(), "e1")  # no Director designation on this machine: access to Dhi is enough
     assert not dhiapproval.is_director(d.ctx(), "nobody")
     said = {"recommend": "PASS worth a look"}
     asked = []
 
     def model(ctx, rt, m, system, user, web=False):
+        if "has no project yet" in user:  # the CEO creates the project
+            return user.split("yours to change:\n", 1)[1]
         asked.append((system, user))
         return said["recommend"] if "PASS or DISMISS" in user else "noted"
 

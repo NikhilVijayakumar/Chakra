@@ -23,9 +23,11 @@ def chat(ctx, req: dict) -> dict:
             raise ChakraError("forbidden", "that employee belongs to another app")
         role = studio._get(ctx, "role_templates", employee["role_template_id"], "role template")
         system = dhipeople._persona(ctx, employee, role) + "\n\n" + system
+    system += " This is a conversation: nothing in it is recorded or carried out, so add no `work` block."
     said = "\n\n".join(f"{'Person' if m['role'] == 'user' else 'You'}: {m['text']}" for m in messages)
     harness = studio._t(req, "harness") or "lmstudio"
     answer = dhi.model_answer(ctx, harness, studio._t(req, "model"), system, said)
+    answer = re.sub(r"```work\b.*?```", "", answer, flags=re.S).strip() or answer  # a role's skills may still ask for one
     if req.get("projectId"):  # kept with the project it is about, so what was discussed can be read later
         pid = studioprojects._p(ctx, req).id
         name = re.sub(r"[^A-Za-z0-9_-]", "", str(req.get("chatId") or ""))[:40] or "chat"

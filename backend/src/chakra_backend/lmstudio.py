@@ -274,7 +274,7 @@ def run_task(ctx, req: dict) -> dict:
         artifact_inputs=brief.get("artifactInputs"))
     status = "done" if not findings else "blocked"  # done goes to review; blocked waits for the owner or another harness
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status, "output_ref": path}})
-    if not findings and emp_app == "vyasa":  # what the employee decided to create or record is carried out as that employee, under its role
+    if not findings and emp_app in ("vyasa", "dhi"):  # what the employee decided to create or record is carried out as that employee, under its role
         from . import employeework
 
         employeework.act(ctx, task["assignee_id"], p.id, task["id"], answer)

@@ -53,8 +53,8 @@ def seed(ctx) -> list[str]:
 
     for wf in [w for w in studio._rows(ctx, "workflows") if w["app"] == APP and w["status"] == "active"]:
         steps = json.loads(wf["steps"])
-        if wf["section"] not in SECTIONS or wf["kind"] == "other" or any(s["key"] == "plan" for s in steps):
-            continue
+        if wf["section"] not in SECTIONS or wf["kind"] == "other" or any(s["key"] == "plan" for s in steps) or not any(s["key"] == "review" for s in steps):
+            continue  # the proposal review has its own shape
         sec, lead = wf["section"], LEAD_OF[wf["section"]]
         st = {n: stage(sec, n, g) for n, g in STAGES}
         head = [

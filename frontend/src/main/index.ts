@@ -1,6 +1,7 @@
 // The Chakra shell: signs the user in, lists the installed apps they may open, and runs each in its own window
 // with the Chakra bridge. Apps never touch the CLI directly; their appId is set here, per window.
 import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { HelperHost, createRegistryClient, importExternalApps, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers, registerRegistry } from '../library/main'
@@ -78,7 +79,18 @@ void importExternalApps(registry.external, join(app.getPath('userData'), 'extern
 let win: BrowserWindow | null = null
 ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, registry, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
 
+// The suite's background service: any Chakra window starts it, so no app has to be opened for another's work. It does no
+// model work; it ends when this window does (its input closes), and a second window's one waits its turn.
+let service: ChildProcess | null = null
+const startService = async (): Promise<void> => {
+  const cli = await chakra.cliPath()
+  if (!cli) return
+  service = spawn(cli, ['background'], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, env: { ...process.env, CHAKRA_APPS_DIR: appsRoot } })
+  service.on('error', () => { service = null }) // a CLI that cannot start must not take the window with it
+}
+app.on('will-quit', () => { service?.kill() })
 app.whenReady().then(() => {
+  void startService()
   win = new BrowserWindow({
     width: 1280,
     height: 800,

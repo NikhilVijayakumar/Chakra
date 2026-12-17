@@ -377,7 +377,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
       if (!existsSync(pick)) return fail('cli_missing', `The CLI chosen for ${app.name} is not at ${pick}. Choose another in its settings.`)
       app = { ...app, cli: { ...app.cli, command: pick } }
     }
-    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: suite },
+    return { ok: true, data: connect(app, { CHAKRA_ACTOR: u.id, CHAKRA_APP: grant.id, CHAKRA_APP_NAME: grant.name, CHAKRA_APP_VERSION: app.version, CHAKRA_APP_DATA: own, CHAKRA_COMMON_DATA: suite, CHAKRA_DATA_ROOT: data, [`${app.slug.toUpperCase().replace(/-/g, '_')}_STUDIO_HOME`]: data },
       { emit: (channel, d) => views.send?.(wcId(), channel, d), ask: (kind, payload) => (opts.dialog ?? electronDialog(opts.window ?? (() => null)))(kind, payload) }) }
   }
 

@@ -13,6 +13,7 @@ import json
 from . import dhi, dhiapproval, dhiproposal, dhirun, handover, policy, reviewpoints, studio, studioprojects
 from .errors import ChakraError
 
+START = "workflow-start:"  # a request to start; Telegram answers it with the same buttons as a review
 KEY = "review:"  # the purpose of the message goes in its key; the project and the task follow
 VERDICTS = {"approve": "approved", "reject": "rejected"}
 
@@ -98,7 +99,8 @@ def announce(ctx) -> int:
     directors = [actor for actor in dhi.employees(ctx) if dhiapproval.is_director(ctx, actor)]
     for actor in directors:
         for i in dhiapproval.waiting(ctx, actor):
-            dhi.notify(ctx, actor, dhi.say(ctx, "dhi-workflow-start", title="A workflow"), f"workflow-start:{i['taskId']}:{actor}")
+            text = f"{dhi.say(ctx, 'dhi-workflow-start', title=i['title'])}\n\n{i['objective'][:600]}"  # which one, and why
+            dhi.notify(ctx, actor, text, f"{START}{i['taskId']}:{actor}")
             n += 1
     for i in waiting(ctx):
         work = "\n".join(f"- {w['title']}" for w in i["work"]) or "- (nothing yet)"

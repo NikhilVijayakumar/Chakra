@@ -76,8 +76,15 @@ def studio_root(ctx) -> Path:
 
 
 def _rows(ctx, cid: str, **where) -> list[dict]:
+    memo = getattr(ctx, "memo", None)  # set only on a read-only copy of the context (stores.py)
+    key = (cid, repr(sorted(where.items())))
+    if memo is not None and key in memo:
+        return list(memo[key])
     c = ctx.registry.get(cid)
-    return _visible(ctx, cid, dbm.effective_rows(ctx.db if c.store == "local" else company(ctx), c, where or None))
+    rows = _visible(ctx, cid, dbm.effective_rows(ctx.db if c.store == "local" else company(ctx), c, where or None))
+    if memo is not None:
+        memo[key] = list(rows)
+    return rows
 
 
 # ---- each app owns its own studio: a call from an app sees and changes only that app's data

@@ -198,7 +198,10 @@ DEFAULTS = [
 
 def rows(db, kind: str, scope: str = "") -> list[dict]:
     """The rows of one kind for a scope, the project's own first, then the defaults. Seeds the defaults the first time."""
+    mine = not db.in_transaction  # a caller's own transaction stays theirs to commit
     db.executemany("INSERT OR IGNORE INTO policy (id, scope, kind, name, data) VALUES (?, '', ?, ?, ?)", [(i, k, n, json.dumps(d)) for i, k, n, d in DEFAULTS])
+    if mine:
+        db.commit()  # left open, the app's long-lived process keeps the database locked for everyone else
     got = db.execute("SELECT id, scope, kind, name, data FROM policy WHERE kind=? AND scope IN (?, '') ORDER BY scope DESC, name", (kind, scope)).fetchall()
     return [{"id": r["id"], "scope": r["scope"], "kind": r["kind"], "name": r["name"], "data": json.loads(r["data"])} for r in got]
 
