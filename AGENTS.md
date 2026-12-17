@@ -26,7 +26,7 @@ Applies to every agent harness and every app.
 
 - Live data lives in one folder outside the repos and the builds, one subfolder per suite (`dharma/`, `riddhi/`, `karma/`, `vyasa/`) and one per app inside it. `CHAKRA_HOME` is `dharma/`, and `chakra.sqlite` (`data_root`) names the folder itself. On the owner's Windows machine it is `E:\BAVANS\Dev\Data`.
 - Never keep an app's data in a build output or a repo (gitignored folders included).
-- Inside Chakra an app gets `CHAKRA_APP_DATA` (its own folder) and `CHAKRA_COMMON_DATA` (the data folder). Write only under these.
+- Inside Chakra an app gets `CHAKRA_APP_DATA` (its own folder) and `CHAKRA_COMMON_DATA` (the data folder). Write only under these. Every app of every suite also gets `CHAKRA_DATA_ROOT` (the data folder, for reading shared data such as Dhi and the studio) and the same value as `<APP>_STUDIO_HOME`.
 - Never delete, overwrite or re-seed the data folder as part of a build or a test. Test on a copy and repoint `data_root` in the copy.
 - Some repo `data/` folders (ChitraKathaSutra, KathaSutra run outputs) are directory links into the data folder. Never run `git clean -x`, or delete a repo folder recursively, without removing the link first (`rmdir <link>`).
 

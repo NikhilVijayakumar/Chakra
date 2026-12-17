@@ -10,8 +10,10 @@ are read from `opencode session export` after the run.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -103,7 +105,14 @@ def parse_opencode(export: str) -> dict:
             "tokens": _tokens(i, o, cr, cw, r, sum(parts) if parts else None), "apiMs": None, "turns": len(replies), "reportedCostUsd": info.get("cost"), "costBasis": ""}
 
 
-def command(harness: str, model: str, work: Path, prompt: str, web: bool = False) -> tuple[list[str], str | None]:
+def _guard() -> str:
+    """Settings for an employee at work: every shell call passes workguard.py first."""
+    me = f'"{Path(sys.executable).as_posix()}"' + ("" if getattr(sys, "frozen", False) else " -m chakra_backend.cli")  # the built CLI is its own program
+    run = f"{me} workguard || exit 2"  # a guard that cannot start must refuse, not let through
+    return json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": run}]}]}})
+
+
+def command(harness: str, model: str, work: Path, prompt: str, web: bool = False, acting: bool = False, look: str = "") -> tuple[list[str], str | None]:
     """The command line and what goes to its standard input. Raises when the harness is not installed."""
     exe = shutil.which({"claude": "claude", "codex": "codex", "agy": "agy", "opencode": "opencode"}[harness])
     if not exe:
@@ -115,9 +124,13 @@ def command(harness: str, model: str, work: Path, prompt: str, web: bool = False
         (work / "opencode.json").write_text(DENY_ALL, encoding="utf-8")
         return [exe, "run", "--standalone", "--format", "json", *m], prompt
     if harness == "claude":  # no tools, no skills, no MCP, only project settings (there are none in the empty folder): the owner's own setup stays out
-        tools = ["--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch,WebFetch"] if web else ["--tools", ""]
+        allowed = (["Bash(chakra work:*)"] if acting else []) + (["WebSearch", "WebFetch"] if web else [])  # an employee at work may run `chakra work`, nothing else
+        names = ",".join(a.split("(")[0] for a in allowed)
+        tools = ["--tools", names, "--allowedTools", ",".join(allowed)] if allowed else ["--tools", ""]
+        if look:  # may read one folder and nothing else: reads inside it need no permission, everything outside is refused; secrets are denied by name
+            tools = ["--tools", "Read,Grep,Glob", "--add-dir", look, "--disallowedTools", "Read(**/.env*),Read(**/*.pem),Read(**/*.key),Read(**/*secret*),Read(**/*credential*)"]
         return [exe, "-p", "--output-format", "stream-json", "--verbose", *tools, "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence",
-                "--setting-sources", "project", *m], prompt
+                "--setting-sources", "project", *(["--settings", _guard()] if acting else []), *m], prompt
     if harness == "codex":
         # web: search only, with the shell off, so a hostile page cannot make it read local files
         extra = ["--disable", "shell_tool", "--disable", "unified_exec", "-c", 'web_search="live"'] if web else []
@@ -130,14 +143,25 @@ def command(harness: str, model: str, work: Path, prompt: str, web: bool = False
 PARSERS = {"claude": parse_claude, "codex": parse_codex, "agy": parse_agy, "opencode": parse_opencode}
 
 
-def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, web: bool = False) -> dict:
-    """One run: the normalised record plus `elapsedMs`, measured by Chakra. The work folder is empty so no project file or setting is picked up."""
+def background() -> bool:
+    """True inside the background service, which may run no model (services.py)."""
+    return os.environ.get("CHAKRA_NO_LLM") == "1"
+
+
+def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, web: bool = False, env: dict | None = None, look: str = "") -> dict:
+    """One run: the normalised record plus `elapsedMs`, measured by Chakra. The work folder is empty so no project file or setting is picked up.
+    `env` (claude only) names the employee at work, who may then run `chakra work` itself."""
+    if background():
+        raise ChakraError("deferred", "this needs a model: run it from Chakra's notifications")
     work.mkdir(parents=True, exist_ok=True)
     model = model or modellist.terminal_model(harness)  # isolating the run must not change which model the owner chose
-    cmd, stdin = command(harness, model, work, prompt, web)
+    cmd, stdin = command(harness, model, work, prompt, web, bool(env), look)
+    if env:
+        here = Path(sys.executable).parent  # where the `chakra` command is
+        env = os.environ | env | {"PATH": os.pathsep.join((str(here), str(here / "Scripts"), os.environ.get("PATH", "")))}
     t0 = time.monotonic()
     try:
-        done = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, timeout=timeout, stdin=None if stdin is not None else subprocess.DEVNULL)
+        done = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, timeout=timeout, stdin=None if stdin is not None else subprocess.DEVNULL, **({"env": env} if env else {}))
     except subprocess.TimeoutExpired as e:
         raise ChakraError("runtime_error", f"{harness} did not finish in {timeout:.0f}s") from e
     except OSError as e:

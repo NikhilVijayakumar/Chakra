@@ -16,11 +16,12 @@ import time
 from datetime import date
 from pathlib import Path
 
-from . import appfeatures, harness, lmstudio, modellist, policy, studio, studioprojects
+from . import appfeatures, harness, lmstudio, modellist, policy, records, studio, studioprojects
+from .agents import Answer, model_answer  # noqa: F401 -- used across Dhi
 from .errors import ChakraError
 
 APP_NAME = "Dhi"
-MAX_TEXT = 8000
+MAX_TEXT = records.MAX_TEXT
 DECISIONS = ("approved", "modified", "deferred", "rejected")
 APPROVED = "approved"  # a register record with this status was approved by a person
 
@@ -48,6 +49,7 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "profile": ("company", "Company profile", [_f("attribute"), _f("value", "long")]),
     "objectives": ("company", "Business objectives", [_f("title"), _f("period", options=["annual", "quarterly", "monthly"]), _f("target"), _f("due_date", "date"), _f("progress", "number"), _s("proposed", APPROVED, "achieved", "missed")]),
     "portfolio": ("strategy", "Product portfolio", [_f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("remaining_hours", "number"), _f("notes", "long"), _s("proposed", "active", "supporting", "research", "deferred", "published")]),
+    "products": ("strategy", "Product reports", [_f("name"), _f("owner"), _f("repository"), _f("commit"), _f("commit_date"), _f("synced_at"), _f("vision", "long"), _f("purpose", "long"), _f("users", "long"), _f("features", "long"), _f("how_it_works", "long"), _f("how_to_use", "long"), _f("stack", "long"), _f("done", "long"), _f("pending", "long"), _f("depends_on"), _f("readiness", options=["unknown", "not_ready", "ready"]), _f("market", "long"), _f("risks", "long"), _f("questions", "long"), _f("answers", "long"), _s("draft", "confirmed")]),
     "divisions": ("strategy", "Product divisions", [_f("division"), _f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("notes", "long"), _s("proposed", "active", "research", "deferred")]),
     "monthly_plans": ("strategy", "Monthly plans", [_f("month"), _f("product", "number"), _f("rnd", "number"), _f("marketing", "number"), _f("operations", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
     "capacity": ("operations", "Human capacity", [_f("person"), _f("week"), _f("hours", "number"), _f("commitments", "long"), _f("skills")]),
@@ -126,6 +128,14 @@ def db(ctx) -> sqlite3.Connection:
     return _OPEN[path]
 
 
+def home(ctx, kind: str) -> sqlite3.Connection:
+    """The database a kind of record lives in: the shared store, or Dhi's own for what is confidential."""
+    if kind not in records.SHARED:
+        return db(ctx)
+    db(ctx).commit()  # seeds the companies on a new machine, before they are copied over
+    return records.connection(ctx)
+
+
 def _put(c, kind: str, rid: str, data: dict, by: str) -> None:
     c.execute("INSERT INTO records (kind, id, data, updated_at, updated_by) VALUES (?,?,?,?,?) ON CONFLICT(kind, id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at, updated_by=excluded.updated_by, is_deleted=0",
               (kind, rid, json.dumps(data), time.time(), by))
@@ -136,7 +146,7 @@ def named(ctx, text: str) -> str:
 
 
 def stored(ctx, kind: str) -> list[dict]:
-    return [{"id": r["id"], **json.loads(r["data"])} for r in db(ctx).execute("SELECT id, data FROM records WHERE kind=? AND is_deleted=0 ORDER BY id", (kind,))]
+    return [{"id": r["id"], **json.loads(r["data"])} for r in home(ctx, kind).execute("SELECT id, data FROM records WHERE kind=? AND is_deleted=0 ORDER BY id", (kind,))]
 
 
 def rows(ctx, kind: str) -> list[dict]:
@@ -152,20 +162,20 @@ def get(ctx, kind: str, rid) -> dict:
     return row
 
 
-def log(ctx, actor: str, action: str, ref: str, detail: str = "") -> None:
-    db(ctx).execute("INSERT INTO audit (at, actor, action, ref, detail) VALUES (?,?,?,?,?)", (time.time(), actor, action, ref, detail[:2000]))
+def log(ctx, actor: str, action: str, ref: str, detail: str = "", kind: str = "") -> None:
+    home(ctx, kind).execute("INSERT INTO audit (at, actor, action, ref, detail) VALUES (?,?,?,?,?)", (time.time(), actor, action, ref, detail[:2000]))
 
 
 def save(ctx, kind: str, rid: str, data: dict, actor: str, action: str) -> dict:
     data = {k: v for k, v in data.items() if k != "id"}
-    _put(db(ctx), kind, rid, data, actor)
-    log(ctx, actor, action, f"{kind}/{rid}", json.dumps(data))
-    db(ctx).commit()
+    _put(home(ctx, kind), kind, rid, data, actor)
+    log(ctx, actor, action, f"{kind}/{rid}", json.dumps(data), kind)
+    home(ctx, kind).commit()
     return {"id": rid, **data}
 
 
 def next_id(ctx, kind: str, prefix: str) -> str:
-    n = db(ctx).execute("SELECT COUNT(*) FROM records WHERE kind=?", (kind,)).fetchone()[0]  # deleted rows still count: an id is never reused
+    n = home(ctx, kind).execute("SELECT COUNT(*) FROM records WHERE kind=?", (kind,)).fetchone()[0]  # deleted rows still count: an id is never reused
     return f"{prefix}{n + 1:03d}"
 
 
@@ -318,9 +328,9 @@ def record_delete(ctx, req: dict) -> dict:
     kind = _kind(req)
     old = get_for(ctx, actor_of(ctx, req), kind, req.get("id"))
     actor = actor_of(ctx, req, human=old.get("status") == APPROVED or kind == "schedules")
-    db(ctx).execute("UPDATE records SET is_deleted=1 WHERE kind=? AND id=?", (kind, old["id"]))
-    log(ctx, actor, "delete", f"{kind}/{old['id']}")
-    db(ctx).commit()
+    home(ctx, kind).execute("UPDATE records SET is_deleted=1 WHERE kind=? AND id=?", (kind, old["id"]))
+    log(ctx, actor, "delete", f"{kind}/{old['id']}", kind=kind)
+    home(ctx, kind).commit()
     return {"deleted": True}
 
 
@@ -425,25 +435,6 @@ def _snapshot(ctx, areas: set[str], companies: set[str]) -> str:
     if recs := [{k: r[k] for k in ("id", "title", "status", "outcome")} for r in mine("recommendations")[-20:]]:
         parts.append(f"## Earlier recommendations\n{json.dumps(recs)}")
     return "\n\n".join(parts)[:60000]
-
-
-def model_answer(ctx, runtime: str, model: str, system: str, user: str, web: bool = False) -> str:
-    """One model call. The local server is the default: company data then stays on this machine."""
-    timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
-    if runtime != "lmstudio":
-        answer = harness.execute(runtime, f"{system}\n\n{user}", model, Path(tempfile.gettempdir()) / "chakra-harness" / "dhi", timeout, web)["answer"]
-    else:
-        if web:
-            raise ChakraError("validation_failed", "web research runs on claude or codex")
-        base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
-        model = modellist.local_model(base, model or str(ctx.settings.get("lmstudio_model") or ""))
-        if not model:
-            raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering")
-        reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0.3}, timeout)
-        answer = ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-    if not answer.strip():
-        raise ChakraError("runtime_error", "the model gave no answer")
-    return answer
 
 
 def _parse(answer: str) -> dict:

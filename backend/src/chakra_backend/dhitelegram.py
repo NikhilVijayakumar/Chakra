@@ -209,6 +209,17 @@ def _tap(ctx, token: str, tap: dict) -> None:
     verdict, _, card_id = data.partition(":")
     if row and verdict in ("va", "vr"):
         return _decided(ctx, token, chat_id, tap, row["person"], card_id, "approve" if verdict == "va" else "reject")
+    if row and verdict in ("ca", "cr"):
+        try:
+            done = dhi.decide_as(ctx, row["person"], card_id, "approved" if verdict == "ca" else "rejected", "from Telegram")
+            dhi.db(ctx).commit()
+            said = f"{done['status'].title()}: {done['title']}"
+        except ChakraError as e:
+            said = f"Not done: {e.message}"
+        api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
+        return api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
+    if row and verdict in ("sa", "sr"):
+        return _start(ctx, token, chat_id, tap, row["person"], card_id, "approve" if verdict == "sa" else "reject")
     if row and verdict in ("r", "h", "m", "g"):
         return _fix(ctx, token, chat_id, tap, data, row["person"])
     if not row or verdict not in ("approve", "reject") or not card_id:
@@ -228,6 +239,20 @@ def _decided(ctx, token: str, chat_id: str, tap: dict, person: str, ref: str, de
     try:
         done = dhireview.decide_by(ctx, person, pid, tid, decision)
         said = dhi.say(ctx, "dhi-review-decided", verdict="Approved" if decision == "approve" else "Rejected", title=done["title"], project=done["project"])
+    except ChakraError as e:
+        said = "Already decided." if "nothing is waiting" in e.message else f"Not done: {e.message}"
+    msg = tap.get("message") or {}
+    api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
+    api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
+
+
+def _start(ctx, token: str, chat_id: str, tap: dict, person: str, rid: str, decision: str) -> None:
+    """Approve or Reject a workflow start: the linked director, for this once. The running service then starts it."""
+    from . import dhiapproval
+
+    try:
+        done = dhiapproval.decide(ctx, person, rid, decision, "ask_every_time", "from Telegram")
+        said = f"{'Approved' if decision == 'approve' else 'Rejected'}: {done['title']}"
     except ChakraError as e:
         said = "Already decided." if "nothing is waiting" in e.message else f"Not done: {e.message}"
     msg = tap.get("message") or {}
@@ -348,6 +373,12 @@ def _flush(ctx, token: str) -> int:
                 elif str(m["key"] or "").startswith(dhireview.KEY):  # project and task sit between the purpose and the person
                     ref = m["key"][len(dhireview.KEY):].rsplit(":", 1)[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"va:{ref}"}, {"text": "Reject", "callback_data": f"vr:{ref}"}]]}
+                elif str(m["key"] or "").startswith(dhireview.START):
+                    rid = m["key"][len(dhireview.START):].split(":")[0]
+                    body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"sa:{rid}"}, {"text": "Reject", "callback_data": f"sr:{rid}"}]]}
+                elif str(m["key"] or "").startswith("rec:"):
+                    rid = m["key"].split(":")[1]
+                    body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"ca:{rid}"}, {"text": "Reject", "callback_data": f"cr:{rid}"}]]}
                 elif str(m["key"] or "").startswith(dhichat.APPROVAL_KEY):  # the card id sits between the purpose and the person
                     card_id = m["key"][len(dhichat.APPROVAL_KEY):].rsplit(":", 1)[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"approve:{card_id}"}, {"text": "Reject", "callback_data": f"reject:{card_id}"}]]}
@@ -357,6 +388,8 @@ def _flush(ctx, token: str) -> int:
                 if purpose and isinstance(shown, dict) and shown.get("message_id"):  # a reply to this message goes to the thread it came from
                     thread = dhichat.thread_of(ctx, key[len(purpose):].rsplit(":", 1)[0])
                     c.execute("INSERT INTO kv VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (f"tg:{chats[person]}:{shown['message_id']}", thread))
+                if key.startswith("rec:") and isinstance(shown, dict) and shown.get("message_id"):  # a reply to a proposal is its discussion
+                    c.execute("INSERT INTO kv VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (f"tg:{chats[person]}:{shown['message_id']}", f"rec:{key.split(':')[1]}"))
             c.execute("UPDATE outbox SET status='sent' WHERE n=?", (m["n"],))
             sent += 1
         except ChakraError:
@@ -490,6 +523,12 @@ def tick(ctx, req: dict) -> dict:
         dhirun.carry_on(ctx)
         ran = run_schedules(ctx)
         dhiapproval.dispatch(ctx)
+        from . import dhiplan
+
+        dhiplan.make_tasks(ctx)
+        from . import dhiknow
+
+        dhiknow.routine(ctx)
     token = _ready(ctx)
     if not net.track(ctx):  # nothing can be sent or read: the messages wait in the outbox
         return {"online": False, "received": 0, "ran": ran, "sent": 0}
@@ -498,19 +537,15 @@ def tick(ctx, req: dict) -> dict:
 
 
 def bot(ctx, req: dict) -> dict:
-    """The running service: `chakra dhi bot`. Only from a terminal; stop it with Ctrl+C."""
+    """`chakra dhi bot`: the background service in a terminal, for a machine with no Chakra window. Stop it with Ctrl+C."""
     if req.get("appId"):
         raise ChakraError("forbidden", "start the bot from a terminal")
     _ready(ctx)
     print("dhi bot running; Ctrl+C stops it", file=sys.stderr, flush=True)
-    while True:
-        try:
-            tick(ctx, {"waitSeconds": 50})
-            if not ctx.settings.get("telegram_bot_token"):
-                time.sleep(60)  # mail only: nothing to wait on
-        except ChakraError as e:
-            print(f"dhi bot: {e.message}", file=sys.stderr, flush=True)
-            time.sleep(30)
+    from . import services
+
+    services.background(lambda: ctx, watch_parent=False)
+    return {}
 
 
 COMMANDS = {

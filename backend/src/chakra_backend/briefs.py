@@ -269,6 +269,9 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
         for title, text in earlier_t:
             out += f"\n# Earlier work: {title}\n{text}\n"
             sections["user"].append([f"Earlier work: {title}", len(text)])
+        if known:
+            out += f"\n# What the company has written down\n{known}\n"
+            sections["user"].append(["Knowledge map", len(known)])
         if lookup:
             out += f"\n# Looking things up\n{lookup}\n"
             sections["user"].append(["Looking things up", len(lookup)])
@@ -280,9 +283,19 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
             sections["user"].append(["Acceptance rules", len(parts["acceptance"])])
         return out.strip()
 
+    from . import stores
+
+    try:  # the two documents of the employee's own view that fit the task best; a task never fails for want of them
+        known = stores.recall(ctx, studio.studio_ctx(ctx), emp, f"{task['title']} {task.get('objective', '')}", most=2, size=1500, written=True)
+    except ChakraError:
+        known = ""
     limit = (int(req.get("contextTokens") or CONTEXT_TOKENS) - ANSWER_TOKENS) * CHARS_PER_TOKEN
     sys_t, usr_t = system(rules_text, skill_texts), user(earlier)
     over = len(sys_t) + len(usr_t) - limit
+    if over > 0 and known:  # the first thing to go
+        known = ""
+        usr_t = user(earlier)
+        over = len(sys_t) + len(usr_t) - limit
     if over > 0 and earlier:  # the finished work is cut first, evenly
         share = max(0, sum(len(t) for _, t in earlier) - over) // len(earlier)
         earlier = [[n, _cut(t, share)] for n, t in earlier]

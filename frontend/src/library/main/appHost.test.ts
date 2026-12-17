@@ -225,7 +225,7 @@ describe('apps with their own CLI', () => {
   it('starts the app CLI for the tab with the actor and the one shared data folder set by the host, and creates it', async () => {
     const { h, started, dataRoot } = setup()
     await h[IPC.appsOpen]({}, 'APP20', user)
-    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'common', 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common') } }])
+    expect(started).toEqual([{ name: 'Vani', env: { CHAKRA_ACTOR: 'EMP9', CHAKRA_APP: 'APP20', CHAKRA_APP_NAME: 'Vani', CHAKRA_APP_VERSION: '', CHAKRA_APP_DATA: join(dataRoot, 'common', 'vani'), CHAKRA_COMMON_DATA: join(dataRoot, 'common'), CHAKRA_DATA_ROOT: join(dataRoot, 'common'), VANI_STUDIO_HOME: join(dataRoot, 'common') } }])
     expect(existsSync(join(dataRoot, 'common'))).toBe(true)
     await h[IPC.appsOpen]({}, 'APP21', user)
     expect(started).toHaveLength(1) // an app with no cli starts nothing

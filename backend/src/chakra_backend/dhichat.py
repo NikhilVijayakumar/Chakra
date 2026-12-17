@@ -11,12 +11,12 @@ import time
 import re
 import sys
 
-from . import dhi, dhipeople, dhiwatch, studio
+from . import dhi, dhipeople, dhiwatch, harness, studio
+from .agents import DEFAULT_HARNESS
 from .errors import ChakraError
 
 KIND = "chat"
 HISTORY = 12  # earlier messages the employee sees
-DEFAULT_HARNESS = "claude"  # what answers when none is chosen; the person picks another per message in the app
 APPROVAL_KEY = "approval:"  # the purpose of a message goes in its key, one bot per purpose later
 CHAT_KEY = "chat:"
 SPACE = "space:operations"  # a group chat: the Operations team; its director answers for it
@@ -92,14 +92,25 @@ def _who(ctx, s, to_id: str) -> tuple[dict, str]:
 
 def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dict]:
     """The employee's reply to the thread's last message; an `APPROVAL:` block in it becomes a card the person answers with a button."""
+    if harness.background():  # the message is kept; the answer waits in the notifications
+        return []
+    if text.strip().lower().startswith("order:"):  # planned and checked here; only Execute on its screen runs it
+        from . import orders
+
+        order = orders.plan(ctx, {"text": text.strip()[6:].strip(), "harness": runtime})["order"]
+        return [_say(ctx, "Virtual CEO", to_id, "employee", orders.summary(order), by="Dhi CEO")]
     to, group = _who(ctx, s, to_id)
     history = "\n".join(f"{'Person' if m['who'] == 'person' else m.get('from') or to['name']}: {m['text']}" for m in _thread(ctx, to_id)[-HISTORY - 1:-1])
-    waiting = [f"- {i['what']}: {i['title']} ({i['project']})" for i in dhiwatch.items(ctx)[:8]]
+    from . import dhiknow
+
+    everything = to["app"] == dhipeople.APP  # only Dhi's own people see what waits across the apps
+    waiting = [f"- {i['what']}: {i['title']} ({i['project']})" for i in dhiwatch.items(ctx)[:8]] if everything else []
     guidance = dhipeople._advice(s, "chat")["text"]
-    user = "\n\n".join(x for x in (guidance, RULES, group, "Waiting on people in the apps:\n" + ("\n".join(waiting) or "- nothing"), "The chat so far:\n" + history if history else "", f"Person: {text}") if x)
+    user = "\n\n".join(x for x in (guidance, RULES, group, "WHAT YOU KNOW\n" + dhiknow.knowledge(ctx, s, to),
+                                  "Waiting on people in the apps:\n" + ("\n".join(waiting) or "- nothing") if everything else "", "The chat so far:\n" + history if history else "", f"Person: {text}") if x)
     mark = {"harness": runtime, "from": to["name"]}
     try:
-        reply = dhi.model_answer(ctx, runtime, model, dhipeople._persona(s, to, dhipeople._roles(s).get(to["role_template_id"], {})), user)
+        reply = dhiknow.consult(ctx, s, {"harness": runtime, "model": model}, to, user)
     except ChakraError as e:
         return [_tell(ctx, _say(ctx, "cli", to_id, "error", f"I could not answer through {runtime}: {e}", **mark))]  # the phone hears of a failure too
     found = APPROVAL.search(reply)
@@ -135,11 +146,15 @@ def thread_of(ctx, record_id: str) -> str:
 def from_phone(ctx, person: str, text: str, thread: str = "") -> list[dict]:
     """A linked person's Telegram text, put in the thread it answers (or the one they wrote in last) and answered like any chat message, with the harness that thread used."""
     mine = [r for r in sorted(dhi.rows(ctx, KIND), key=_order)]
-    last = next((r for r in reversed(mine) if r["who"] != "error"), None)
+    last = next((r for r in reversed(mine) if r["who"] != "error" and not r["to_id"].startswith(("rec:", "gap:"))), None)  # proposals and missing documents are discussed in Dhi only
     to_id = thread or (last["to_id"] if last else "")
     if not to_id:
         raise ChakraError("validation_failed", "write to someone in Dhi first, or reply to one of their messages")
     runtime = next((r["harness"] for r in reversed(_thread(ctx, to_id)) if r.get("harness")), DEFAULT_HARNESS)
+    if to_id.startswith("rec:"):  # a reply about a proposal joins its discussion
+        from . import dhiplan
+
+        return dhiplan.discuss(ctx, person, to_id[4:], text, [], {})
     _say(ctx, person, to_id, "person", text, harness=runtime)
     return _answer(ctx, studio.studio_ctx(ctx), to_id, runtime, "", text)
 

@@ -154,8 +154,21 @@ def work_main(argv: list[str]) -> int:
 def main() -> None:
     if sys.argv[1:] == ["--persistent"]:
         sys.exit(serve())
+    if sys.argv[1:] == ["order-step"]:  # started by the background service for an order a director executed
+        from . import orders
+
+        orders.step(default_context())
+        sys.exit(0)
+    if sys.argv[1:] == ["background"]:
+        from . import services
+
+        sys.exit(services.background(default_context))
     if sys.argv[1:2] == ["work"]:
         sys.exit(work_main(sys.argv[2:]))
+    if sys.argv[1:] == ["workguard"]:
+        from . import workguard
+
+        sys.exit(workguard.main())
     if sys.argv[1:2] == ["ask"]:
         sys.exit(ask_main(sys.argv[2:]))
     out, code = run(sys.argv[1:], "" if sys.stdin.isatty() else sys.stdin.read())

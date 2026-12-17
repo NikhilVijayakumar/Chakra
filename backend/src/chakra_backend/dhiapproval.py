@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 
 from . import appfeatures, dhi, localmode, planning, policy, studio
+from . import harness
 from .errors import ChakraError
 
 PROJECT = "start"
@@ -37,8 +38,8 @@ def _db(ctx):
 def is_director(ctx, actor: str) -> bool:
     """An active person with access to Dhi. Where the company has a `Director` designation, they must also hold it; a machine
     without that data (Dharma's, not synced here; or no sign-in) has no such designation, and access to Dhi is enough."""
-    if actor == localmode.USER and not localmode.login_off():  # left over from running without sign-in
-        return False
+    if actor == localmode.USER:  # no sign-in: whoever is at the machine decides; with sign-in on, a leftover decides nothing
+        return localmode.login_off()
     company = studio.company(ctx)
     named = company.execute("SELECT 1 FROM c_designations WHERE is_deleted=0 AND lower(trim(name))='director'").fetchone()
     found = company.execute("""SELECT d.name FROM c_employees e LEFT JOIN c_designations d ON d.id=e.designation_id AND d.is_deleted=0
@@ -323,7 +324,8 @@ def _recover_runs(ctx, db) -> None:
             WHERE kind='runs' AND is_deleted=0 AND json_extract(data,'$.approval_id')=a.id)""")
 
 
-def dispatch(ctx) -> None:
+def dispatch(ctx, only: str = "") -> None:
+    """`only`: one approval, leaving the other queued ones where they are."""
     from . import dhiproduct, dhirun
 
     db = _db(ctx)
@@ -337,6 +339,10 @@ def dispatch(ctx) -> None:
     for row in db.execute("""SELECT * FROM workflow_approvals WHERE status='queued'
         OR (status='retrying' AND retry_at<=?) ORDER BY created_at""", (now,)).fetchall():
         rid = row["id"]
+        if only and rid != only:
+            continue
+        if harness.background() and json.loads(row["request"]).get("kind") not in {"reminder", "service_notice"}:
+            continue  # approved work needs a model: it waits in the notifications
         with db:
             if not db.execute("""UPDATE workflow_approvals SET status='dispatching', claimed_at=?, attempts=attempts+1
                 WHERE id=? AND status=? AND attempts=?""", (now, rid, row["status"], row["attempts"])).rowcount:
@@ -400,6 +406,7 @@ def dispatch(ctx) -> None:
             with db:
                 db.execute("UPDATE workflow_approvals SET status='started', run_id=? WHERE id=?", (run_id, rid))
             dhirun.advance(ctx, run_id, {})
+            break  # one run a round: between runs the bot sends what waits for the owner and reads their taps
         except Exception as exc:
             with db:
                 if run_id is None:

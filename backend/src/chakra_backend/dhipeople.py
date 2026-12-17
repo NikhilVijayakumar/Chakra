@@ -15,17 +15,10 @@ import time
 from datetime import date
 
 from . import change, dhi, evolve, harness, hr, policy, qa, studio, vfs, workflows
+from .agents import active as _active, advice as _advice, persona as _persona, roles as _roles, runtime_of as _runtime
 from .errors import ChakraError
 
 APP = "dhi"
-
-
-def _advice(s, name: str) -> dict:
-    """A row of the `advice` policy (charter, format, reviewer), edited in Samanvaya."""
-    row = next((r for r in policy.rows(studio.studio_db(s), "advice") if r["name"] == name), None)
-    if not row:
-        raise ChakraError("not_found", f"Samanvaya has no '{name}' advice row (Policy)")
-    return row["data"]
 
 
 def _areas(s, section: str) -> set[str]:
@@ -34,36 +27,11 @@ def _areas(s, section: str) -> set[str]:
     return set((rows.get(section.lower()) or rows.get("default") or {}).get("areas") or [])
 
 
-def _active(s) -> list[dict]:
-    return [e for e in studio._rows(s, "virtual_employees") if e["status"] == "active"]
-
-
-def _roles(s) -> dict:
-    return {r["id"]: r for r in studio._rows(s, "role_templates")}
-
-
 def _employee(s, emp_id, *, own: bool = False) -> dict:
     e = studio.active_employee(s, emp_id)
     if own and e["app"] != APP:
         raise ChakraError("validation_failed", f"{e['name']} is not a Dhi employee")
     return e
-
-
-def _persona(s, e: dict, role: dict) -> str:
-    """Who the employee is, as every app defines them, plus the feedback they got: that is how they improve."""
-    skills = [t for i in studio._split(role.get("skill_ids", "")) if (t := vfs.read(s, f"skills/{i}.md"))]
-    notes = [f"- {f['text']}" for f in studio._rows(s, "feedback") if f["employee_id"] == e["id"] and f["status"] != "dismissed"]
-    return "\n\n".join(x for x in (
-        f"You are {e['name']}, {role.get('name', '')} of {e['app']}. {role.get('responsibility', '')}", e["goal"], e["backstory"],
-        "\n\n".join(skills), "Feedback you have received; apply it:\n" + "\n".join(notes[-10:]) if notes else "", _advice(s, "charter")["text"]) if x)
-
-
-def _runtime(req: dict, template: dict) -> str:
-    listed = [r for r in studio.runtimes_of(template.get("runtimes", "")) if r == "lmstudio" or r in harness.HARNESSES]
-    runtime = req.get("harness") or ("lmstudio" if not listed or "lmstudio" in listed else listed[0])
-    if runtime != "lmstudio" and runtime not in harness.HARNESSES:
-        raise ChakraError("validation_failed", "unknown harness")
-    return runtime
 
 
 # ---- Dhi's own team and workflows, as Samanvaya defines them

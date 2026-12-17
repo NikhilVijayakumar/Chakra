@@ -1,10 +1,11 @@
+import sqlite3
 import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-from chakra_backend import dhi, dhiapproval, dhitelegram, studio
+from chakra_backend import dhi, dhiapproval, dhirun, dhitelegram, studio
 
 _spec = importlib.util.spec_from_file_location("dhi_studio_seed", Path(__file__).resolve().parents[2] / "scripts" / "dhi_studio_seed.py")
 seed = importlib.util.module_from_spec(_spec)
@@ -34,7 +35,16 @@ def approve_start(env, req):
     approval = ok(env, "advise", APP | req)["approval"]
     assert approval["status"] == "pending"
     ok(env, "review-decide", APP | {"projectId": "start", "taskId": approval["id"], "decision": "approve"})
-    dhiapproval.dispatch(env.ctx())
+    said = dhi.model_answer
+
+    def with_ceo(ctx, rt, m, system, user, web=False, **kw):  # the CEO creates the project; the rest is the test's model
+        return user.split("yours to change:\n", 1)[1] if "has no project yet" in user else said(ctx, rt, m, system, user, web, **kw)
+
+    dhi.model_answer = with_ceo
+    try:
+        dhiapproval.dispatch(env.ctx())
+    finally:
+        dhi.model_answer = said
     active = next(item for item in ok(env, "review-list", APP)["dispatches"] if item["id"] == approval["id"])
     assert active["status"] == "started", active
     return dhi.get(env.ctx(), "runs", active["runId"])
@@ -632,3 +642,154 @@ def test_a_dhi_run_is_tasks_in_yojana_and_waits_for_the_owner(d, monkeypatch):
     ok(d, "review-decide", APP | {"projectId": item["projectId"], "taskId": item["taskId"], "decision": "approve"})
     fin = dhi.get(d.ctx(), "runs", run["id"])
     assert fin["status"] == "finished" and dhi.get(d.ctx(), "recommendations", fin["recommendation"])["status"] == "proposed"
+
+
+def test_a_dhi_run_is_discussed_handed_over_and_readable_in_yojana(d, monkeypatch):
+    from chakra_backend import projects, studioprojects
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+
+    def load(name):
+        spec = importlib.util.spec_from_file_location(name, scripts / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    s = studio.studio_ctx(d.ctx())
+    seed.seed(s)
+    load("dhi_phases_seed").seed(s)
+    work = load("dhi_work_seed")
+    assert work.seed(s) and work.seed(s) == []  # again changes nothing
+
+    def model(ctx, rt, m, system, user, web=False):
+        if "# Verify each of these tasks" in user:
+            ids = user.split("with a verify line\n", 1)[1].split("\n", 1)[0].split(", ")
+            return "Checked.\n```work\n" + "\n".join(json.dumps({"verb": "verify", "task": i, "verdict": "pass", "notes": "ok"}) for i in ids) + "\n```"
+        task = user.split("Your task id: ", 1)[1].split(".", 1)[0]
+        lead = next(line.split(":")[0][2:] for line in user.split("# People (use the id)\n", 1)[1].splitlines() if line.endswith("(lead)"))
+        if "# Your task\nPlan the work and hand it to the leads" in user:
+            minutes = user.split("Discuss with the people involved and decide what next (", 1)[1].split(")", 1)[0]
+            return ("The plan.\n```work\n"
+                    + json.dumps({"verb": "milestone-create", "name": "M", "goal": "G"}) + "\n"
+                    + json.dumps({"verb": "epic-create", "milestone": "$1", "title": "E", "goal": "G", "minutes": minutes}) + "\n"
+                    + json.dumps({"verb": "story-create", "epic": "$2", "title": "Story one", "description": "D", "acceptance": "A", "assignee": lead, "minutes": minutes}) + "\n```")
+        if "# Your task\nPlan the story" in user:
+            return "Discussed.\n```work\n" + "\n".join(json.dumps(x) for x in (
+                {"verb": "minutes", "attendees": "team", "points": "p", "decisions": "d"},
+                {"verb": "task-create", "title": "Build it", "objective": "o", "assignee": lead, "minutes": task})) + "\n```"
+        return json.dumps({"title": "T", "summary": "S", "risks": ["a", "b"]})
+
+    def costed(*a, **kw):
+        reply = dhi.Answer(model(*a, **kw))
+        reply.used = {"model": "m1", "total": 30, "prompt": 20, "completion": 10}
+        return reply
+
+    monkeypatch.setattr(dhi, "model_answer", costed)
+    run = approve_start(d, {"workflow": "Financial review", "question": "q"})
+    rows = {t["title"]: t for t in projects._rows(s, run["project_id"], "Backlog")}
+    did = next(r for r in projects._rows(s, run["project_id"], "WorkLog") if r["task_id"] == rows["Build it"]["id"] and r["runtime"] != "deterministic")
+    assert did["employee_id"] == rows["Build it"]["assignee_id"] and did["model"] == "m1" and int(did["tokens"]) >= 30 and did["duration_s"] and did["started_at"] and did["ended_at"]
+    planning_task = rows["Plan the story: Story one"]
+    assert planning_task["status"] == rows["Build it"]["status"] == "done", rows
+    assert planning_task["output_ref"].endswith("minutes.md") and rows["Discuss with the people involved and decide what next"]["output_ref"].endswith("minutes.md")
+    assert rows["Verify against the plan: independent review"]["status"] == "done" and rows["Owner reviews the result"]["status"] != "done"
+    read = studioprojects.artifact_read(s, {"projectId": run["project_id"], "path": rows["Build it"]["output_ref"]})["content"]
+    assert read.startswith("# Build it") and "By " in read
+    log = projects._rows(s, run["project_id"], "WorkLog")
+    assert any(r["task_id"] == rows["Build it"]["id"] and ": verified: pass" in r["summary"] for r in log)
+    assert [m["name"] for m in projects._rows(s, run["project_id"], "Milestones")] == ["M"]  # only what the employees made
+    project = next(r for r in studio._rows(s, "studio_projects") if r["id"] == run["project_id"])
+    members = projects._rows(s, run["project_id"], "Members")
+    assert project["name"] == "DHI-FINANCE" and members
+
+
+def test_a_workflow_start_is_approved_from_telegram(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    queue, sent = [], []
+
+    def api(token, method, body, timeout=30):
+        if method == "getUpdates":
+            return list(queue)
+        sent.append(body)
+        return {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    secret = ok(d, "telegram-link", APP)["code"]
+    chat = {"id": 7, "type": "private"}
+    queue[:] = [{"update_id": 1, "message": {"chat": chat, "text": f"/start {secret}"}}]
+    ok(d, "tick", {})
+    rid = ok(d, "advise", APP | {"workflow": "Financial review", "question": "why-text"})["approval"]["id"]
+    queue[:] = []
+    ok(d, "tick", {})
+    card = next(b for b in sent if "why-text" in b.get("text", ""))
+    assert "Financial review" in card["text"] and card["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"sa:{rid}"
+    queue[:] = [{"update_id": 2, "callback_query": {"id": "1", "data": f"sr:{rid}", "message": {"chat": chat, "message_id": 5, "text": card["text"]}}}]
+    ok(d, "tick", {"appId": "app1", "actorId": "e1"})  # reads the tap; dispatches nothing
+    assert not ok(d, "review-list", APP)["items"] and "Rejected: Financial review" in sent[-1]["text"]
+
+
+def test_a_run_stopped_in_the_middle_of_a_step_carries_on(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    calls = []
+
+    def answer(ctx, rt, m, system, user, web=False):
+        calls.append(user)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return json.dumps({"title": "T", "summary": "S", "risks": ["a"]})
+
+    monkeypatch.setattr(dhi, "model_answer", answer)
+    run = approve_start(d, {"workflow": "Licensing assessment", "question": "q"})
+    assert not run["recommendation"]  # the step that broke is left on "doing"
+    assert dhirun.carry_on(d.ctx()) == [run["id"]]
+    assert dhi.get(d.ctx(), "runs", run["id"])["recommendation"]
+
+
+def test_a_recommendation_is_decided_from_telegram(d, monkeypatch):
+    sent = []
+    updates = []
+
+    def api(token, method, body, timeout=30):
+        if method == "getUpdates":
+            return list(updates)
+        sent.append(body)
+        return {}
+
+    monkeypatch.setattr(dhitelegram, "api", api)
+    secret = ok(d, "telegram-link", APP)["code"]
+    updates[:] = [{"update_id": 1, "message": {"chat": {"id": 7, "type": "private"}, "text": f"/start {secret}"}}]
+    ok(d, "tick", {})
+    updates[:] = []
+    ok(d, "propose", {"title": "A", "summary": "B"})
+    ok(d, "tick", {})
+    button = next(b for b in sent if "REC001" in b.get("text", ""))["reply_markup"]["inline_keyboard"][0][0]
+    updates[:] = [{"update_id": 2, "callback_query": {"id": "c", "data": button["callback_data"], "message": {"message_id": 1, "chat": {"id": 7, "type": "private"}}}}]
+    ok(d, "tick", {})
+    assert dhi.rows(d.ctx(), "recommendations")[0]["status"] == "approved"
+
+
+def test_the_board_says_where_a_run_stands_and_what_is_missing(d, monkeypatch):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    monkeypatch.setattr(dhi, "model_answer", lambda ctx, rt, m, system, user, web=False: json.dumps({"title": "T", "summary": "S", "risks": ["a"]}))
+    run = approve_start(d, {"workflow": "Licensing assessment", "question": "q"})
+    board = ok(d, "board", APP)
+    assert board["runs"][0]["id"] == run["id"] and board["runs"][0]["done"] == board["runs"][0]["total"]
+    assert board["workflows"] and board["team"] and all(s["title"] for w in board["workflows"] for s in w["steps"])
+    one = ok(d, "board", APP | {"runId": run["id"]})["run"]
+    assert all(s["output"] and s["person"] for s in one["steps"]), [(s["title"], s["status"], s["person"], len(s["output"])) for s in one["steps"]]
+    assert one["start"]["decidedBy"] and one["recommendation"]["status"] == "proposed"
+    assert any(run["recommendation"] in m for m in one["missing"])
+
+
+def test_operations_lists_divisions_for_entertainment_and_apps_for_software(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    ops = ok(d, "board", APP | {"view": "operations"})
+    for unit in ops["entertainment"]:
+        if unit["group"] == "Comics":
+            assert [s["stage"] for s in unit["stages"]] == ["Plot", "Write", "Produce", "Publish"]
+    assert {p["name"] for p in ops["software"]} >= {"Amsha", "Prati"}
+
+
+def test_product_map_lists_software_products(d):
+    seed.seed(studio.studio_ctx(d.ctx()))
+    products = ok(d, "product-map", APP)["products"]
+    assert {p["name"] for p in products} >= {"Amsha", "Prati"}

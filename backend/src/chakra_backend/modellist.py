@@ -92,8 +92,9 @@ def listing(lmstudio_url: str, lmstudio_model: str) -> list[dict]:
     codex = [m["slug"] for m in _json(_home("CODEX_HOME", ".codex") / "models_cache.json").get("models", []) if m.get("visibility") == "list"]
     agy = dict(line.split("\t", 1) for line in _lines("agy") if "\t" in line)  # id -> name; the settings hold the name
     saved = str(_json(Path.home() / ".gemini" / "antigravity-cli" / "settings.json").get("model") or "")
-    return [_entry("lmstudio", local, local[0] if len(local) == 1 else lmstudio_model if lmstudio_model in local else ""),
+    found = [_entry("lmstudio", local, local[0] if len(local) == 1 else lmstudio_model if lmstudio_model in local else ""),
             _entry("codex", codex, terminal_model("codex")),
             _entry("agy", list(agy), next((k for k, name in agy.items() if name.strip() == saved), "")),
             _entry("claude", list(CLAUDE_ALIASES), terminal_model("claude")),
             _entry("opencode", [x.strip() for x in _lines("opencode") if "/" in x and " " not in x.strip()], terminal_model("opencode"))]
+    return found if local else found[1:] + found[:1]  # screens start on the first: not a local server that is not there

@@ -4,9 +4,9 @@ Nothing is created from a discussion that was not written down: epics, stories a
 
   chakra work <verb> --as <employee id> [--project P] [--task T] [--field value ...]     long text: --field -  reads standard input
 
-  project-create --name                       product owner
+  project-create --name [--section]           product owner (a shared one names the section)
   task-create --title --objective [--assignee] [--item] [--minutes]     product owner, scrum master; a lead with --minutes
-  minutes --task --attendees --points --decisions --open              anyone on the project
+  minutes --task --goal --attendees --points --decisions --open --next              anyone on the project
   milestone-create --name --goal              product owner, scrum master
   epic-create --milestone --title --goal --minutes                    product owner, scrum master
   story-create --epic --title --description --acceptance --assignee --minutes    product owner, scrum master
@@ -32,6 +32,8 @@ def _who(ctx, req: dict) -> tuple[dict, dict]:
 
 
 def _is_owner(role: dict) -> bool:
+    if role["app"] == "dhi" and role["name"] == "Virtual CEO":  # Dhi has no product owners: its CEO owns its projects
+        return True
     return role["level"] == "owner" and role["name"].endswith("Product Owner")
 
 
@@ -86,7 +88,11 @@ def _save(ctx, pid: str, tid: str, name: str, text: str, reason: str) -> str:
 def project_create(ctx, req: dict) -> dict:
     emp, role = _who(ctx, req)
     _need(_is_owner(role), "a product owner")
-    made = studioprojects.project_create(ctx, {"name": studio._t(req, "name", required=True, limit=80), "divisionId": emp["division_id"], "productOwnerId": emp["id"]})
+    division = emp["division_id"]
+    if not division:  # the Dhi CEO is shared by every section: the project goes to the named one
+        section = studio._t(req, "section", required=True).lower()
+        division = next((d["id"] for d in studio._rows(ctx, "divisions") if d["app"] == emp["app"] and d["status"] == "active" and studio.division_section(ctx, d).lower() == section), "")
+    made = studioprojects.project_create(ctx, {"name": studio._t(req, "name", required=True, limit=80), "divisionId": division, "productOwnerId": emp["id"]})
     return {"projectId": made["projectId"], "requestedBy": emp["name"]}
 
 
@@ -108,13 +114,64 @@ def task_create(ctx, req: dict) -> dict:
     return {"taskId": tid}
 
 
+# the minutes of every discussion, whoever writes them (Dhi docs/operating-model.md)
+MINUTES_FORMAT = """# Minutes: <meeting> - <task>
+
+**Date:** <date>  **Recorded by:** <name> (<role>)
+
+## Meeting goal
+
+<what this meeting had to settle>
+
+## Attendees
+
+| Name | Role | Why they were there |
+|---|---|---|
+
+## Who said what
+
+| # | Who | Said (proposal, objection, question, answer) | Outcome: taken or not, and why |
+|---|---|---|---|
+
+## Decisions
+
+| Decision | Decided by | Why |
+|---|---|---|
+
+## Action items
+
+| Who | What to do next, from the discussion | By when |
+|---|---|---|
+
+## Further meeting
+
+**Needed:** yes / no
+**If yes:** <about what, who attends, when>
+"""
+
+
+def _table(value: str, *columns: str) -> str:
+    """Lines as table rows, cells split on `|`; a line without one fills the last-but-obvious first cell and the rest stay empty."""
+    lines = [x.strip().lstrip("-* ").strip("| ") for x in str(value or "").splitlines() if x.strip().strip("|-: ")]
+    rows = [([c.strip() for c in x.split("|")] + [""] * len(columns))[: len(columns)] for x in lines]
+    head = ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
+    return "\n".join(head + ["| " + " | ".join(r) + " |" for r in rows]) if rows else "None."
+
+
 def minutes(ctx, req: dict) -> dict:
     emp, role = _who(ctx, req)
     pid, p = _project(ctx, req, emp)
     tid = studio._t(req, "task", required=True)
-    parts = {key: studio._t(req, key, required=key in ("attendees", "points", "decisions"), limit=8000) for key in ("attendees", "points", "decisions", "open")}
-    text = f"# Minutes of {tid}\n\nRecorded by {emp['name']} ({role['name']}), {date.fromtimestamp(ctx.now()).isoformat()}.\n" + "".join(
-        f"\n## {key.capitalize()}\n\n{value or 'None.'}\n" for key, value in parts.items())
+    parts = {key: studio._t(req, key, required=key in ("attendees", "points", "decisions"), limit=8000) for key in ("goal", "attendees", "points", "decisions", "open", "next")}
+    text = "\n\n".join((
+        f"# Minutes of {tid}",
+        f"**Date:** {date.fromtimestamp(ctx.now()).isoformat()}  **Recorded by:** {emp['name']} ({role['name']})",
+        "## Meeting goal", parts["goal"] or "Not stated.",
+        "## Attendees", _table(parts["attendees"], "Name", "Role", "Why they were there"),
+        "## Who said what", _table(parts["points"], "Who", "Said", "Outcome and why"),
+        "## Decisions", _table(parts["decisions"], "Decision", "Decided by", "Why"),
+        "## Action items", _table(parts["open"], "Who", "What to do next", "By when"),
+        "## Further meeting", parts["next"] or "Not stated.")) + "\n"
     path = _save(ctx, pid, tid, "minutes", text, f"minutes by {emp['name']}")
     studioprojects.task_update(ctx, {"projectId": pid, "taskId": tid, "record": {"output_ref": path}})
     _done(ctx, pid, tid, emp, "recorded the minutes", path)
@@ -180,7 +237,7 @@ def verify(ctx, req: dict) -> dict:
     if not task:
         raise ChakraError("not_found", f"no task '{tid}'")
     _need(task.get("assignee_id") != emp["id"], "someone who did not do the work")
-    _need(role["level"] == "lead" or "QA" in role["name"], "a lead or QA")
+    _need(role["level"] == "lead" or "QA" in role["name"] or role["name"] == "Independent Reviewer", "a lead, QA or the independent reviewer")
     verdict = studio._one_of(studio._t(req, "verdict", required=True), ("pass", "fail"), "verdict")
     notes = studio._t(req, "notes", required=True, limit=8000)
     path = _save(ctx, pid, tid, f"verification-{emp['id']}", f"# Verification of {tid}: {verdict}\n\nBy {emp['name']} ({role['name']}).\n\n{notes}\n", f"verification by {emp['name']}")
@@ -228,7 +285,7 @@ def act(ctx, employee: str, pid: str, tid: str, answer: str) -> list[str]:
         except (ChakraError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
             made.append("")
             refused.append(f"line {number}: {getattr(error, 'message', str(error))}")
-    if refused:
+    if refused and pid:  # before there is a project there is no log to write in; the caller has the list
         emp = studio._get(studio.studio_ctx(ctx), "virtual_employees", employee, "employee")
         _done(studio.studio_ctx(ctx), pid, tid, emp, "could not record - " + "; ".join(refused))
     return refused
