@@ -12,7 +12,7 @@ from .errors import ChakraError
 
 MAX_TEXT = 8000
 # What every app of the suite may use lives with the AI studio, under no app's name; dhi.sqlite keeps only what is confidential to Dhi.
-SHARED = ("companies", "divisions", "portfolio", "profile", "products", "sheets", "meetings", "notes", "stores", "talk", "appointments")
+SHARED = ("opdivisions", "companies", "divisions", "portfolio", "profile", "products", "sheets", "meetings", "notes", "stores", "talk", "appointments")
 _OPEN: dict[Path, sqlite3.Connection] = {}
 _COPIED: set[Path] = set()
 
