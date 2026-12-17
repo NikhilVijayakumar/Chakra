@@ -115,7 +115,12 @@ def board(ctx, req: dict) -> dict:
         workflows.append({"id": w["id"], "name": w["name"], "section": w["section"], "description": w.get("description", ""), "steps": steps})
     team = [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "section": e["section"], "level": e["level"]}
             for e in mine]
-    return {"runs": [_summary(ctx, s, r, approvals) for r in reversed(runs)], "requests": [a for a in approvals if not a["runId"]],
+    # the product owner of each story division: who has to take work on before it is done
+    divisions = {d["id"]: d["name"] for d in studio._rows(s, "divisions")}
+    owners = [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "division": divisions.get(e["division_id"], "").removeprefix("KathaSutra ")}
+              for e in dhipeople._active(s) if e["app"] == "kathasutra" and roles.get(e["role_template_id"], {}).get("name", "").endswith("Product Owner")]
+    projects = {r["section"]: r["name"] for r in dhi.rows(ctx, "dhiprojects") if not r.get("product") and any(p["id"] == r["project_id"] for p in studio._rows(s, "studio_projects"))}
+    return {"projects": projects, "owners": sorted(owners, key=lambda o: o["division"]), "runs": [_summary(ctx, s, r, approvals) for r in reversed(runs)], "requests": [a for a in approvals if not a["runId"]],
             "workflows": sorted(workflows, key=lambda w: (w["section"], w["name"])), "team": sorted(team, key=lambda e: (e["section"], e["name"]))}
 
 
@@ -131,4 +136,25 @@ def _summary(ctx, s, run: dict, approvals: list[dict]) -> dict:
             "start": next((a for a in approvals if a["runId"] == run["id"]), None)}
 
 
-COMMANDS = {("dhi", "board"): board}
+def division_project(ctx, req: dict) -> dict:
+    """`{section}`: the general project of an operations division, where all its activity is tracked. Its lead is its product owner and creates it."""
+    from . import dhirun
+
+    actor = dhi.actor_of(ctx, req, human=True)
+    s = studio.studio_ctx(ctx)
+    section = dhi._text(req, "section", required=True)
+    roles = dhipeople._roles(s)
+    lead = next((e for e in dhipeople._active(s) if e["app"] == "dhi" and e["section"] == section and e["level"] == "owner"
+                 and roles.get(e["role_template_id"], {}).get("name") != "Virtual CEO"), None)
+    div = next((d for d in studio._rows(s, "divisions") if d["app"] == "dhi" and d["status"] == "active" and studio.division_section(s, d) == section), None)
+    if not lead or not div:
+        raise ChakraError("validation_failed", f"{section} has no division lead")
+    name = dhirun.project_name(ctx, section)  # the name the division's workflow runs use, so they land in this project
+    old = next((r for r in studio._rows(s, "studio_projects") if r["name"].strip().lower() == name.lower()), None)
+    pid = old["id"] if old else studioprojects.project_create(s, {"actorId": lead["id"], "name": name, "divisionId": div["id"], "productOwnerId": lead["id"]})["projectId"]
+    dhirun._pair(ctx, pid, name, actor)
+    dhi.save(ctx, "dhiprojects", "PROJ-" + re.sub(r"[^A-Z0-9]+", "-", name.upper()), {"project_id": pid, "name": name, "section": section, "product": ""}, actor, "project")
+    return {"projectId": pid, "name": name}
+
+
+COMMANDS = {("dhi", "board"): board, ("dhi", "division-project"): division_project}
