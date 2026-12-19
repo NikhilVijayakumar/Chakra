@@ -1,8 +1,8 @@
-"""The knowledge map: one shared graph of documents, layered. Every node is a document and may hold its own graph below it.
+"""The knowledge map: one graph of what the suite's knowledge stores hold, and what a person or an employee of a role sees of it.
 
-Nodes are made on demand from what exists (company profile, product reports, workflows, role sheets, meetings), from notes added to any node,
-and from folders of Markdown an app declares as a store (headers as the studio's notes write them: title, topics, ...). An employee has a view
-of the same graph, not a copy: deep in their own work, summaries elsewhere. No model is used to build or search it.
+It names no app. The map's root is the stores (`knowdata`); each store shows its common knowledge and its data. Notes and folders a person adds can hang
+from any node. A role reads a store in full when it belongs to it, and sees only its title otherwise. A role's own knowledge is never in the map: it is
+found for that role alone (`_own`). No model is used to build or search it.
 """
 from __future__ import annotations
 
@@ -11,15 +11,13 @@ import re
 import time
 from pathlib import Path
 
-from . import agents, orgmap, records, rolesheets, studio
+from . import agents, records, studio
 from .errors import ChakraError
 
 ROOT = "company"
 MAX_BODY = 20_000
 RECALL = 4  # nodes an employee opens for one question
 WALK = 200  # nodes looked through for it
-SECTIONS = {"functionality": ("Functionality", ("vision", "purpose", "users", "features", "how_it_works", "how_to_use", "stack")),
-            "publishing": ("Publishing", ("readiness", "market", "risks")), "delivery": ("Delivery", ("done", "pending", "depends_on", "questions", "answers"))}
 STOP = {"what", "when", "with", "this", "that", "from", "have", "will", "your", "about", "which", "should", "would", "there", "their", "does"}
 
 
@@ -29,18 +27,6 @@ class _Map:
     def __init__(self, ctx, s):
         self.ctx, self.s = ctx, copy.copy(s)
         self.s.memo = {}  # one request reads each studio table once
-        self._ops = None
-        self._subjects = None
-
-    @property
-    def ops(self) -> dict:
-        self._ops = self._ops or orgmap.operations(self.ctx, self.s, {"CO001", "CO002"})
-        return self._ops
-
-    @property
-    def subjects(self) -> dict:
-        self._subjects = self._subjects or {x["id"]: x for x in rolesheets._subjects(self.ctx, self.s)}
-        return self._subjects
 
 
 def _node(title: str, body: str = "", children: list | None = None, topics: list | None = None, kind: str = "doc", state: str = "") -> dict:
@@ -53,14 +39,6 @@ def _child(seg: str, title: str, kind: str = "doc", state: str = "", topics: lis
 
 def _title(name: str) -> str:
     return name.replace("_", " ").capitalize()
-
-
-def _report(m: _Map, product: str) -> dict:
-    return next((r for r in records.rows(m.ctx, "products") if orgmap.key(r["name"]) == orgmap.key(product)), {})
-
-
-def _sheets_of(m: _Map, subject: str) -> list[dict]:
-    return [r for r in rolesheets._sheets(m.ctx) if r["subject"] == subject]
 
 
 def front_matter(text: str) -> tuple[dict, str]:
@@ -77,23 +55,106 @@ def front_matter(text: str) -> tuple[dict, str]:
     return head, found.group(2)
 
 
-def _app_stores(m: _Map) -> list[dict]:
-    """`riddhi/knowledge/apps/<app>/`: what an app (or its agents) writes there shows under its product, with nothing to declare.
-    An app with no product of that name gets a branch under the company."""
-    root = studio.studio_root(m.ctx) / "knowledge" / "apps"
-    if not root.is_dir():
-        return []
-    products = {orgmap.key(u["name"]): u["name"] for u in m.ops["software"]}
-    out = []
-    for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        name = products.get(orgmap.key(folder.name))
-        out.append({"id": f"app-{folder.name}", "under": f"{ROOT}/software/{name}" if name else ROOT,
-                    "name": f"Written by {folder.name}" if name else folder.name, "folder": str(folder), "app": True})
+def knowledge_root(ctx) -> Path:
+    """Jnanasagara, the home of all knowledge, beside the `riddhi` folder: `<Company>/<store>/` with `store.md`, `data/`, `common/`, `private/`, `roles/` and `employees/<id>/`."""
+    return studio.studio_root(ctx).parent / "Jnanasagara"
+
+
+def every_store(ctx) -> list[Path]:
+    root = knowledge_root(ctx)
+    companies = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    return [s for c in companies for s in sorted(c.iterdir()) if (s / "store.md").is_file()]
+
+
+def apps_of(ctx, key: str) -> set[str]:
+    """The Samanvaya apps behind a knowledge company: a Dhi company's apps and Dhi's own people (the CEO and the team that makes the knowledge); any other key is an app by itself."""
+    from . import dhi  # late: dhi reads the studio too
+
+    try:
+        found = next((c for c in dhi.rows(ctx, "companies") if c["id"] == key), None)
+    except ChakraError:  # Dhi is not set up here: the key is an app
+        found = None
+    return {*found["apps"], "dhi"} if found else {key}
+
+
+def store_dirs(ctx, app: str | None = None, deep: bool = True) -> list[Path]:
+    """The knowledge stores, each a folder `Jnanasagara/<Company>/<name>/` with `store.md`, `data/`, `common/`, `private/` and `employees/<id>/`.
+    `app` is the company (a Samanvaya app): an employee reads only the stores of their own, never another's. `deep=False` leaves out archived stores."""
+    every = every_store(ctx)
+    company = company_of(ctx, app) if app else ""
+
+    def mine(p: Path) -> bool:
+        head = _store_head(p)[0]
+        if app is None or head.get("app", "") == app:
+            return True
+        # an app inside a company sees the company's common stores and its own store, not the other apps'
+        return bool(company) and head.get("app", "") == company and (head.get("group", "") == "Common" or slug(str(head.get("group", ""))) == slug(app))
+
+    return [p for p in every if mine(p) and (deep or _store_head(p)[0].get("status") != "archived")]
+
+
+def company_of(ctx, app: str) -> str:
+    """The Dhi company an app belongs to ('' if none: an app belongs to one company only)."""
+    from . import dhi
+
+    try:
+        return next((c["id"] for c in dhi.rows(ctx, "companies") if app in c["apps"]), "")
+    except ChakraError:
+        return ""
+
+
+def slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+# One colour for the stores everyone reads and one for each app's own, so a document is known at a glance by where it belongs. A store takes a shade of its group's colour.
+GROUP_COLORS = {"common": "#1e88e5", "dhi": "#8e24aa", "kathasutra": "#ef6c00", "chitrakathasutra": "#d81b60", "vani": "#00838f", "naradasutra": "#689f38", "vyasa": "#5e35b1"}
+OTHER_COLORS = ["#c0ca33", "#6d4c41", "#00897b", "#f4511e", "#3949ab", "#7cb342", "#fdd835", "#546e7a"]
+SHADES = [0, 0.3, -0.25, 0.55, -0.45, 0.7]
+
+
+# The bundle (suite) an app belongs to, drawn as a symbol; an app that is in more than one (the shared tools) is left out.
+SUITES = {"kathasutra": "karma", "chitrakathasutra": "karma", "vani": "karma", "naradasutra": "karma", "dhi": "riddhi", "vyasa": "vyasa", "rita": "dharma", "kaala": "dharma"}
+
+
+def suite_of(app: str) -> str:
+    return SUITES.get(slug(app), "")
+
+
+def unit_of(app: str, division: str) -> str:
+    """The part of a division that a workflow section names: "KathaSutra Comics - Romantic drama" is the unit "Comics" (the format; any genre). A workflow is of a unit, not of one genre."""
+    head = division.split(" - ")[0].strip()
+    first, _, rest = head.partition(" ")
+    return rest.strip() if rest and slug(first) == slug(app) else head
+
+
+def division_look(app: str, division: str) -> dict:
+    """A division is drawn as a border (round or square) in a shade of its app's colour, round the app's colour. The same app and division always give the same look."""
+    h = sum(map(ord, slug(division)))
+    return {"color": group_color(app, 1 + h % (len(SHADES) - 1)), "shape": "circle" if h % 2 == 0 else "square"}
+
+
+def look(app: str, division: str = "") -> dict:
+    """What a document of an app (and of one of its divisions) carries in its header, so the colour, bundle and division it belongs to are in the data itself."""
+    out = {"app": app, "suite": suite_of(app) or "none", "color": group_color(app)}
+    if division:
+        d = division_look(app, division)
+        out |= {"division": division, "divisionColor": d["color"], "divisionShape": d["shape"]}
     return out
 
 
+def group_color(group: str, n: int = 0) -> str:
+    """The colour of the n-th store of a group: the group's own colour, then lighter and darker shades of it."""
+    key = slug(group) or "common"
+    base = GROUP_COLORS.get(key) or OTHER_COLORS[sum(map(ord, key)) % len(OTHER_COLORS)]
+    a = SHADES[n % len(SHADES)]
+    rgb = [int(base[i:i + 2], 16) for i in (1, 3, 5)]
+    rgb = [round(c + (255 - c) * a) if a >= 0 else round(c * (1 + a)) for c in rgb]
+    return "#" + "".join(f"{c:02x}" for c in rgb)
+
+
 def _stores(m: _Map, under: str) -> list[dict]:
-    return [r for r in [*records.rows(m.ctx, "stores"), *_app_stores(m)] if r["under"] == under]
+    return [r for r in [*records.rows(m.ctx, "stores")] if r["under"] == under]
 
 
 def _is_draft(path: Path) -> bool:
@@ -119,127 +180,64 @@ def _folder(m: _Map, store: dict, rest: list[str], view: dict | None = None) -> 
     return _node(str(head.get("title") or path.stem), body, topics=topics, state="waiting" if draft else "")
 
 
-def _workflow_children(m: _Map, subject: str) -> list[dict]:
-    x = m.subjects.get(subject)
-    return [_child(w["name"], w["name"], "workflow") for w in rolesheets._flows(m.s, x)] if x else []
+def _store_head(folder: Path) -> tuple[dict, str]:
+    file = folder / "store.md"
+    return front_matter(file.read_text(encoding="utf-8", errors="replace")) if file.is_file() else ({}, "")
 
 
-def _workflow(m: _Map, subject: str, rest: list[str]) -> dict:
-    x = m.subjects.get(subject)
-    wf = next((w for w in rolesheets._flows(m.s, x) if w["name"] == rest[0]), None) if x else None
-    if not wf:
-        raise ChakraError("not_found", "no such workflow")
-    flow = rolesheets._flow(m.s, x, wf)
-    if len(rest) == 1:
-        gaps = "".join(f"\n- {g}" for g in flow["gaps"]) or "\n- none found"
-        return _node(flow["name"], f"{flow['purpose']}\n\n## Gaps{gaps}", [_child(st["key"], st["title"], "step", "" if st["personId"] else "blocked") for st in flow["steps"]], kind="workflow")
-    step = next((st for st in flow["steps"] if st["key"] == rest[1]), None)
-    if not step:
-        raise ChakraError("not_found", "no such step")
-    return _node(step["title"], f"{step['objective']}\n\n**Done by:** {step['person'] or 'nobody'} ({step['role']})\n\n**Waits for:** {', '.join(step['waitsFor']) or 'nothing'}\n\n"
-                                f"**Good enough means:** {step['acceptance'] or 'not written'}", kind="step", topics=[step["role"]])
+def members(folder: Path) -> list[str]:
+    head, _ = _store_head(folder)
+    return head.get("roles") if isinstance(head.get("roles"), list) else ["all"]
 
 
-def _sheet_children(m: _Map, subject: str) -> list[dict]:
-    return [_child(r["id"], f"{r.get('holder') or 'Director'} ({r['layer']})", "person", "blocked" if r.get("stale") else "") for r in _sheets_of(m, subject)]
+def owners(folder: Path) -> list[str]:
+    head, _ = _store_head(folder)
+    got = head.get("owners") if isinstance(head.get("owners"), list) else []
+    return [str(x) for x in got] or ([str(head["owner"])] if head.get("owner") else [])
 
 
-def _sheet(m: _Map, subject: str, sid: str, view: dict | None) -> dict:
-    row = next((r for r in _sheets_of(m, subject) if r["id"] == sid), None)
-    fields = (tuple(row["fields"]) if view is None else rolesheets.readable(view, row)) if row else ()
-    if not fields:
-        raise ChakraError("not_found", "no such sheet")
-    return _node(f"{row.get('holder') or 'Director'} ({row['layer']})", rolesheets._render(row, fields) or "Nothing written yet.", kind="person", topics=[row.get("role", "")])
+def admin(folder: Path) -> str:
+    """The company's knowledge admin role, written into each store when the company chooses it: the one role that reads every store in full."""
+    head, _ = _store_head(folder)
+    return str(head.get("admin") or "")
 
 
-def _minutes(m: _Map, product: str) -> list[dict]:
-    projects = {p["id"] for st in (u for u in m.ops["software"] if u["name"] == product) for s in st["stages"] for p in s["projects"]}
-    return [r for r in records.rows(m.ctx, "meetings") if r["projectId"] in projects and r.get("minutes")]
+def reads_private(folder: Path, role: str | None) -> bool:
+    """A store's private knowledge: its member roles (unless the store is for everyone), its owners and the company's knowledge admin. A person reads it (`role` is None)."""
+    if role is None:
+        return True
+    held = members(folder)
+    return role in owners(folder) or role == admin(folder) or ("all" not in held and role in held)
 
 
-def _product(m: _Map, name: str, rest: list[str], view: dict | None) -> dict:
-    report = _report(m, name)
+def _store_node(m: _Map, folder: Path, rest: list[str], view: dict | None) -> dict:
+    head, body = _store_head(folder)
     if not rest:
-        kids = [_child(k, title, "topic") for k, (title, _f) in SECTIONS.items()]
-        kids += [_child("workflows", "Workflows", "workflow"), _child("roles", "Roles and AI employees", "person"), _child("meetings", "Meetings and decisions", "topic")]
-        return _node(name, report.get("purpose") or "No product report yet.", kids, topics=[name], kind="product", state="done" if report.get("readiness") == "ready" else "")
-    head = rest[0]
-    if head in SECTIONS:
-        title, fields = SECTIONS[head]
-        if len(rest) == 1:
-            have = [f for f in fields if report.get(f)]
-            return _node(f"{name}: {title}", "" if have else "No product report yet.", [_child(f, _title(f), "doc") for f in have], topics=[name, title], kind="topic")
-        if rest[1] in fields:
-            return _node(_title(rest[1]), report.get(rest[1], ""), topics=[name, title, _title(rest[1])])
-    if head == "workflows":
-        return _workflow(m, name, rest[1:]) if len(rest) > 1 else _node("Workflows", "", _workflow_children(m, name), kind="workflow")
-    if head == "roles":
-        return _sheet(m, name, rest[1], view) if len(rest) > 1 else _node("Roles and AI employees", "What each has written they need to know.", _sheet_children(m, name), kind="person")
-    if head == "meetings":
-        found = _minutes(m, name)
-        if len(rest) == 1:
-            return _node("Meetings and decisions", "" if found else "No meetings yet.", [_child(r["id"], f"{r['id']} {r['goal'][:60]}") for r in found], kind="topic")
-        if row := next((r for r in found if r["id"] == rest[1]), None):
-            return _node(row["goal"], row["minutes"], topics=[name, "decisions"])
+        kids = [_child("common", "Common knowledge", "store"), _child("data", "Data", "store")]
+        if reads_private(folder, view["role"] if view else None):
+            kids.append(_child("private", "Private to members", "store"))
+        return _node(str(head.get("title") or _title(folder.name)), body, kids, topics=[folder.name], kind="store")
+    if rest[0] == "private" and not reads_private(folder, view["role"] if view else None):
+        raise ChakraError("not_found", "no such node")
+    if rest[0] in ("common", "data", "private"):
+        return _folder(m, {"folder": str(folder / rest[0]), "name": _title(rest[0]), "purpose": ""}, rest[1:], view)
     raise ChakraError("not_found", "no such node")
 
 
-def _entertainment(m: _Map, rest: list[str], view: dict | None) -> dict:
-    units = m.ops["entertainment"]
-    groups = list(dict.fromkeys(u["group"] for u in units))
-    if not rest:
-        return _node("Entertainment", "Each product is made by divisions: a format in a genre.", [_child(g, g, "product") for g in groups], kind="company")
-    mine = {u["name"]: u for u in units if u["group"] == rest[0]}
-    if len(rest) == 1:
-        return _node(rest[0], "", [_child(g, g, "product") for g in mine], topics=[rest[0]], kind="product")
-    unit = mine.get(rest[1])
-    if not unit:
-        raise ChakraError("not_found", "no such division")
-    subject, tail = f"{rest[0]} · {rest[1]}", rest[2:]
-    stages = {st["stage"]: st for st in unit["stages"]}
-    if not tail:
-        body = "\n".join(f"- **{st['stage']}**: {st['owner'] or 'no owner'}, {st['done']}/{st['total']} tasks" for st in unit["stages"])
-        kids = [*(_child(k, k, "workflow") for k in stages), _child("roles", "Roles and AI employees", "person")]
-        return _node(subject, body, kids, topics=[rest[0], rest[1]], kind="product")
-    if tail[0] == "roles":
-        return _sheet(m, subject, tail[1], view) if len(tail) > 1 else _node("Roles and AI employees", "", _sheet_children(m, subject), kind="person")
-    stage = stages.get(tail[0])
-    if not stage:
-        raise ChakraError("not_found", "no such stage")
-    flows = {w["seg"] for w in _workflow_children(m, subject)}
-    if len(tail) == 1:
-        return _node(f"{tail[0]} of {subject}", f"Owner: {stage['owner'] or 'none'}. {stage['done']}/{stage['total']} tasks done.",
-                     [_child(w, w, "workflow") for w in stage["workflows"] if w in flows], topics=[tail[0]], kind="workflow")
-    return _workflow(m, subject, tail[1:])
+def _seen(m: _Map, view: dict | None) -> list[Path]:
+    """The stores a view can see: a person, all; an employee, those of their company, and the archived ones only when asking for the deep knowledge."""
+    return store_dirs(m.ctx) if view is None else store_dirs(m.ctx, view["app"], view["deep"])
 
 
 def _build(m: _Map, parts: list[str], view: dict | None) -> dict:
-    """The node at this path, before notes and folder stores are added."""
-    head = parts[0] if parts else ""
+    """The node at this path, before notes and folders are added: the root lists the stores, a store shows its common knowledge and its data."""
     if not parts:
-        return _node("Company", orgmap.company_text(m.ctx), [_child("vision", "Vision and goals", "topic"), _child("how", "How we work", "topic"),
-                                                         _child("entertainment", "Entertainment", "company"), _child("software", "Software Solutions", "company"),
-                                                         _child("operations", "Operations", "company")], kind="company")
-    if head == "vision":
-        return _node("Vision and goals", orgmap.company_text(m.ctx), topics=["vision", "goals"], kind="topic")
-    if head == "how":
-        return _node("How we work", f"{rolesheets.HOW_ALL}\n\n{rolesheets.HOW_LEAD}\n\n{rolesheets.HOW_FULL}", topics=["process", "meetings", "verification"], kind="topic")
-    if head == "software":
-        products = {u["name"]: u for u in m.ops["software"]}
-        if len(parts) == 1:
-            return _node("Software Solutions", "One product is one repository.", [_child(n, n, "product") for n in products], kind="company")
-        if parts[1] in products:
-            return _product(m, parts[1], parts[2:], view)
-    if head == "entertainment":
-        return _entertainment(m, parts[1:], view)
-    if head == "operations":
-        functions = {x["name"]: x for x in m.subjects.values() if x["kind"] == "function"}
-        if len(parts) == 1:
-            return _node("Operations", "One concern each, across all products.", [_child(n, n, "topic") for n in functions], kind="company")
-        if parts[1] in functions:
-            subject = functions[parts[1]]["id"]
-            return _sheet(m, subject, parts[2], view) if len(parts) > 2 else _node(parts[1], "", _sheet_children(m, subject), topics=[parts[1]], kind="topic")
-    raise ChakraError("not_found", "no such node")
+        kids = [_child(p.name, str(_store_head(p)[0].get("title") or _title(p.name)), "store") for p in _seen(m, view)]
+        return _node("Company", "The stores of the group. Each holds data, and the knowledge made from it.", kids, kind="company")
+    folder = next((p for p in _seen(m, view) if p.name == parts[0]), None)
+    if not folder:
+        raise ChakraError("not_found", "no such node")
+    return _store_node(m, folder, parts[1:], view)
 
 
 def node_of(m: _Map, path: str, view: dict | None) -> dict:
@@ -277,34 +275,27 @@ def _with_notes(m: _Map, path: str, built: dict, view: dict | None) -> dict:
     return built
 
 
-def depth(view: dict | None, path: str) -> str:
-    """`full` or `title`: how much of a node this view reads. A person sees all."""
+def depth(m: _Map, view: dict | None, path: str) -> str:
+    """`full` or `title`: how much of a node this view reads. A person sees all. A role reads a store it belongs to; elsewhere, its title."""
     if view is None:
         return "full"
     parts = path.split("/")
-    if len(parts) < 3 or parts[1] in ("vision", "how"):
+    folder = next((p for p in store_dirs(m.ctx) if len(parts) > 1 and p.name == parts[1]), None)
+    if not folder:
         return "full"
-    wide = view["layer"] in ("ceo", "operations")
-    if parts[1] == "operations":
-        return "full" if wide else "title"
-    if parts[1] == "software":
-        subject, below = parts[2], len(parts) - 3
-    elif len(parts) >= 4:
-        subject, below = f"{parts[2]} · {parts[3]}", len(parts) - 4
-    else:
-        return "full"
-    if subject in view["subjects"]:
-        return "full"
-    return "full" if wide and below <= 2 else "title"  # the whole, shallow
+    held = members(folder)
+    if len(parts) > 2 and parts[2] == "private":
+        return "full" if reads_private(folder, view["role"]) else "title"
+    return "full" if "all" in held or view["role"] in held else "title"
 
 
-def _view(m: _Map, employee_id: str) -> dict | None:
+def _view(m: _Map, employee_id: str, deep: bool = False) -> dict | None:
     if not employee_id:
         return None
     e = next((e for e in agents.active(m.s) if e["id"] == employee_id), None)
     if not e:
         raise ChakraError("not_found", "no such employee")
-    return rolesheets.reader(m.ctx, m.s, e)
+    return {"id": e["id"], "role": agents.roles(m.s).get(e["role_template_id"], {}).get("name", ""), "app": e["app"], "deep": deep}
 
 
 def _links(node: dict, path: str) -> list[dict]:
@@ -320,88 +311,137 @@ def _reader(req: dict) -> None:
 
 
 def _writer(req: dict) -> str:
-    """A person signed in to any app writes; agents and scripts do not."""
-    if not (req.get("appId") or req.get("appName")) or req.get("actorId") is None:  # the Chakra window names itself, an app is given its id
-        raise ChakraError("forbidden", "only a signed-in person may write knowledge")
-    return str(req["actorId"])
+    """Who writes: the person, employee or agent that names itself (`actorId`), else `agent`. Nobody has to be signed in; the name only traces the change."""
+    return str(req.get("actorId") or "agent")
 
 
 def open_node(ctx, req: dict) -> dict:
     """`{id?, as?}`: one node with the graph under it, as a person or as an employee (`as`) sees it."""
     _reader(req)
     m = _Map(ctx, studio.studio_ctx(ctx))
-    view = _view(m, str(req.get("as") or ""))
+    view = _view(m, str(req.get("as") or ""), bool(req.get("deep")))
     path = str(req.get("id") or ROOT)
     node = node_of(m, path, view)
-    full = depth(view, path) == "full"
+    full = depth(m, view, path) == "full"
     parts = path.split("/")
     crumbs = []
     for i in range(len(parts)):
         sub = "/".join(parts[: i + 1])
         crumbs.append({"id": sub, "title": node["title"] if sub == path else parts[i].lstrip("@+")})
     return {"id": path, "title": node["title"], "kind": node["kind"], "topics": node["topics"], "crumbs": crumbs,
-            "confirmable": node["state"] == "waiting" and "/@app-" in path,
+            "confirmable": node["state"] == "waiting" and "/@know-" in path,
             "body": node["body"] if full else "Only the title is in this view. Ask whoever owns it.",
             "children": [{"id": f"{path}/{c['seg']}", "label": c["title"], "kind": c["kind"], "state": c["state"]} for c in node["children"]] if full else [],
             "links": _links(node, path) if full else []}
 
 
-def confirm(ctx, req: dict) -> dict:
-    """`{id}`: a person confirms a draft an app wrote, by taking `status: draft` out of its header. Folders a person connected are never changed."""
-    _writer(req)
-    m = _Map(ctx, studio.studio_ctx(ctx))
-    parts = str(req.get("id") or "").split("/")
-    at = next((i for i, p in enumerate(parts) if p.startswith("@app-")), 0)
-    store = next((r for r in _app_stores(m) if at and f"@{r['id']}" == parts[at] and r["under"] == "/".join(parts[:at])), None)
-    if not store:
-        raise ChakraError("not_found", "not a draft of an app")
-    _folder(m, store, parts[at + 1:])  # refuses anything outside the app's folder
-    file = Path(store["folder"]).joinpath(*parts[at + 1:])
-    if not file.is_file() or not _is_draft(file):
-        raise ChakraError("validation_failed", "that is not a draft")
-    text = file.read_text(encoding="utf-8")
-    end = text.index("\n---", 3)
-    head = re.sub(r"(?m)^status:[ \t]*[\"']?draft[\"']?[ \t]*\n?", "", text[:end + 1])
-    file.write_text(head + text[end + 1:], encoding="utf-8")
-    return {"confirmed": True}
-
-
-def _roots(view: dict) -> list[str]:
-    out = [f"{ROOT}/vision", f"{ROOT}/how"]
-    for subject in sorted(view["subjects"]):
-        if " · " in subject:
-            out.append(f"{ROOT}/entertainment/{subject.replace(' · ', '/')}")
-        elif ":" not in subject and not subject.startswith("CO"):
-            out.append(f"{ROOT}/software/{subject}")
-    return out
-
-
-def recall(ctx, s, employee: dict, question: str, most: int = RECALL, size: int = 2500, written: bool = False) -> str:
-    """The few documents of the employee's view that answer to the question's words, each under its path. No model picks them."""
+def recall(ctx, s, employee: dict, question: str, most: int = RECALL, size: int = 2500, written: bool = False, deep: bool = False) -> str:
+    """The few documents of the employee's view that answer to the question's words, each under its path. No model picks them.
+    Short-term first: the documents this employee read lately are looked at before anything else, and if they answer, nothing else is walked.
+    Archived knowledge is left out unless `deep`: the whole of it, kept for tracing back."""
     m = _Map(ctx, s)
-    view = rolesheets.reader(ctx, s, employee)
+    view = _view(m, employee["id"], deep)
     words = {w for w in re.findall(r"[a-z0-9]{4,}", question.lower())} - STOP
-    queue, seen, found = _roots(view) + [f"{ROOT}/@{r['id']}" for r in _app_stores(m) if r["under"] == ROOT], 0, []
-    while words and queue and seen < WALK:
-        path = queue.pop(0)
-        try:
-            node = node_of(m, path, view)
-        except ChakraError:
-            continue
-        seen += 1
-        if depth(view, path) != "full":
-            continue
-        queue += [f"{path}/{c['seg']}" for c in node["children"]]
+    recent = _recent(ctx, employee["id"])
+    queue = [f"{ROOT}/{p.name}/{sub}" for p in _seen(m, view) for sub in ("common", "data", "private")]
+    queue += [f"{ROOT}/@{r['id']}" for r in records.rows(ctx, "stores") if r["under"] == ROOT]
+    seen, found = 0, []
+
+    def look(path: str, bonus: int = 0) -> tuple[dict | None, bool]:
+        node = node_of(m, path, view)
+        if depth(m, view, path) != "full":
+            return None, False
         head = f"{path} {node['title']} {' '.join(node['topics'])}".lower()
         score = sum(3 * (w in head) + (w in node["body"].lower()) for w in words)
         if written and (node["kind"] not in ("note", "doc", "topic", "person") or node["body"].startswith("No ")):
-            score = 0  # for a task: only what someone wrote, not the workflow it is already running
+            score = 0  # for a task: only what someone wrote
         if score and node["body"]:
-            found.append((score, path, node["body"]))
+            found.append((score + bonus, path, node["body"]))
+        return node, True
+
+    for path in recent if words else []:  # short-term
+        try:
+            look(path, 2)
+        except ChakraError:
+            continue
+    if len(found) >= most:  # the short-term documents answer: nothing else is walked
+        queue = []
+    while words and queue and seen < WALK:
+        path = queue.pop(0)
+        try:
+            node, full = look(path)
+        except ChakraError:
+            continue
+        seen += 1
+        if full and node:
+            queue += [f"{path}/{c['seg']}" for c in node["children"]]
+    found += _own(m, employee, words, view)
     found.sort(key=lambda x: (-x[0], x[1]))
     if not found:
         return ""
+    _remember(ctx, employee["id"], [p for _s, p, _b in found[:most] if p.startswith(ROOT)])
     return "FROM THE KNOWLEDGE MAP (say which path you used)\n\n" + "\n\n".join(f"[{p.replace('/', ' > ')}]\n{b[:size]}" for _s, p, b in found[:most])
+
+
+SHORT = 20  # documents kept as an employee's short-term knowledge
+
+
+def _recent(ctx, employee_id: str) -> list[str]:
+    row = next((r for r in records.rows(ctx, "knowrecent") if r["id"] == employee_id), None)
+    return [x for x in (row or {}).get("paths", "").split("|") if x]
+
+
+def _remember(ctx, employee_id: str, paths: list[str]) -> None:
+    """The newest reads first, each once, the last SHORT kept."""
+    mine = list(dict.fromkeys([*paths, *_recent(ctx, employee_id)]))[:SHORT]
+    records.save(ctx, "knowrecent", employee_id, {"paths": "|".join(mine)}, employee_id, "remember")
+    _count(ctx, paths)
+
+
+def _count(ctx, paths: list[str]) -> None:
+    """How often, and when last, each document was returned by recall: what the health report reads to find knowledge nobody uses."""
+    today = time.strftime("%Y-%m-%d")
+    by: dict[str, list[str]] = {}
+    for p in paths:
+        by.setdefault(p.split("/")[1], []).append(p)
+    for store, ps in by.items():
+        row = next((r for r in records.rows(ctx, "knowreads") if r["id"] == store), {"paths": {}})
+        for p in ps:
+            row["paths"][p] = [row["paths"].get(p, [0])[0] + 1, today]
+        records.save(ctx, "knowreads", store, {"paths": row["paths"]}, "cli", "read")
+
+
+def _own(m: _Map, employee: dict, words: set, view: dict | None = None) -> list:
+    """What an employee reads besides the map: what they wrote for themselves (`employees/<id>/`, with their memory), and the private
+    knowledge of their own role, which nobody of another role reads."""
+    role = agents.roles(m.s).get(employee["role_template_id"], {}).get("name", "")
+    out = []
+    for store in _seen(m, view):
+        mine = store / "employees" / employee["id"]
+        for f in sorted(mine.glob("*.md")) if mine.is_dir() else []:
+            h, body = front_matter(f.read_text(encoding="utf-8", errors="replace"))
+            score = sum(3 * (w in str(h.get("title", "")).lower()) + (w in body.lower()) for w in words) + 2 * (f.stem == "memory")
+            if score:
+                out.append((score, f"{employee['name']}'s own knowledge > {h.get('title', f.stem)}", body))
+        if role and role == admin(store):  # the knowledge admin reads what every role and every employee wrote in the store, to check it
+            for f in sorted([*(store / "roles").glob("*/*.md"), *(store / "employees").glob("*/*.md")]):
+                if _is_draft(f):
+                    continue
+                h, body = front_matter(f.read_text(encoding="utf-8", errors="replace"))
+                score = sum(3 * (w in str(h.get("title", "")).lower()) + (w in body.lower()) for w in words)
+                if score:
+                    out.append((score, f"{f.parent.name}'s own knowledge > {h.get('title', f.stem)}", body))
+        held = members(store)
+        folder = store / "roles" / slug(role)
+        if role and ("all" in held or role in held) and folder.is_dir():
+            for f in sorted(folder.glob("*.md")):
+                if _is_draft(f):
+                    continue
+                h, body = front_matter(f.read_text(encoding="utf-8", errors="replace"))
+                score = sum(3 * (w in str(h.get("title", "")).lower()) + (w in body.lower()) for w in words)
+                if score:
+                    out.append((score, f"{role}'s own knowledge > {h.get('title', f.stem)}", body))
+    return out
 
 
 def note_save(ctx, req: dict) -> dict:
@@ -431,17 +471,21 @@ def store_declare(ctx, req: dict) -> dict:
 
 
 def people(ctx, req: dict) -> dict:
-    """`{id?}`: the employees; for one, what they are told and where their view starts."""
+    """`{id?, app?}`: the employees (of the company `app` when given: a Dhi company counts all its apps and Dhi's own people, and `app` in the answer is the company); for one, the stores their role belongs to and where their view starts."""
     _reader(req)
     s = studio.studio_ctx(ctx)
     roles = agents.roles(s)
-    everyone = agents.active(s)
-    listed = [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "app": e["app"]} for e in everyone]
+    key = str(req.get("app") or "")
+    ours = apps_of(ctx, key) if key else set()
+    everyone = [e for e in agents.active(s) if not key or e["app"] in ours]
+    listed = [{"id": e["id"], "name": e["name"], "role": roles.get(e["role_template_id"], {}).get("name", ""), "app": key or e["app"]} for e in everyone]
     e = next((e for e in everyone if e["id"] == req.get("id")), None)
     if not e:
         return {"people": listed, "knows": "", "starts": []}
-    view = rolesheets.reader(ctx, s, e)
-    return {"people": listed, "knows": rolesheets.knowledge(ctx, s, e), "starts": _roots(view)}
+    role = roles.get(e["role_template_id"], {}).get("name", "")
+    mine = [p for p in store_dirs(ctx, key or e["app"], False) if "all" in members(p) or role in members(p)]
+    knows = "\n".join(f"- **{_store_head(p)[0].get('title') or _title(p.name)}**: {_store_head(p)[1].partition('## Data it needs')[0].strip()}" for p in mine)
+    return {"people": listed, "knows": f"{role} reads these stores:\n{knows}" if mine else f"{role} belongs to no store yet.", "starts": [f"{ROOT}/{p.name}" for p in mine]}
 
 
-COMMANDS = {("knowledge", "open"): open_node, ("knowledge", "note-save"): note_save, ("knowledge", "store-declare"): store_declare, ("knowledge", "people"): people, ("knowledge", "confirm"): confirm}
+COMMANDS = {("knowledge", "open"): open_node, ("knowledge", "note-save"): note_save, ("knowledge", "store-declare"): store_declare, ("knowledge", "people"): people}

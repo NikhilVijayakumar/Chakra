@@ -22,7 +22,7 @@ def model_answer(ctx, runtime: str, model: str, system: str, user: str, web: boo
         raise ChakraError("deferred", "this needs a model: run it from Chakra's notifications")
     timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
     if runtime != "lmstudio":
-        rec = harness.execute(runtime, f"{system}\n\n{user}", model, Path(tempfile.gettempdir()) / "chakra-harness" / "dhi", timeout, web, **({"env": env} if env else {}), **({"look": look} if look else {}))
+        rec = harness.execute(runtime, f"{system}\n\n{user}", model, Path(tempfile.gettempdir()) / "chakra-harness" / "agents", timeout, web, **({"env": env} if env else {}), **({"look": look} if look else {}))
         answer, tok = rec["answer"], rec.get("tokens") or {}
         total, out = tok.get("total"), tok.get("out")
         used = {"model": rec.get("model"), "total": total, "completion": out, "prompt": None if total is None or out is None else total - out}
@@ -77,9 +77,10 @@ def runtime_of(req: dict, template: dict) -> str:
     return runtime
 
 
-def by_role(s, name: str) -> dict | None:
+def by_role(s, name: str, app: str = "") -> dict | None:
+    """An active holder of the role; of the company (app) when one is given."""
     held = roles(s)
-    return next((e for e in active(s) if held.get(e["role_template_id"], {}).get("name", "") == name), None)
+    return next((e for e in active(s) if held.get(e["role_template_id"], {}).get("name", "") == name and (not app or e["app"] == app)), None)
 
 
 def ceo(s) -> dict:

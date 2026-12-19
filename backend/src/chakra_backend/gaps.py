@@ -1,67 +1,35 @@
-"""What the knowledge map is missing, and the ways to fill it: write it, talk it through, have it drafted, or book a time for it.
+"""What the knowledge stores are missing, and the ways to fill it: write it, talk it through, have it drafted, or book a time for it.
 
-Gaps are read from the graph with no model. A draft or a reply uses one, only when a person asks, and nothing is saved until the person saves it.
-What is saved goes to the fact's one home: the vision to the company profile, a product fact to its report, anything else to a note on the node.
+Gaps are read from the stores with no model: a store with no data, or with data and no confirmed common knowledge. A draft or a reply uses a model
+only when a person asks, and nothing is saved until the person saves it. A gap names no app: the employee who helps is the one the store names as its owner role.
 """
 from __future__ import annotations
 
 import time
 
-from . import agents, orgmap, records, rolesheets, stores, studio
+from . import agents, knowdata, records, stores, studio
 from .errors import ChakraError
 
 SHOWN = 60
-WHY_EARNS = "Why it matters and how it earns"
-REPORT = (("purpose", "What it is for"), ("vision", "Product vision"), ("users", "Who uses it"), ("features", "What it does"),
-          ("how_it_works", "How it works"), ("market", "Market and revenue"), ("risks", "Risks"))
 
 
-def _gap(node: str, key: str, title: str, why: str, fill: str = "note") -> dict:
+def _gap(node: str, key: str, title: str, why: str, fill: str) -> dict:
     return {"node": node, "key": key, "title": title, "why": why, "fill": fill}
 
 
-def _noted(m, node: str, title: str) -> bool:
-    return any(r["node"] == node and r["title"] == title and r["status"] == "confirmed" for r in records.rows(m.ctx, "notes"))
-
-
 def _find(m, under: str) -> list[dict]:
-    """Every gap at or below a node, the ones that block the most first."""
+    """Every gap at or below a node: no data first, then data without confirmed knowledge."""
     out: list[dict] = []
-    below = lambda node: under == stores.ROOT or node == under or node.startswith(under + "/")  # noqa: E731
-    if not any(r.get("value") and "vision" in str(r.get("attribute", "")).lower() for r in records.rows(m.ctx, "profile")):
-        out.append(_gap("company/vision", "vision", "Company vision", "Every employee is told the company vision; there is none to tell.", "vision"))
-    subjects = list(m.subjects.values())
-    flows_seen: set[str] = set()
-    for x in subjects:
-        if x["kind"] == "software":
-            node = f"company/software/{x['name']}"
-        elif x["kind"] == "division":
-            node = f"company/entertainment/{x['name'].replace(' · ', '/')}"
-        elif x["kind"] == "function":
-            node = f"company/operations/{x['name']}"
-        else:
+    for folder in stores.store_dirs(m.ctx):
+        node = f"{stores.ROOT}/{folder.name}"
+        if not (under == stores.ROOT or node == under or node.startswith(under + "/") or under.startswith(node + "/")):
             continue
-        if not (below(node) or under.startswith(node + "/")):
-            continue
-        if x["kind"] != "function" and not _noted(m, node, WHY_EARNS):
-            out.append(_gap(node, "earns", WHY_EARNS, f"Its team cannot know why {x['name']} matters or how it brings money."))
-        if x["kind"] == "software":
-            report = stores._report(m, x["name"])
-            out += [_gap(node, f"report:{f}", f"{title}: {x['name']}", "The product report does not say.", f"report:{f}") for f, title in REPORT if not report.get(f)]
-        if not stores._sheets_of(m, x["id"]) and not _noted(m, node, "Roles and responsibilities"):
-            out.append(_gap(node, "roles", "Roles and responsibilities", f"Nobody has written what they decide or whom to ask in {x['name']}."))
-        for wf in rolesheets._flows(m.s, x):
-            if wf["name"] in flows_seen:  # software products share their workflows: say it once
-                continue
-            flows_seen.add(wf["name"])
-            flow = rolesheets._flow(m.s, x, wf)
-            holes = list(flow["gaps"])
-            if bare := [st["key"] for st in flow["steps"] if not st["acceptance"]]:
-                holes.append(f"No 'good enough' written for: {', '.join(bare)}.")
-            if holes:
-                out.append(_gap(f"{node}/workflows/{wf['name']}" if x["kind"] == "software" else node, f"flow:{wf['name']}", f"Workflow: {wf['name']}", " ".join(holes)))
-    rank = {"vision": 0, "earns": 1}
-    return sorted((g for g in out if below(g["node"])), key=lambda g: rank.get(g["key"], 2 if g["key"].startswith("report:") else 3))
+        define = knowdata._define(folder)
+        if not knowdata._docs(folder / "data"):
+            out.append(_gap(node, "data", f"Data: {define['title']}", f"{define['title']} has no data, so no knowledge can be made. It needs: {'; '.join(define['needs']) or 'not written'}.", "data"))
+        elif not any(True for d in knowdata._docs(folder / "common")):
+            out.append(_gap(node, "common", f"Common knowledge: {define['title']}", "There is data, but no confirmed knowledge has been made from it. Make it in the Stores tab.", "common"))
+    return sorted(out, key=lambda g: g["key"] != "data")
 
 
 def _thread(node: str, key: str) -> str:
@@ -89,6 +57,18 @@ def _one(ctx, req: dict) -> tuple:
     return actor, s, m, gap
 
 
+def _folder(ctx, gap: dict):
+    return knowdata._folder(ctx, gap["node"].split("/")[1])
+
+
+def _owner(ctx, s, gap: dict) -> dict:
+    role = knowdata._define(_folder(ctx, gap))["owner"]
+    employee = agents.by_role(s, role) if role else None
+    if not employee:
+        raise ChakraError("not_found", f"nobody holds the role {role or '(none named)'} that owns this store")
+    return employee
+
+
 def _booked(ctx) -> dict[str, dict]:
     return {r["thread"]: r for r in records.rows(ctx, "appointments") if r["status"] == "booked"}
 
@@ -105,52 +85,40 @@ def listing(ctx, req: dict) -> dict:
     return {"gaps": out, "total": len(found)}
 
 
-def _prompt(ctx, m, gap: dict) -> str:
-    try:
-        node = stores.node_of(m, gap["node"], None)
-    except ChakraError:
-        node = {"body": "", "children": []}
+def _prompt(ctx, gap: dict) -> str:
+    define = knowdata._define(_folder(ctx, gap))
     said = "\n".join(f"{'Director' if r['who'] == 'person' else 'You'}: {r['text']}" for r in _said(ctx, _thread(gap["node"], gap["key"])))
-    return (f"MISSING DOCUMENT: {gap['title']} (at {gap['node'].replace('/', ' > ')})\nWHY IT MATTERS: {gap['why']}\n\n{orgmap.company_text(ctx)}\n\n"
-            f"WHAT IS WRITTEN THERE:\n{node['body'][:4000] or 'nothing'}\nBelow it: {', '.join(c['title'] for c in node['children'][:40]) or 'nothing'}\n\n"
-            f"DISCUSSION SO FAR:\n{said or 'none yet'}")
+    have = ", ".join(d["title"] for d in knowdata._docs(_folder(ctx, gap) / "data")) or "nothing"
+    return (f"MISSING: {gap['title']}\nWHY IT MATTERS: {gap['why']}\n\nSTORE: {define['title']}. {define['purpose']}\nDATA IT NEEDS: {'; '.join(define['needs'])}\n"
+            f"DATA THERE NOW: {have}\n\nDISCUSSION SO FAR:\n{said or 'none yet'}")
 
 
 def discuss(ctx, req: dict) -> dict:
-    """`{node, key, text?}`: the person says something (or nothing, to open) and the CEO asks what is still needed."""
-    actor, s, m, gap = _one(ctx, req)
+    """`{node, key, text?}`: the person says something (or nothing, to open) and the store's owner asks what is still needed."""
+    actor, s, _m, gap = _one(ctx, req)
     thread = _thread(gap["node"], gap["key"])
     if text := records.text(req, "text"):
         _say(ctx, actor, thread, "person", text)
-    ceo = agents.ceo(s)
-    reply = agents.ask(ctx, s, req, ceo, f"{_prompt(ctx, m, gap)}\n\nYou are helping the director write this document. Say in one line what you already "
-                         "gather, then ask at most two questions whose answers you still need. Offer a suggestion from your own knowledge only if you call it a suggestion.")
+    reply = agents.ask(ctx, s, req, _owner(ctx, s, gap), f"{_prompt(ctx, gap)}\n\nYou are helping the director write this. Say in one line what you already "
+                       "gather, then ask at most two questions whose answers you still need. Offer a suggestion from your own knowledge only if you call it a suggestion.")
     _say(ctx, actor, thread, "employee", reply)
     return listing(ctx, req | {"id": gap["node"]})
 
 
 def draft(ctx, req: dict) -> dict:
-    """`{node, key}`: a draft from what is known and was discussed. Nothing is saved."""
-    _actor, s, m, gap = _one(ctx, req)
-    text = agents.ask(ctx, s, req, agents.ceo(s), f"{_prompt(ctx, m, gap)}\n\nWrite the document in short Markdown. Put only what the company has said in the body. "
-                        "Anything from your general knowledge goes under '## Suggested (not confirmed)'. What nobody has answered goes under '## Open questions'. Reply with the document only.")
+    """`{node, key}`: a draft of the data from what was discussed. Nothing is saved."""
+    _actor, s, _m, gap = _one(ctx, req)
+    text = agents.ask(ctx, s, req, _owner(ctx, s, gap), f"{_prompt(ctx, gap)}\n\nWrite the document in short Markdown. Put only what the company has said in the body. "
+                      "Anything from your general knowledge goes under '## Suggested (not confirmed)'. What nobody has answered goes under '## Open questions'. Reply with the document only.")
     return {"text": text.strip()}
 
 
 def save(ctx, req: dict) -> dict:
-    """`{node, key, text}`: the person's text is the fact. Saved in its one home; its appointment is closed."""
+    """`{node, key, text}`: the person's text becomes data of the store. Its appointment is closed."""
     actor, _s, _m, gap = _one(ctx, req)
-    text = records.text(req, "text", required=True)
-    if gap["fill"] == "vision":
-        records.save(ctx, "profile", records.next_id(ctx, "profile", "PRF"), {"attribute": "Vision", "value": text}, actor, "gap-save")
-    elif gap["fill"].startswith("report:"):
-        name = gap["node"].split("/")[2]
-        old = next((r for r in records.rows(ctx, "products") if orgmap.key(r["name"]) == orgmap.key(name)), None)
-        row = old or {f: "" for f in orgmap.FIELDS} | {"name": name, "status": "draft"}
-        records.save(ctx, "products", old["id"] if old else records.next_id(ctx, "products", "PRD"), row | {gap["fill"][7:]: text}, actor, "gap-save")
-    else:
-        records.save(ctx, "notes", records.next_id(ctx, "notes", "NTE"), {"node": gap["node"], "title": gap["title"], "body": text, "topics": [], "status": "confirmed",
-                                                                 "by": actor, "updated": time.strftime("%Y-%m-%d %H:%M")}, actor, "note")
+    if gap["fill"] != "data":
+        raise ChakraError("validation_failed", "this is filled by making knowledge from the store's data, in the Stores tab")
+    knowdata._write(_folder(ctx, gap) / "data", gap["title"], records.text(req, "text", required=True), actor)
     if row := _booked(ctx).get(_thread(gap["node"], gap["key"])):
         records.save(ctx, "appointments", row["id"], row | {"status": "done"}, actor, "done")
     return {"saved": True}

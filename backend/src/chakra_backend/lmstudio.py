@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, brainstorming, briefs, delivery, harness, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -115,19 +115,22 @@ def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
         product = _vani(ctx, p, task, me | {"variables": req.get("variables")})
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
     t0 = time.monotonic()
-    report = product | {"score": 100, "failures": 0, "checked": 1, "failed": []} if code else hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me)
+    write = task.get("kind") == "knowledge_write"  # the last step of a knowledge story: the writer's answer is added to the graph, as this task, by this employee
+    report = (knowflow.write_report(ctx, p, task, me) if write else
+              product | {"score": 100, "failures": 0, "checked": 1, "failed": []} if code else hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me))
     path = f"{task['id']}/{_slug(task['title'])}.json"
     studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": json.dumps(product if code else report, ensure_ascii=False, indent=1), "reason": f"deterministic checks: score {report['score']}, {report['failures']} failures"})
-    summary = f"{report['checked']} outputs measured, score {report['score']}, {report['failures']} failed measures"
+    summary = report.get("summary") or f"{report['checked']} outputs measured, score {report['score']}, {report['failures']} failed measures"
     studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": "deterministic", "model": "qa-measures", "outcome": "success", "outputRef": path, "summary": summary,
                                           "durationS": f"{time.monotonic() - t0:.1f}", "tokens": "0"})
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "done", "output_ref": path}})
     messages.on_done(ctx, p, task, summary)
-    studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task["assignee_id"], "text": f"QA measures for '{task['title']}': {summary}."})
+    if not write:
+        studiodocs.memory_add(ctx, me | {"projectId": p.id, "taskId": task["id"], "by": task["assignee_id"], "text": f"QA measures for '{task['title']}': {summary}."})
     log = {"taskId": task["id"], "title": task["title"], "taskTemplateId": task.get("task_template_id", ""), "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]},
            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "runtime": "deterministic", "model": "qa-measures", "endpoint": "", "temperature": 0, "timeoutS": 0, "structuredOutput": False,
            "skills": [], "sections": {"system": [], "user": []}, "contextTokens": 1, "answerTokens": 0, "tokensEstimate": 0, "promptVersion": "", "warnings": [],
-           "system": "", "user": "No model was used: plain code measured the outputs this task waits for.", "attempts": [], "outputRef": path, "outcome": "success", "status": "done",
+           "system": "", "user": "No model was used: plain code added the writer's answer to the graph." if write else "No model was used: plain code measured the outputs this task waits for.", "attempts": [], "outputRef": path, "outcome": "success", "status": "done",
            "tokens": 0, "durationS": round(time.monotonic() - t0, 1), "findings": [], "error": "", "report": {k: report[k] for k in ("checked", "score", "failures", "failed")}}
     run_id = _save_run(ctx, p, log)
     return {"taskId": task["id"], "runId": run_id, "outcome": "success", "status": "done", "attempts": 0, "model": "qa-measures", "outputRef": path, "findings": [], "tokens": 0, "promptVersion": "", "warnings": []}
@@ -215,7 +218,11 @@ def run_task(ctx, req: dict) -> dict:
                      "reasoning": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")}
             else:  # a CLI harness: the brief on standard input, isolated, timed here; a retry sends the problems along because there is no conversation to continue
                 prompt = brief["system"] + "\n\n" + brief["user"] + ("" if n == 1 else "\n\nYour previous answer had these problems:\n- " + "\n- ".join(findings) + "\nAnswer again in the same output format, fixing them.")
-                res = harness.execute(rt, prompt, model, Path(tempfile.gettempdir()) / "chakra-harness" / f"{p.id}-{task['id']}", timeout)
+                look = knowflow.repo_for_task(ctx, task["id"])  # a task that makes knowledge of an app may read that app's repository: the model decides what it needs from it
+                if look:
+                    prompt += (f"\n\nTHE APP'S REPOSITORY is at {look}. You may read it (read only): its README, docs and code. Use it to know what the app is and does, "
+                               "what its data and workflows are, and what is missing. Write what you learn in your own words. Never put a folder or file path of this machine in what you write, and read no secret.")
+                res = harness.execute(rt, prompt, model, Path(tempfile.gettempdir()) / "chakra-harness" / f"{p.id}-{task['id']}", timeout, look=look)
                 used, answer, finish, cut, stats = res["model"] or rt, res["answer"], "stop", False, {}
                 tk = res["tokens"]
                 u = {"prompt": tk["in"], "completion": tk["out"], "total": tk["total"], "reasoning": tk["reasoning"]}

@@ -2,7 +2,6 @@ import { Box } from '@mui/material'
 import { useEffect, useState } from 'react'
 import type { User } from '../shared/contract'
 import { AppLauncher } from './AppLauncher'
-import { KnowledgeButton } from './KnowledgeButton'
 import { NotificationsButton } from './NotificationsButton'
 import { PrefsControls } from './PrefsControls'
 import { SettingsButton } from './SettingsDialog'
@@ -29,7 +28,7 @@ export const AppWorkspace = ({ user, strings: stringsProp, onLogout, standalone 
   useEffect(() => { if (only) void open(only) }, [only]) // eslint-disable-line react-hooks/exhaustive-deps -- once, when the app is known
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <TabBar tabs={t.tabs} active={t.active} onActivate={t.activate} onClose={t.close} onHome={t.home} standalone={standalone} trailing={<><KnowledgeButton strings={strings} onOpen={() => t.activate(null)} /><NotificationsButton strings={strings} onOpen={() => t.activate(null)} /><SyncButton busy={sync.busy} onSync={() => { void sync.run().then(() => setSynced((n) => n + 1)) }} strings={strings} /><PrefsControls strings={strings} /><SettingsButton strings={strings} onOpen={() => t.activate(null)} /><UserMenu user={user} onLogout={logout} strings={strings} /></>} strings={strings} />
+      <TabBar tabs={t.tabs} active={t.active} onActivate={t.activate} onClose={t.close} onHome={t.home} standalone={standalone} trailing={<><NotificationsButton strings={strings} onOpen={() => t.activate(null)} /><SyncButton busy={sync.busy} onSync={() => { void sync.run().then(() => setSynced((n) => n + 1)) }} strings={strings} /><PrefsControls strings={strings} /><SettingsButton strings={strings} onOpen={() => t.activate(null)} /><UserMenu user={user} onLogout={logout} strings={strings} /></>} strings={strings} />
       <Box sx={{ flex: 1, overflow: 'auto', display: t.active === null ? 'block' : 'none' }}>
         <AppLauncher user={user} strings={strings} reloadSignal={synced} standalone={standalone} />
       </Box>
