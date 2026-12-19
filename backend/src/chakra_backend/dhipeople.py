@@ -36,6 +36,7 @@ def _employee(s, emp_id, *, own: bool = False) -> dict:
 
 # ---- Dhi's own team and workflows, as Samanvaya defines them
 # What Dhi steers now: one genre (psychological thriller), in the order the work needs. section -> (needs, apps whose projects count).
+# What a new Samanvaya starts its products with: product -> (the products it needs, the apps that make it). After that Samanvaya's `products` table is the one place that knows (`product list`).
 PRODUCTS = {
     "Plot": ([], ("kathasutra",)),
     "Novel": (["Plot"], ("kathasutra",)),
@@ -80,17 +81,31 @@ def _progress(ctx, s, active: list[dict]) -> dict:
     return out
 
 
+def _seed(ctx) -> None:
+    """Once: the products of the group, with the apps that make each, go into Samanvaya's products (a product Dhi already holds keeps what it has and gains its apps)."""
+    c = dhi.db(ctx)
+    if c.execute("SELECT 1 FROM kv WHERE k='products-seeded'").fetchone():
+        return
+    have = {str(r.get("product", "")).lower(): r for r in dhi.rows(ctx, "portfolio")}
+    for name, (needs, apps) in PRODUCTS.items():
+        row = have.get(name.lower())
+        data = {"product": name, "domain": "", "readiness": "", "remaining_hours": "", "notes": "", "publishing": "", "status": "proposed", "company": "CO001", **(row or {})}
+        dhi.save(ctx, "portfolio", row["id"] if row else dhi.next_id(ctx, "portfolio", "POR"), {k: v for k, v in data.items() if k != "id"} | {"apps": ",".join(apps), "needs": ",".join(needs)}, "dhi", "seed")
+    c.execute("INSERT INTO kv VALUES ('products-seeded', '1')")
+    c.commit()
+
+
 def team(ctx, req: dict) -> dict:
     dhi.actor_of(ctx, req)
+    _seed(ctx)
     s = studio.studio_ctx(ctx)
     roles = _roles(s)
     active = _active(s)
     flows = [w for w in studio._rows(s, "workflows") if w["status"] == "active"]
-    plan = {str(r.get("product", "")).lower(): r for r in dhi.rows(ctx, "portfolio")}
     work = _progress(ctx, s, active)
     products = []
-    for name, (needs, apps) in PRODUCTS.items():
-        row = plan.get(name.lower(), {})
+    for row in (r for r in dhi.rows(ctx, "portfolio") if r.get("apps")):  # the products Samanvaya holds, with the apps that make each
+        name, apps, needs = row["product"], tuple(a for a in row["apps"].split(",") if a), [n for n in row.get("needs", "").split(",") if n]
         mine = [work[k] for k in work if k[0] in apps and k[1] == name]
         sums = {k: sum(m[k] for m in mine) for k in ("total", "done", "human_open", "human_hours")}
         products.append({"product": name, "needs": needs, "apps": list(apps), "owner": _owner(s, roles, name, apps),

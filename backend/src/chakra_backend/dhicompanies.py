@@ -24,13 +24,18 @@ def _app_choices(s) -> list[str]:
     return sorted({*studio.known_apps(s), *(e["app"] for e in studio._rows(s, "virtual_employees"))} - {"dhi"})
 
 
+# The bundles a company's tools come in, and the apps of each. The same app is not the same in two bundles: Yojana in Dharma is for the people (their metrics), in Riddhi for the AI employees (theirs).
+SUITE_APPS = {"dharma": ["rita", "mula", "arpana", "yojana", "kaala", "samanvaya"], "riddhi": ["mula", "arpana", "yojana", "samanvaya", "dhi"],
+              "karma": ["vani", "kathasutra", "chitrakathasutra", "naradasutra"], "vyasa": ["vyasa"]}
+
+
 def companies(ctx, req: dict) -> dict:
     actor = dhi.actor_of(ctx, req)
     ok = dhi.allowed(ctx, actor)
     s = studio.studio_ctx(ctx)
     working = Counter(e["app"] for e in studio._rows(s, "virtual_employees") if e["status"] == "active")
-    found = [{**c, "virtualEmployees": sum(working[a] for a in c["apps"])} for c in dhi.rows(ctx, "companies") if c["id"] in ok]
-    return {"group": _group(ctx), "companies": found, "domains": dhi.DOMAINS, "apps": _app_choices(s)}
+    found = [{"suites": {}, **c, "virtualEmployees": sum(working[a] for a in c["apps"])} for c in dhi.rows(ctx, "companies") if c["id"] in ok]
+    return {"group": _group(ctx), "companies": found, "domains": dhi.DOMAINS, "apps": _app_choices(s), "suiteApps": SUITE_APPS}
 
 
 def group_save(ctx, req: dict) -> dict:
@@ -53,8 +58,8 @@ def _list(record: dict, key: str, known) -> list[str]:
 
 
 def company_save(ctx, req: dict) -> dict:
-    """`{id?, record: {name, description?, domains?, apps?}}`. Everyone with Dhi sees every company."""
-    actor = dhi.actor_of(ctx, req, human=True)
+    """`{id?, record: {name, description?, domains?, suites?}}`. Everyone with Dhi sees every company. A person in Dhi, or the CLI (an agent or script), may save one."""
+    actor = dhi.actor_of(ctx, req)
     rid, record = req.get("id"), req.get("record")
     if not isinstance(record, dict):
         raise ChakraError("invalid_request", "record must be an object")
@@ -63,12 +68,22 @@ def company_save(ctx, req: dict) -> dict:
     input_record = record
     record = {**(dhi.get(ctx, "companies", rid) if rid else {}), **input_record}
     # Existing assignments may include apps unavailable on the current machine.
-    apps = _list(input_record, "apps", _app_choices(studio.studio_ctx(ctx))) if "apps" in input_record else record.get("apps", [])
+    suites = record.get("suites") or {}
+    if "suites" in input_record:
+        if not isinstance(suites, dict) or any(k not in SUITE_APPS for k in suites):
+            raise ChakraError("validation_failed", "unknown bundle")
+        suites = {k: _list(suites, k, SUITE_APPS[k]) for k in SUITE_APPS if suites.get(k)}
+    choices = _app_choices(studio.studio_ctx(ctx))
+    if "suites" in input_record:  # the apps with AI employees and projects (the ones a company owns) are those of its bundles that have a studio
+        apps = sorted({a for v in suites.values() for a in v} & set(choices))
+    else:
+        kept = (dhi.get(ctx, "companies", rid) if rid else {}).get("apps", [])  # an app it already has stays valid even where this machine has no studio for it
+        apps = _list(input_record, "apps", [*choices, *kept]) if "apps" in input_record else record.get("apps", [])
     name = studio._t(record, "name", required=True, limit=120)
     if any(c["name"].lower() == name.lower() and c["id"] != rid for c in dhi.rows(ctx, "companies")):
         raise ChakraError("validation_failed", f"there is already a company '{name}'")
     data = {"name": name, "description": studio._t(record, "description", limit=dhi.MAX_TEXT), "domains": _list(record, "domains", dhi.DOMAINS),
-            "apps": apps, "employees": [], "teams": []}
+            "apps": apps, "suites": suites, "employees": [], "teams": []}
     if taken := next((c for c in dhi.rows(ctx, "companies") if c["id"] != rid and set(c["apps"]) & set(data["apps"])), None):
         raise ChakraError("validation_failed", f"an app can belong to one company only; {taken['name']} already has one of these")
     old = next((c["name"] for c in dhi.stored(ctx, "companies") if c["id"] == rid), "")

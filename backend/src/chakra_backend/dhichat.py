@@ -19,12 +19,19 @@ HISTORY = 12  # earlier messages the employee sees
 APPROVAL_KEY = "approval:"  # the purpose of a message goes in its key, one bot per purpose later
 CHAT_KEY = "chat:"
 TEAM = 3  # how many the CEO may bring into one answer
+RELEASE_TEAM = 6  # a release meeting needs the product owner, project manager, market, publishing, audience and marketing
 RULES = ("Never claim a change was made unless the data says so. When you need a person to approve or reject something, end the response with one block in exactly this form, "
          "and wait: a line `APPROVAL: <short title>` then the details in Markdown (what, why, the evidence with its sources, cost and time, what happens if rejected). "
          "The person answers with a button; do not ask them to type yes.")
 APPROVAL = re.compile(r"^APPROVAL:[ \t]*(.+)$", re.M)
 ORDER = re.compile(r"^ORDER:[ \t]*(.+)$", re.M)
 ASK = re.compile(r"^ASK:[ \t]*(.+)$", re.M)
+PUBLISH = re.compile(r"^(PRIORITY|PRODUCT|RELEASE):[ \t]*(.+)$", re.M)
+PUBLISH_RULES = ("This conversation is about publishing. There is no default priority: it follows market demand and the director's vision. Products are those agreed here "
+                 "and those the teams made in their apps. A missing product is discussed with its product owner before it is listed. A release date is discussed with the "
+                 "product owner, the project manager, and the marketing and publishing people. Only once the director agrees, end with lines, one per thing, using division names "
+                 "exactly as listed: `PRIORITY: <division>; <division>` (the whole order, highest first), `PRODUCT: <title> | <division>`, "
+                 "`RELEASE: <title> | <division> | initial, estimated or actual | <YYYY-MM-DD>`.")
 CEO_RULES = ("You are the only one the director talks with. When someone on the team knows better, bring them in: end with a line `ASK: <names, from the team list, comma separated>` "
              "and they answer in this conversation. When the director wants work done while they are away, discuss it until it is clear what is to be done; only once it is agreed, "
              "end with a line `ORDER: <short title>` followed by exactly what is to be done. Never put publishing in an order.")
@@ -75,7 +82,15 @@ def _say(ctx, actor: str, to_id: str, who: str, text: str, **more) -> dict:
 
 
 def _subject(ctx, s, to_id: str) -> str:
-    """For a thread about a review (`review:<project>:<task>`): what is being reviewed."""
+    """For a thread about a review (`review:<project>:<task>`): what is being reviewed. For publishing: what is listed now."""
+    if to_id == "publishing":
+        from . import dhipublish
+
+        units = dhipublish.view(ctx)
+        ranked = "; ".join(u["name"] for u in units if u["rank"]) or "not set"
+        listed = "\n".join(f"- {p['name']} | {u['name']} | {p['done']}/{p['total']} tasks | initial {p['initial'] or '-'}, estimated {p['estimated'] or '-'}, actual {p['actual'] or '-'}"
+                           for u in units for p in u["products"])
+        return f"Divisions that publish: {', '.join(u['name'] for u in units)}\nPriority now: {ranked}\nProducts listed:\n{listed or '- none'}"
     if not to_id.startswith("review:"):
         return ""
     from . import dhiapproval, dhireview, orders
@@ -110,20 +125,41 @@ def _answer(ctx, s, to_id: str, runtime: str, model: str, text: str) -> list[dic
     ceo = _ceo(s)
     roles = dhipeople._roles(s)
     team = {e["name"]: e for e in _owners(ctx, s) + [e for e in studio._rows(s, "virtual_employees") if e["app"] == dhipeople.APP and e["status"] == "active" and e["id"] != ceo["id"]]}
-    listed = "Team you may bring in: " + "; ".join(f"{n} ({roles.get(e['role_template_id'], {}).get('name', '')})" for n, e in team.items())
+    publishing = to_id == "publishing"
+    if publishing:  # NaradaSutra holds the market and publishing knowledge
+        team |= {e["name"]: e for e in studio._rows(s, "virtual_employees") if e["app"] == "naradasutra" and e["status"] == "active" and e["level"] in ("owner", "director")}
+    divisions = {d["id"]: d["name"] for d in studio._rows(s, "divisions")}
+    listed = "Team you may bring in: " + "; ".join(
+        f"{n} ({roles.get(e['role_template_id'], {}).get('name', '')}{', ' + divisions[e['division_id']] if publishing and e.get('division_id') in divisions else ''})" for n, e in team.items())
     waiting = "Waiting on people in the apps:\n" + ("\n".join(f"- {i['what']}: {i['title']} ({i['project']})" for i in dhiwatch.items(ctx)[:8]) or "- nothing")
-    reply = _reply(ctx, s, to_id, ceo, runtime, model, "\n\n".join((RULES, CEO_RULES, listed, waiting)), text)
+    reply = _reply(ctx, s, to_id, ceo, runtime, model, "\n\n".join((RULES, CEO_RULES, *([PUBLISH_RULES] if publishing else []), listed, waiting)), text)
     if not reply:
         return []
     mark = {"harness": runtime, "from": ceo["name"]}
     asked, order, approval = ASK.search(reply), ORDER.search(reply), APPROVAL.search(reply)
-    said = ASK.sub("", reply[: min(m.start() for m in (order, approval) if m)] if (order or approval) else reply).strip()
+    said = ASK.sub("", reply[: min(m.start() for m in (order, approval) if m)] if (order or approval) else reply)
+    said = (PUBLISH.sub("", said) if publishing else said).strip()
     out = [_tell(ctx, _say(ctx, "cli", to_id, "employee", said, **mark))] if said else []
     if asked:
-        for name in [n.strip() for n in asked.group(1).split(",") if n.strip() in team][:TEAM]:
+        for name in [n.strip() for n in asked.group(1).split(",") if n.strip() in team][:RELEASE_TEAM if publishing else TEAM]:
             answer = _reply(ctx, s, to_id, team[name], runtime, model, "The CEO brought you into this conversation. Answer what concerns your role, briefly.", text)
             if answer:
                 out.append(_tell(ctx, _say(ctx, "cli", to_id, "employee", answer, harness=runtime, **{"from": name})))
+    for m in PUBLISH.finditer(reply) if publishing else ():
+        word, parts = m.group(1), [x.strip() for x in m.group(2).split("|")]
+        if word == "PRIORITY":
+            names = [n.strip() for n in m.group(2).split(";") if n.strip()]
+            title, button, action = "Priority", "Set priority", {"kind": "priority", "order": names}
+            body = "\n".join(f"{i + 1}. {n}" for i, n in enumerate(names))
+        elif word == "PRODUCT" and len(parts) == 2:
+            title, button, action = parts[0], "Add product", {"kind": "product", "name": parts[0], "division": parts[1]}
+            body = parts[1]
+        elif word == "RELEASE" and len(parts) == 4:
+            title, button, action = parts[0], "Set release date", {"kind": "release", "name": parts[0], "division": parts[1], "which": parts[2].lower(), "date": parts[3]}
+            body = f"{parts[1]}: {parts[2]} release date {parts[3]}"
+        else:
+            continue
+        out.append(_say(ctx, "cli", to_id, "publish", body, title=title[:200], status="pending", button=button, action=action, **mark))
     if order:
         from . import orders
 
@@ -166,7 +202,7 @@ def thread_of(ctx, record_id: str) -> str:
 def from_phone(ctx, person: str, text: str, thread: str = "") -> list[dict]:
     """A linked person's Telegram text, put in the thread it answers (or the one they wrote in last) and answered like any chat message, with the harness that thread used."""
     mine = [r for r in sorted(dhi.rows(ctx, KIND), key=_order)]
-    last = next((r for r in reversed(mine) if r["who"] != "error" and not r["to_id"].startswith(("rec:", "gap:", "review:"))), None)  # those are discussed in Dhi only
+    last = next((r for r in reversed(mine) if r["who"] != "error" and not r["to_id"].startswith(("rec:", "gap:", "review:", "publishing"))), None)  # those are discussed in Dhi only
     to_id = thread or (last["to_id"] if last else "")
     if not to_id:
         raise ChakraError("validation_failed", "write to someone in Dhi first, or reply to one of their messages")
@@ -192,7 +228,7 @@ def send(ctx, req: dict) -> dict:
     text = dhi._text(req, "text", required=True)
     s = studio.studio_ctx(ctx)
     to_id = str(req.get("toId") or "")
-    if to_id != _ceo(s)["id"] and not to_id.startswith("review:"):
+    if to_id not in (_ceo(s)["id"], "publishing") and not to_id.startswith("review:"):
         raise ChakraError("validation_failed", "you talk with the CEO; the CEO brings the others in")
     runtime = dhipeople._runtime({**req, "harness": req.get("harness") or DEFAULT_HARNESS}, {})
     mine = _say(ctx, actor, to_id, "person", text, harness=runtime)
@@ -204,6 +240,8 @@ def decide(ctx, req: dict) -> dict:
     thread, and the employee carries on from it. Only a person, and only once per card."""
     actor = dhi.actor_of(ctx, req, human=True)
     card = dhi.get(ctx, KIND, str(req.get("messageId") or ""))
+    if card.get("who") == "publish":
+        return _publish_card(ctx, actor, card, str(req.get("decision") or ""))
     if card.get("who") == "order":
         return _order_card(ctx, actor, card, str(req.get("decision") or ""))
     return answer_card(ctx, actor, str(req.get("messageId") or ""), str(req.get("decision") or ""), dhi._text(req, "note"), str(req.get("harness") or ""), str(req.get("model") or ""))
@@ -220,6 +258,20 @@ def _order_card(ctx, actor: str, card: dict, verdict: str) -> dict:
     if verdict == "approve":
         orders.add(ctx, actor, card["title"], card["items"], card.get("notes", ""), card.get("harness", DEFAULT_HARNESS))
     dhi.save(ctx, KIND, card["id"], {**card, "status": "approved" if verdict == "approve" else "rejected", "decided_by": actor}, actor, f"order-card:{verdict}")
+    return {"card": card}
+
+
+def _publish_card(ctx, actor: str, card: dict, verdict: str) -> dict:
+    """Priority, product or release date agreed in the publishing chat: saved only when confirmed, once."""
+    from . import dhiapproval, dhipublish
+
+    if card.get("status") != "pending" or verdict not in ("approve", "reject"):
+        raise ChakraError("validation_failed", "that was already answered")
+    if not dhiapproval.is_director(ctx, actor):
+        raise ChakraError("forbidden", "a director decides this")
+    if verdict == "approve":
+        dhipublish.apply(ctx, actor, card["action"])
+    dhi.save(ctx, KIND, card["id"], {**card, "status": "approved" if verdict == "approve" else "rejected", "decided_by": actor}, actor, f"publish-card:{verdict}")
     return {"card": card}
 
 

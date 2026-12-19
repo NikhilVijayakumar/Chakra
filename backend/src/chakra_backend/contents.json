@@ -524,6 +524,35 @@
       ]
     },
     {
+      "id": "doc_templates",
+      "tab": "DocTemplate",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "app",
+        "store",
+        "kind",
+        "name",
+        "sections",
+        "guidance",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "id_prefix": "DT",
+      "required": [
+        "app",
+        "store",
+        "kind",
+        "name"
+      ]
+    },
+    {
       "id": "skills",
       "tab": "Skill",
       "key": [
@@ -545,6 +574,131 @@
       "required": [
         "name"
       ]
+    },
+    {
+      "id": "app_repos",
+      "tab": "AppRepo",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "app",
+        "suites",
+        "repo"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "required": [
+        "app"
+      ],
+      "id_prefix": "AR"
+    },
+    {
+      "id": "products",
+      "tab": "Product",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "company",
+        "name",
+        "domain",
+        "apps",
+        "needs",
+        "readiness",
+        "remaining_hours",
+        "notes",
+        "publishing",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "required": [
+        "name"
+      ],
+      "id_prefix": "PRO"
+    },
+    {
+      "id": "product_reports",
+      "tab": "ProductReport",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "company",
+        "name",
+        "owner",
+        "repository",
+        "commit_sha",
+        "commit_date",
+        "synced_at",
+        "vision",
+        "purpose",
+        "users",
+        "features",
+        "how_it_works",
+        "how_to_use",
+        "stack",
+        "done",
+        "pending",
+        "depends_on",
+        "readiness",
+        "market",
+        "risks",
+        "questions",
+        "answers",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "required": [
+        "name"
+      ],
+      "id_prefix": "PRP"
+    },
+    {
+      "id": "releases",
+      "tab": "Release",
+      "key": [
+        "id"
+      ],
+      "columns": [
+        "id",
+        "company",
+        "product",
+        "project_id",
+        "budget_id",
+        "licence_ids",
+        "narada_work_id",
+        "target_date",
+        "actual_date",
+        "notes",
+        "division",
+        "estimated_date",
+        "hidden",
+        "status"
+      ],
+      "writable": true,
+      "direct_write": false,
+      "store": "local",
+      "workbook": "studio.xlsx",
+      "ensure": true,
+      "required": [
+        "product"
+      ],
+      "id_prefix": "REL"
     },
     {
       "id": "port_map",

@@ -325,6 +325,11 @@ def build_cli(out: Path, onefile: bool) -> Path:
         print(ok.stdout.strip() or ok.stderr.strip())
     if ok is None or ok.returncode:
         sys.exit(f"the built CLI failed its smoke check: {dest / exe}")
+    # Samanvaya keeps where each app's repository is: the .env names them (CHAKRA_REPO_<APP>), this writes them into its data once, and from then on apps ask Samanvaya.
+    repos = {k.strip(): v.strip().strip("\"'") for k, _, v in (l.partition("=") for l in source_config.read_text("utf-8-sig").splitlines()) if k.strip().startswith("CHAKRA_REPO_")} if source_config.is_file() else {}
+    if repos:
+        done = subprocess.run([str(dest / exe), "registry", "repo-sync"], input="{}", capture_output=True, text=True, env={**os.environ, **repos, "CHAKRA_ENV_FILE": str(dest / "config" / ".env")})
+        print("app repositories:", done.stdout.strip()[:200] or done.stderr.strip()[:200])
     return dest
 
 

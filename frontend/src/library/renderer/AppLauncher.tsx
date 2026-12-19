@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import type { LaunchableApp, User } from '../shared/contract'
 import { ChakraProviders } from './ChakraProviders'
 import { HelpersPanel } from './HelpersPanel'
+import { KnowledgeWorkspace } from './KnowledgeWorkspace'
 import { SettingsPanel } from './SettingsPanel'
 import { useLaunchableApps } from './hooks'
 import { useStrings } from './prefs'
@@ -17,16 +18,18 @@ export const AppLauncher = ({ user, strings: stringsProp, reloadSignal = 0, stan
   const { reload } = l
   useEffect(() => { if (reloadSignal > 0) void reload() }, [reloadSignal, reload])
   const [reading, setReading] = useState<LaunchableApp | null>(null)
-  const [view, setView] = useState<'apps' | 'helpers' | 'settings'>(standalone ? 'settings' : 'apps')
+  const [view, setView] = useState<'apps' | 'knowledge' | 'helpers' | 'settings'>(standalone ? 'settings' : 'apps')
   return (
     <ChakraProviders>
       <Box sx={{ p: 4, maxWidth: 1040, mx: 'auto' }} data-testid="launcher">
         <SectionHeader overline={user.name} title={standalone ? strings.settingsTab : strings.launcherTitle} titleComponent="h1" align="start" />
-        <Tabs value={view} onChange={(_e, v: 'apps' | 'helpers' | 'settings') => setView(v)} sx={{ mb: 1 }}>
+        <Tabs value={view} onChange={(_e, v: 'apps' | 'knowledge' | 'helpers' | 'settings') => setView(v)} sx={{ mb: 1 }}>
           {!standalone && <Tab value="apps" label={strings.appsTab} data-testid="tab-apps" />}
+          <Tab value="knowledge" label="Knowledge" data-testid="tab-knowledge" />
           <Tab value="helpers" label={strings.helpersTab} data-testid="tab-helpers" />
           <Tab value="settings" label={strings.settingsTab} data-testid="tab-settings" />
         </Tabs>
+        {view === 'knowledge' && <KnowledgeWorkspace />}
         {view === 'helpers' && <HelpersPanel strings={strings} />}
         {view === 'settings' && <SettingsPanel strings={strings} />}
         <Box sx={{ display: view === 'apps' ? 'block' : 'none' }}>

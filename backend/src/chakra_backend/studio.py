@@ -26,7 +26,7 @@ LEVELS = ("director", "head", "owner", "lead", "specialist")
 SHARED = ("director", "head")  # not in any division: they take part in every division's flow of their app (heads: of their section)
 RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
 TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report",
-              "vani_dialogue_submit", "vani_dialogue_verify", "vani_evidence", "vani_repair_evidence")  # planning tasks (planning.KINDS, consult_up) have no template
+              "vani_dialogue_submit", "vani_dialogue_verify", "vani_evidence", "vani_repair_evidence", "knowledge_write")  # planning tasks (planning.KINDS, consult_up) have no template
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 
 
@@ -256,6 +256,7 @@ SIMPLE = {
                        _check_task, "task template"),
     "stages": ([("app", "app", 0), ("section", "section", 0), ("position", "position", 0), ("name", "name", 0), ("description", "description", 0),
                 ("output", "output", 0)], _check_app, "stage"),
+    "doc_templates": ([("app", "app", 0), ("store", "store", 0), ("kind", "kind", 0), ("name", "name", 0), ("sections", "sections", 0), ("guidance", "guidance", 0)], _check_app, "document template"),
     "genre_packs": ([("name", "name", 0), ("description", "description", 0), ("knowledge_path", "knowledgePath", 0), ("parameters", "parameters", 0)],
                     _no_check, "genre pack"),
 }

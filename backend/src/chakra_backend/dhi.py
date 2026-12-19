@@ -48,7 +48,7 @@ def _s(*options: str) -> dict:
 KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "profile": ("company", "Company profile", [_f("attribute"), _f("value", "long")]),
     "objectives": ("company", "Business objectives", [_f("title"), _f("period", options=["annual", "quarterly", "monthly"]), _f("target"), _f("due_date", "date"), _f("progress", "number"), _s("proposed", APPROVED, "achieved", "missed")]),
-    "portfolio": ("strategy", "Product portfolio", [_f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("remaining_hours", "number"), _f("notes", "long"), _f("publishing"), _s("proposed", "active", "supporting", "research", "deferred", "published")]),
+    "portfolio": ("strategy", "Product portfolio", [_f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("remaining_hours", "number"), _f("notes", "long"), _f("publishing"), _f("apps"), _f("needs"), _s("proposed", "active", "supporting", "research", "deferred", "published")]),
     "products": ("strategy", "Product reports", [_f("name"), _f("owner"), _f("repository"), _f("commit"), _f("commit_date"), _f("synced_at"), _f("vision", "long"), _f("purpose", "long"), _f("users", "long"), _f("features", "long"), _f("how_it_works", "long"), _f("how_to_use", "long"), _f("stack", "long"), _f("done", "long"), _f("pending", "long"), _f("depends_on"), _f("readiness", options=["unknown", "not_ready", "ready"]), _f("market", "long"), _f("risks", "long"), _f("questions", "long"), _f("answers", "long"), _s("draft", "confirmed")]),
     "divisions": ("strategy", "Product divisions", [_f("division"), _f("product"), _f("domain", options=DOMAINS), _f("readiness", "number"), _f("notes", "long"), _f("publishing"), _f("hold_reason", "long"), _s("proposed", "active", "research", "deferred")]),
     "opdivisions": ("operations", "Operations divisions by company", [_f("name"), _f("off")]),  # `off`: the companies that do without this division
@@ -61,7 +61,7 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
                                                      _f("why_outside", options=["tool_lacks_feature", "tool_failed", "faster_elsewhere", "no_tool_yet", "other"]),
                                                      _f("brought_back", options=["no", "yes"]), _f("kaala")]),  # kaala: set by Dhi when the hours are put in Kaala, never typed
 
-    "releases": ("operations", "Release calendar", [_f("product"), _f("project_id"), _f("budget_id"), _f("licence_ids"), _f("narada_work_id"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _s("proposed", APPROVED, "at_risk", "published")]),
+    "releases": ("operations", "Release calendar", [_f("product"), _f("project_id"), _f("budget_id"), _f("licence_ids"), _f("narada_work_id"), _f("target_date", "date"), _f("actual_date", "date"), _f("notes", "long"), _f("division"), _f("estimated_date", "date"), _f("hidden"), _s("proposed", APPROVED, "at_risk", "published")]),
     "rnd": ("strategy", "R&D portfolio", [_f("experiment"), _f("hours_limit", "number"), _f("outcome", "long"), _f("business_value", "long"), _s("proposed", APPROVED, "running", "done", "dropped")]),
     "operations_log": ("operations", "Operations log", [_f("entry", "long"), _f("type", options=["progress", "blocker", "intervention"]), _f("person"), _f("date", "date"), _s("open", "closed")]),
     "budgets": ("finance", "Budgets", [_f("item"), _f("month"), _f("amount", "number"), _f("notes", "long"), _s("proposed", APPROVED, "closed")]),
@@ -73,6 +73,11 @@ KINDS: dict[str, tuple[str, str, list[dict]]] = {
     "maturity": ("company", "Company maturity", [_f("area"), _f("level", options=["1", "2", "3", "4", "5"]), _f("evidence", "long")]),
     "schedules": ("company", "Monitoring schedules", [_f("name"), _f("frequency", options=["daily", "weekly", "monthly", "quarterly", "annually"]), _f("action", options=["remind", "advise", "product_work"]), _f("workflow"), _f("project_id"), _f("business_company_id"), _f("web", options=["no", "yes"]), _f("message", "long"), _s("off", "on")]),
 }
+
+# What is about a product and its publishing is Samanvaya's data (master data every app reads through the CLI: `product` and `release`), not Dhi's. Dhi's screens and advisors still read and write
+# these kinds through `rows`, `get`, `save` and `record_*`; only where they are kept differs: kind -> Samanvaya table, and the Dhi field that has another column name there.
+TABLE = {"portfolio": "products", "products": "product_reports", "releases": "releases"}
+RENAME = {"portfolio": {"product": "name"}, "products": {"commit": "commit_sha"}}  # "commit" is an SQL word
 
 _OPEN: dict[Path, sqlite3.Connection] = {}
 
@@ -130,8 +135,8 @@ def db(ctx) -> sqlite3.Connection:
 
 
 def home(ctx, kind: str) -> sqlite3.Connection:
-    """The database a kind of record lives in: the shared store, or Dhi's own for what is confidential."""
-    if kind not in records.SHARED:
+    """The database a kind of record lives in: the shared store, or Dhi's own for what is confidential. (What Samanvaya keeps has only its audit here.)"""
+    if kind not in records.SHARED or kind in TABLE:
         return db(ctx)
     db(ctx).commit()  # seeds the companies on a new machine, before they are copied over
     return records.connection(ctx)
@@ -146,7 +151,41 @@ def named(ctx, text: str) -> str:
     return text.replace("{company}", str(ctx.settings.get("company_name") or "").strip() or BRAND)
 
 
+def _table_put(ctx, kind: str, rid: str, data: dict) -> None:
+    sctx = studio.studio_ctx(ctx)
+    content = sctx.registry.get(TABLE[kind])
+    rename = RENAME.get(kind, {})
+    rec = {c: str(next((data[f] for f in (c, *(k for k, v in rename.items() if v == c)) if data.get(f) is not None), "") or "") for c in content.columns}
+    studio._store_no_commit(sctx, content, rec | {"id": rid})
+    sctx.db.commit()
+
+
+def _moved(ctx, kind: str) -> None:
+    """Once: what an earlier version kept in Dhi's or the shared database goes into Samanvaya's table, and the old rows are retired."""
+    c = db(ctx)
+    if c.execute("SELECT 1 FROM kv WHERE k=?", (f"moved:{kind}",)).fetchone():
+        return
+    for old in {id(x): x for x in (c, records.connection(ctx))}.values():
+        for r in old.execute("SELECT id, data FROM records WHERE kind=? AND is_deleted=0", (kind,)).fetchall():
+            _table_put(ctx, kind, r["id"], json.loads(r["data"]))
+        old.execute("UPDATE records SET is_deleted=1 WHERE kind=?", (kind,))
+        old.commit()
+    c.execute("INSERT INTO kv VALUES (?, '1')", (f"moved:{kind}",))
+    c.commit()
+
+
+def _table_rows(ctx, kind: str) -> list[dict]:
+    _moved(ctx, kind)
+    sctx = studio.studio_ctx(ctx)
+    rename = RENAME.get(kind, {})
+    back = {v: k for k, v in rename.items()}
+    cols = [c for c in sctx.registry.get(TABLE[kind]).columns if c != "id"]
+    return sorted(({"id": r["id"], **{back.get(c, c): str(r[c] or "") for c in cols}} for r in studio._rows(sctx, TABLE[kind])), key=lambda r: r["id"])
+
+
 def stored(ctx, kind: str) -> list[dict]:
+    if kind in TABLE:
+        return _table_rows(ctx, kind)
     return [{"id": r["id"], **json.loads(r["data"])} for r in home(ctx, kind).execute("SELECT id, data FROM records WHERE kind=? AND is_deleted=0 ORDER BY id", (kind,))]
 
 
@@ -169,13 +208,22 @@ def log(ctx, actor: str, action: str, ref: str, detail: str = "", kind: str = ""
 
 def save(ctx, kind: str, rid: str, data: dict, actor: str, action: str) -> dict:
     data = {k: v for k, v in data.items() if k != "id"}
-    _put(home(ctx, kind), kind, rid, data, actor)
+    if kind in TABLE:
+        _moved(ctx, kind)
+        _table_put(ctx, kind, rid, data)
+    else:
+        _put(home(ctx, kind), kind, rid, data, actor)
     log(ctx, actor, action, f"{kind}/{rid}", json.dumps(data), kind)
     home(ctx, kind).commit()
     return {"id": rid, **data}
 
 
 def next_id(ctx, kind: str, prefix: str) -> str:
+    if kind in TABLE:  # deleted rows stay in the table: an id is never reused
+        _moved(ctx, kind)
+        sctx = studio.studio_ctx(ctx)
+        last = max((int(m.group()) for (i,) in sctx.db.execute(f"SELECT id FROM c_{TABLE[kind]}") if (m := re.search(r"\d+$", str(i)))), default=0)
+        return f"{prefix}{last + 1:03d}"
     n = home(ctx, kind).execute("SELECT COUNT(*) FROM records WHERE kind=?", (kind,)).fetchone()[0]  # deleted rows still count: an id is never reused
     return f"{prefix}{n + 1:03d}"
 
@@ -329,7 +377,12 @@ def record_delete(ctx, req: dict) -> dict:
     kind = _kind(req)
     old = get_for(ctx, actor_of(ctx, req), kind, req.get("id"))
     actor = actor_of(ctx, req, human=old.get("status") == APPROVED or kind == "schedules")
-    home(ctx, kind).execute("UPDATE records SET is_deleted=1 WHERE kind=? AND id=?", (kind, old["id"]))
+    if kind in TABLE:
+        sctx = studio.studio_ctx(ctx)
+        sctx.db.execute(f"UPDATE c_{TABLE[kind]} SET is_deleted=1, is_dirty=1 WHERE id=?", (old["id"],))
+        sctx.db.commit()
+    else:
+        home(ctx, kind).execute("UPDATE records SET is_deleted=1 WHERE kind=? AND id=?", (kind, old["id"]))
     log(ctx, actor, "delete", f"{kind}/{old['id']}", kind=kind)
     home(ctx, kind).commit()
     return {"deleted": True}

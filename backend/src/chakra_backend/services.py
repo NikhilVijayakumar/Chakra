@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import dhi, dhiapproval, dhichat, dhiknow, dhiplan, dhirun, dhitelegram, gaps, harness, orders, studio
+from . import dhi, dhiapproval, dhichat, dhiknow, dhiplan, dhirun, dhitelegram, gaps, harness, dhipublish, orders, studio
 from .errors import ChakraError
 
 ALLOWED = ("dhi", "vyasa")
@@ -129,6 +129,7 @@ def background(make_context, watch_parent: bool = True) -> int:
             _app_services(ctx, last)
             _remind(ctx)
             child = _order_step(ctx, child)
+            dhipublish.watch(ctx)
             dhitelegram.tick(ctx, {"waitSeconds": 50})
             if not ctx.settings.get("telegram_bot_token"):
                 time.sleep(60)

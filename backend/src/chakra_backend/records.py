@@ -11,10 +11,9 @@ from . import studio
 from .errors import ChakraError
 
 MAX_TEXT = 8000
-# What every app of the suite may use lives with the AI studio, under no app's name; dhi.sqlite keeps only what is confidential to Dhi.
-SHARED = ("opdivisions", "companies", "divisions", "portfolio", "profile", "products", "sheets", "meetings", "notes", "stores", "talk", "appointments")
+# What every app of the suite may use lives with the AI studio, under no app's name. An app keeps only what is confidential to it in its own database.
+SHARED = ("opdivisions", "companies", "divisions", "portfolio", "profile", "products", "sheets", "meetings", "notes", "stores", "talk", "appointments", "knowflow", "knowrun", "knowrecent", "knowreads", "knowanalysis", "knowaudit")
 _OPEN: dict[Path, sqlite3.Connection] = {}
-_COPIED: set[Path] = set()
 
 
 def connection(ctx) -> sqlite3.Connection:
@@ -33,25 +32,7 @@ def connection(ctx) -> sqlite3.Connection:
         )
         c.commit()
         _OPEN[path] = c
-    if path not in _COPIED:
-        _copy(ctx, _OPEN[path], path)
     return _OPEN[path]
-
-
-def _copy(ctx, c: sqlite3.Connection, path: Path) -> None:
-    """Shared records that Dhi's database held before are copied over once; the originals are left as they were."""
-    if not c.execute("SELECT 1 FROM kv WHERE k='copied'").fetchone():
-        old = studio.studio_root(ctx) / "dhi" / "dhi.sqlite"
-        if not old.is_file():
-            return  # nothing to copy yet: look again next time
-        own = sqlite3.connect(old, timeout=30)
-        marks = ",".join("?" * len(SHARED))
-        c.executemany("INSERT OR IGNORE INTO records VALUES (?,?,?,?,?,?)",
-                      own.execute(f"SELECT kind, id, data, updated_at, updated_by, is_deleted FROM records WHERE kind IN ({marks})", SHARED).fetchall())
-        own.close()
-        c.execute("INSERT INTO kv VALUES ('copied', '1')")
-        c.commit()
-    _COPIED.add(path)
 
 
 def text(req: dict, key: str, required: bool = False) -> str:
