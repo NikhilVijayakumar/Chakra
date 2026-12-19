@@ -1,5 +1,5 @@
 import { accessSync, constants, statSync } from 'node:fs'
-import { ChakraConnection, connectionFor } from './connection'
+import { ChakraConnection, connectionFor, runnerFor } from './connection'
 import { SUPPORTED_API_VERSION } from '../shared/contract'
 import type { DoctorCheck, Envelope, VerifyResult } from '../shared/contract'
 
@@ -22,8 +22,9 @@ export const runCli = (
   group: string,
   command: string,
   payload: Record<string, unknown> = {},
-  timeoutMs = 30_000
-): Promise<Envelope<unknown>> => connectionFor(cliPath).call(group, command, payload, timeoutMs)
+  timeoutMs = 30_000,
+  own = false
+): Promise<Envelope<unknown>> => (own ? runnerFor(cliPath) : connectionFor(cliPath)).call(group, command, payload, timeoutMs)
 
 /**
  * version -> apiVersion -> doctor. A candidate path is probed on its own short-lived session so verifying it never

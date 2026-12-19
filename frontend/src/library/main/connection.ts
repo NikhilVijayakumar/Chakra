@@ -117,8 +117,20 @@ export const connectionFor = (cliPath: string): ChakraConnection => {
   return current
 }
 
+/** A second session for the work that takes minutes (a knowledge story): the shared session answers one request at a time, so a long one there would hold every screen (it shows "did not respond in time"). */
+let runner: ChakraConnection | null = null
+export const runnerFor = (cliPath: string): ChakraConnection => {
+  if (runner?.cliPath !== cliPath) {
+    void runner?.close()
+    runner = new ChakraConnection(cliPath)
+  }
+  return runner
+}
+
 export const closeConnection = async (): Promise<void> => {
   const c = current
+  const r = runner
   current = null
-  await c?.close()
+  runner = null
+  await Promise.all([c?.close(), r?.close()])
 }
