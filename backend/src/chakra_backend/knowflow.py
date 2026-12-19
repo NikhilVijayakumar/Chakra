@@ -420,7 +420,8 @@ def _collect(ctx, s, base: dict, cfg: dict, run: dict) -> dict:
     """Every task of the story is done, the graph task included: the story is live, with what that task said it added."""
     rows = {t["id"]: t for t in _tasks(s, cfg["project_id"])}
     try:
-        said = json.loads(_answer(s, base, cfg["project_id"], rows[run["tasks"]["graph"]]) or "{}")
+        graph = rows.get(run["tasks"].get("graph", ""))  # a story made by an older flow has no graph task
+        said = json.loads(_answer(s, base, cfg["project_id"], graph) or "{}") if graph else {}
     except ValueError:
         said = {}
     return run | {"status": "live", "note": said.get("summary") or "done"}
