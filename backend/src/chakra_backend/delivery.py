@@ -19,7 +19,7 @@ CORRECTION, VERIFICATION = "correction", "verification"
 
 HARNESS_ORDER = ("lmstudio", "opencode", "agy", "claude", "codex")  # the local model first
 AUTO = ("quality", "time")  # let the history choose the harness
-REVIEW_KINDS = ("consult", "plan_approval", "qa_review", "qa_signoff", "audit", "audit_report", VERIFICATION)
+REVIEW_KINDS = ("consult", "plan_approval", "qa_review", "qa_signoff", "audit", "audit_report", "knowledge_audit", VERIFICATION)
 LIMITS = ("hours", "tokens")
 
 

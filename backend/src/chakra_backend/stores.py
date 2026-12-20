@@ -67,14 +67,16 @@ def every_store(ctx) -> list[Path]:
 
 
 def apps_of(ctx, key: str) -> set[str]:
-    """The Samanvaya apps behind a knowledge company: a Dhi company's apps and Dhi's own people (the CEO and the team that makes the knowledge); any other key is an app by itself."""
+    """The Samanvaya apps behind a knowledge company: a Dhi company's apps, Dhi's own people (the CEO and the team that makes the knowledge) and the Riddhi bundle's apps (Mula, Arpana, Yojana,
+    Samanvaya: what the AI employees work with, in every company); any other key is an app by itself."""
     from . import dhi  # late: dhi reads the studio too
+    from .dhicompanies import SUITE_APPS
 
     try:
         found = next((c for c in dhi.rows(ctx, "companies") if c["id"] == key), None)
     except ChakraError:  # Dhi is not set up here: the key is an app
         found = None
-    return {*found["apps"], "dhi"} if found else {key}
+    return {*found["apps"], "dhi", *SUITE_APPS["riddhi"]} if found else {key}
 
 
 def store_dirs(ctx, app: str | None = None, deep: bool = True) -> list[Path]:
@@ -302,6 +304,12 @@ def _links(node: dict, path: str) -> list[dict]:
     """Lines between the children that share a topic: the neighbours worth a look."""
     kids = [(f"{path}/{c['seg']}", {t.lower() for t in c["topics"]}) for c in node["children"] if c["topics"]]
     return [{"from": a, "to": b, "rel": ", ".join(sorted(ta & tb))} for i, (a, ta) in enumerate(kids) for b, tb in kids[i + 1:] if ta & tb][:100]
+
+
+def viewer(ctx, req: dict) -> str:
+    """The app that is calling, when it may see only its own knowledge and the common: '' for Dhi (it sees every app's) and for Chakra's own windows. The host sets `appId`, never the page."""
+    slug = studio.app_slug(ctx, str(req["appId"])) if req.get("appId") else ""
+    return "" if slug in ("", "dhi") else slug
 
 
 def _reader(req: dict) -> None:
