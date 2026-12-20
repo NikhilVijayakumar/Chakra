@@ -191,7 +191,8 @@ def overrides(s: dict) -> dict:
     return {col: s[key] for key, col in (("title", "title"), ("stage", "stage"), ("objective", "objective"), ("output", "output_schema")) if s.get(key)}
 
 
-def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None, earlier: list[str] = (), *, brainstorm_workflow_id: str = "", plans_later: bool = False) -> tuple[dict, list[str]]:
+def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, team: list[dict], settings: dict, brief: str, inputs, extra: dict | None = None, earlier: list[str] = (), *, brainstorm_workflow_id: str = "", plans_later: bool = False,
+                resume_key: str = "") -> tuple[dict, list[str]]:
     """The tasks of a workflow's steps, in order; each team (department) of each stage plans and agrees before its first
     task. Returns (step key -> task id, every task made, plans included)."""
     def part(s: dict) -> tuple[str, str] | None:
@@ -203,7 +204,16 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
     ids: dict[str, str] = {}
     made: list[str] = []
     plans: dict[tuple, list[str]] = {}
+    existing = {}
+    if resume_key and extra and extra.get("item_id"):
+        p = studioprojects._p(ctx, base, manager=True)
+        existing = {t["workflow_step_key"]: t["id"] for t in p.rows("Backlog") if t.get("item_id") == extra["item_id"] and t.get("workflow_step_key")}
     for s in steps:
+        resume_step = f"{resume_key}:{s['key']}" if resume_key else ""
+        if resume_step and resume_step in existing:
+            ids[s["key"]] = existing[resume_step]
+            made.append(ids[s["key"]])
+            continue
         group = part(s)
         if group and group not in plans:
             mine = [x for x in steps if part(x) == group]
@@ -220,6 +230,8 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
             record["output_schema"] = evolve.with_template(ctx, record.get("output_schema") or t.get("output_schema", ""), s["template"])
         if brainstorm_workflow_id:
             record |= {"brainstorm_workflow_id": brainstorm_workflow_id, "workflow_step_key": s["key"]}
+        if resume_step:
+            record["workflow_step_key"] = resume_step
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": record})["task"]["id"]
         made.append(ids[s["key"]])
     return ids, made

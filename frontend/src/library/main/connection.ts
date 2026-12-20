@@ -90,12 +90,18 @@ export class ChakraConnection {
     return this.starting
   }
 
+  /** Requests in progress on this session: the pool hands a new long request to an idle one. */
+  active = 0
+
   async call(group: string, command: string, payload: Record<string, unknown> = {}, timeoutMs = 30_000): Promise<Envelope<unknown>> {
+    this.active += 1
     try {
       const bridge = await this.start()
       return { ok: true, data: await bridge.request(actionName(group, command), payload, { timeoutMs }) }
     } catch (e) {
       return mapBridgeError(e)
+    } finally {
+      this.active -= 1
     }
   }
 
@@ -117,20 +123,29 @@ export const connectionFor = (cliPath: string): ChakraConnection => {
   return current
 }
 
-/** A second session for the work that takes minutes (a knowledge story): the shared session answers one request at a time, so a long one there would hold every screen (it shows "did not respond in time"). */
-let runner: ChakraConnection | null = null
+/** Sessions for the work that takes minutes (a task run, a chat, a knowledge story): the shared session answers one request at a time, so a long one there would hold every screen (it shows "did not respond in time").
+ * Each session is its own CLI process, so long runs of several apps go side by side; the databases they share are made for that (a write waits a few seconds for another's, then fails). */
+const POOL_SIZE = 4
+let runners: ChakraConnection[] = []
 export const runnerFor = (cliPath: string): ChakraConnection => {
-  if (runner?.cliPath !== cliPath) {
-    void runner?.close()
-    runner = new ChakraConnection(cliPath)
+  if (runners.length && runners[0].cliPath !== cliPath) {
+    for (const r of runners) void r.close()
+    runners = []
   }
-  return runner
+  const free = runners.find((r) => r.active === 0)
+  if (free) return free
+  if (runners.length < POOL_SIZE) {
+    const made = new ChakraConnection(cliPath)
+    runners.push(made)
+    return made
+  }
+  return runners.reduce((a, b) => (b.active < a.active ? b : a))
 }
 
 export const closeConnection = async (): Promise<void> => {
   const c = current
-  const r = runner
+  const rs = runners
   current = null
-  runner = null
-  await Promise.all([c?.close(), r?.close()])
+  runners = []
+  await Promise.all([c?.close(), ...rs.map((r) => r.close())])
 }

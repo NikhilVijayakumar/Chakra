@@ -41,7 +41,7 @@ def define(ctx, req: dict) -> dict:
         if not name:
             raise ChakraError("validation_failed", "a store needs an id")
         company = re.sub(r'[\\/:*?"<>|]+', "", str(x.get("company") or x.get("app") or "")).strip() or "Group"
-        folder = _find(ctx, name) or root(ctx) / company / name
+        folder = _find(ctx, name) or stores.company_folder(ctx, company) / name
         for sub in ("data", "common", "private", "roles", "employees"):
             (folder / sub).mkdir(parents=True, exist_ok=True)
         group = str(x.get("group") or "").strip() or ("Common" if not x.get("roles") or "all" in x.get("roles") else str(x.get("app") or "").title())

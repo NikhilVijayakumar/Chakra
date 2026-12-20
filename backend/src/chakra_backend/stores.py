@@ -7,9 +7,12 @@ found for that role alone (`_own`). No model is used to build or search it.
 from __future__ import annotations
 
 import copy
+import os
 import re
+import shutil
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from . import agents, records, studio
 from .errors import ChakraError
@@ -56,14 +59,60 @@ def front_matter(text: str) -> tuple[dict, str]:
 
 
 def knowledge_root(ctx) -> Path:
-    """Jnanasagara, the home of all knowledge, beside the `riddhi` folder: `<Company>/<store>/` with `store.md`, `data/`, `common/`, `private/`, `roles/` and `employees/<id>/`."""
+    """Authoritative knowledge and graph files, included in the Riddhi backup."""
+    return studio.studio_root(ctx) / "Jnanasagara"
+
+
+def _legacy_root(ctx) -> Path:
     return studio.studio_root(ctx).parent / "Jnanasagara"
 
 
+def company_folder(ctx, name: str) -> Path:
+    current, old = knowledge_root(ctx) / name, _legacy_root(ctx) / name
+    return old if old.is_dir() and not current.exists() else current
+
+
+def migrate_storage(ctx, req: dict) -> dict:
+    """Copy each legacy company into Riddhi as a complete unit. The old files remain available for recovery."""
+    _writer(req)
+    old, root = _legacy_root(ctx), knowledge_root(ctx)
+    root.mkdir(parents=True, exist_ok=True)
+    moved, kept = [], []
+    for source in sorted(old.iterdir()) if old.is_dir() else []:
+        if not source.is_dir() or source.is_symlink() or source.is_junction():
+            continue
+        target = root / source.name
+        if target.exists():
+            kept.append(source.name)
+            continue
+        files = {}
+        for base, dirs, names in os.walk(source, followlinks=False):
+            folder = Path(base)
+            dirs[:] = [d for d in dirs if not (folder / d).is_symlink() and not (folder / d).is_junction()]
+            for name in names:
+                file = folder / name
+                if file.is_symlink() or name.startswith("index.sqlite") or file.suffix == ".tmp":
+                    continue
+                stat = file.stat()
+                files[file] = (stat.st_size, stat.st_mtime_ns)
+        with TemporaryDirectory(prefix=".knowledge-copy-", dir=root) as temp:
+            copy_to = Path(temp) / source.name
+            copy_to.mkdir()
+            for file, original in files.items():
+                dest = copy_to / file.relative_to(source)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, dest)
+                stat = file.stat()
+                if (stat.st_size, stat.st_mtime_ns) != original:
+                    raise ChakraError("conflict", f"knowledge changed during migration: {file.name}; retry when writes have finished")
+            copy_to.rename(target)
+        moved.append(source.name)
+    return {"riddhi": str(root), "copied": moved, "alreadyPresent": kept}
+
+
 def every_store(ctx) -> list[Path]:
-    root = knowledge_root(ctx)
-    companies = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
-    return [s for c in companies for s in sorted(c.iterdir()) if (s / "store.md").is_file()]
+    names = {p.name for root in (_legacy_root(ctx), knowledge_root(ctx)) if root.is_dir() for p in root.iterdir() if p.is_dir() and not p.name.startswith(".")}
+    return [s for name in sorted(names) for s in sorted(company_folder(ctx, name).iterdir()) if (s / "store.md").is_file()]
 
 
 def apps_of(ctx, key: str) -> set[str]:
@@ -343,7 +392,8 @@ def open_node(ctx, req: dict) -> dict:
             "links": _links(node, path) if full else []}
 
 
-def recall(ctx, s, employee: dict, question: str, most: int = RECALL, size: int = 2500, written: bool = False, deep: bool = False) -> str:
+def recall(ctx, s, employee: dict, question: str, most: int = RECALL, size: int = 2500, written: bool = False, deep: bool = False,
+           *, knowledge_inputs: list | None = None) -> str:
     """The few documents of the employee's view that answer to the question's words, each under its path. No model picks them.
     Short-term first: the documents this employee read lately are looked at before anything else, and if they answer, nothing else is walked.
     Archived knowledge is left out unless `deep`: the whole of it, kept for tracing back."""
@@ -384,9 +434,17 @@ def recall(ctx, s, employee: dict, question: str, most: int = RECALL, size: int 
         if full and node:
             queue += [f"{path}/{c['seg']}" for c in node["children"]]
     found += _own(m, employee, words, view)
+    from . import knowgraph
+
+    scope = _seen(m, view)
+    graph = knowgraph.recall_nodes(ctx, scope, employee, view["role"], words, deep)
+    by_path = {entry[1]: ref for entry, ref in graph}
+    found.extend(entry for entry, _ in graph)
     found.sort(key=lambda x: (-x[0], x[1]))
     if not found:
         return ""
+    if knowledge_inputs is not None:
+        knowledge_inputs.extend(by_path[p] for _, p, _ in found[:most] if p in by_path)
     _remember(ctx, employee["id"], [p for _s, p, _b in found[:most] if p.startswith(ROOT)])
     return "FROM THE KNOWLEDGE MAP (say which path you used)\n\n" + "\n\n".join(f"[{p.replace('/', ' > ')}]\n{b[:size]}" for _s, p, b in found[:most])
 

@@ -193,7 +193,8 @@ def _fix(folder, db, id_: str, fix: dict, who: str) -> str:
     summary = str(fix.get("summary") or old["summary"])
     if len(body) > knowgraph.LIMIT or (title, summary, body, tier, links) == (old["title"], old["summary"], old["body"], old["tier"], was):
         return ""
-    knowgraph.put(folder, id_, title, old["kind"], old["level"], old["parent"], summary, body, links, tier, old["tags"], old["app"], old["division"], old["owner"], old["sources"], who, "audit", keep_old=True)
+    knowgraph.put(folder, id_, title, old["kind"], old["level"], old["parent"], summary, body, links, tier, old["tags"], old["app"], old["division"], old["owner"], old["sources"], who, "audit", keep_old=True,
+                  tracking=old["tracking"])
     kept = sorted((folder / "overrides").glob(f"*-{id_}.md"))
     return kept[-1].name if kept else ""
 

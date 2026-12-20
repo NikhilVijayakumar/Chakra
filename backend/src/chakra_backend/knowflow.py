@@ -15,9 +15,10 @@ import json
 import re
 import time
 from datetime import date, timedelta
+from hashlib import sha256
 from pathlib import Path
 
-from . import delivery, harness, knowdata, knowtemplate, projects, records, reviewpoints, stores, studio, studioprojects, workflows
+from . import delivery, harness, knowchunks, knowdata, knowtemplate, projects, records, reviewpoints, stores, studio, studioprojects, workflows
 from .errors import ChakraError
 
 CONFIG, RUN, PICK = "knowflow", "knowrun", "knowpick"
@@ -75,7 +76,8 @@ def options(ctx, req: dict) -> dict:
     return {"divisions": [x for x in out if x["roles"]], "configs": configs, "projects": projs}
 
 
-def _template(s, req: dict, app: str, role: str, title: str, objective: str, kind: str = "work", stage: str = "", schema: str = "", reviewer: str = "", runtimes: list[str] | None = None) -> str:
+def _template(s, req: dict, app: str, role: str, title: str, objective: str, kind: str = "work", stage: str = "", schema: str = "", reviewer: str = "", runtimes: list[str] | None = None,
+              *, skill: str = "", skills: tuple[str, ...] = ()) -> str:
     """A task template for a role, made once."""
     roles = _roles(s, app)
     if role not in roles:
@@ -84,7 +86,8 @@ def _template(s, req: dict, app: str, role: str, title: str, objective: str, kin
     if old:
         return old["id"]
     made = studio._simple_add("task_templates")(s, req | {"roleTemplateId": roles[role]["id"], "title": title, "objective": objective, "kind": kind, "stage": [stage] if stage else [],
-                                                          "outputSchema": schema, "retryMax": "1", **({"reviewerRoleId": roles[reviewer]["id"]} if reviewer in roles else {}), **({"runtimes": runtimes} if runtimes else {})})
+                                                          "outputSchema": schema, "retryMax": "1", **({"reviewerRoleId": roles[reviewer]["id"]} if reviewer in roles else {}), **({"runtimes": runtimes} if runtimes else {}),
+                                                          **({"skillIds": list(skills)} if skills else {"skillIds": [skill]} if skill and any(x["id"] == skill for x in studio._rows(s, "skills")) else {})})
     return made["task_template"]["id"]
 
 
@@ -146,6 +149,11 @@ GUIDE = {
                 "End with a section `## Open` listing, one `- ` line each, every conflict still unresolved; write `- none` if there is none."),
     "digest": ("Write down every fact, name, number, date and decision in this piece of data, each with the title of the document it came from. "
                "Interpret nothing and leave nothing out that may matter."),
+    "extract": ("Return one JSON object with facts, entities, relationships and uncertainties. Identify named products and other entities, their aliases, terms and relationships. "
+                "Use an existing graph ID if the input identifies it. Record literal quotes with the labeled source reference for important claims. "
+                "Preserve exact names and quantities in a compact result so later tasks can use it."),
+    "reconcile": ("Reconcile the facts and entity candidates from the extraction tasks. Prefer explicit existing graph IDs, keep aliases and literal evidence, and keep different meanings separate. "
+                  "Account for earlier team points and list conflicts under `## Open`, one `- ` line each, or `- none`."),
     "graph": "Add the nodes the writer answered with to the graph, under the node the brief names. Plain code does it; it stops if the answer is not a JSON list of nodes, and the writer answers again.",
     "write": ("Write the knowledge as small linked nodes of a graph, not as one document. Answer with ONLY a JSON array (no other text), each item "
               '{"id": "lower.case.id", "title": "...", "kind": "concept|index|decision|memory|workflow|role|skill|task|team|product|tool", "parent": "<id of the index it hangs under>", '
@@ -154,6 +162,10 @@ GUIDE = {
               "Connect it: name what it depends on, belongs to, uses or contradicts, by the ids of existing nodes (given to you) or of your own. Put detail you would only need when digging in at tier deep. "
               "Only the data, the points and the agreed resolutions go in; say nothing the data does not support."),
 }
+ENTITY_WRITE = GUIDE["write"].replace("ONLY a JSON array (no other text)", "ONLY a JSON object with a `nodes` array") + (
+    " Use kind `term` for glossary terms. Each node may include `aliases` (strings), `canonical_id` (an existing graph ID if known), and `evidence` (objects with `ref` and exact `quote`). "
+    "Cite labeled source refs and exact quotes from the inputs. Give distinct entities with the same title different descriptive IDs. "
+    "Connect to existing catalogue entities by their IDs and write a separate node for new explanatory knowledge.")
 
 
 def _graph_context(ctx, company: str, parent: str) -> str:
@@ -195,16 +207,17 @@ def _graph_data(ctx, company: str, node: str) -> list[dict]:
         if size + len(text) > MAX_CHUNKS * FIELD - 6000:
             out.append({"title": "More nodes", "body": f"There are {len(near) - len(out)} more nodes near it; make knowledge for a child node to cover them."})
             break
-        out.append({"title": r["title"], "body": text})
+        out.append({"title": r["title"], "body": text, "source": f"graph:{id_}", "look": {"division": r["division"]}})
         size += len(text)
     return out
 
 
-def _material(ctx, s, folder, define: dict, kind: str, who: dict | None, title: str, focus: str, division: str = "", parent: str = "company", node: str = "") -> tuple[str, list[str]]:
-    """The header every task reads, and the data in pieces of at most FIELD characters (a piece never splits a document unless one is longer)."""
+def _material(ctx, s, folder, define: dict, kind: str, who: dict | None, title: str, focus: str, division: str = "", parent: str = "company", node: str = "",
+              *, chunk_limit: int = knowchunks.CHUNK_CHARS) -> tuple[str, list[dict], dict]:
+    """Assemble the shared instructions and source pieces for the run."""
     data = _graph_data(ctx, define["app"], node) if node else knowdata._docs(folder / "data")
     if division:  # one division's part of a store too large to read at once
-        data = [d for d in data if (d["look"]["division"] or "general") == division]
+        data = [d for d in data if (d.get("look", {}).get("division") or "general") == division]
     if kind == "memory":
         text = _own_text(ctx, s, who["id"], folder)
         if not text:
@@ -220,18 +233,22 @@ def _material(ctx, s, folder, define: dict, kind: str, who: dict | None, title: 
     if kind in ("private", "employee"):
         common = "\n\n".join(f"## {d['title']}\n{d['body'][:2500]}" for d in knowdata._docs(folder / "common"))[:4000]
         head.append("COMMON KNOWLEDGE\n" + (common or "none yet"))
-    blocks = [f"## {d['title']}\n{d['body'][i:i + FIELD - 200]}" for d in data for i in range(0, max(len(d["body"]), 1), FIELD - 200)]
-    chunks, cur = [], ""
-    for blk in blocks:
-        if cur and len(cur) + len(blk) > FIELD:
-            chunks.append(cur)
-            cur = ""
-        cur += ("\n\n" if cur else "") + blk
-    if cur:
-        chunks.append(cur)
+    if kind in ("common", "private"):
+        chunks, spans = knowchunks.prepare(data, folder.name, chunk_limit)
+        if not spans:
+            raise ChakraError("validation_failed", f"{define['title']} has no source text to extract")
+        return "\n\n".join(head), chunks, spans
+    chunks = [""]
+    for d in data:
+        body = d["body"]
+        for offset in range(0, max(len(body), 1), FIELD - 200):
+            block = f"## {d['title'][:160]}\n{body[offset:offset + FIELD - 200]}"
+            if chunks[-1] and len(chunks[-1]) + len(block) + 2 > FIELD:
+                chunks.append("")
+            chunks[-1] += ("\n\n" if chunks[-1] else "") + block
     if len(chunks) > MAX_CHUNKS:
         raise ChakraError("validation_failed", f"{define['title']} has about {sum(map(len, chunks)):,} characters of data; one story reads at most {MAX_CHUNKS * FIELD:,}. Split the store")
-    return "\n\n".join(head), chunks
+    return "\n\n".join(head), [{"text": chunk} for chunk in chunks], {}
 
 
 def _epic(s, base: dict, cfg: dict, title: str, goal: str) -> str:
@@ -269,7 +286,7 @@ def _area(ctx, s, cfg: dict, node: str) -> dict:
     return studio._get(s, "divisions", cfg["division_id"], "division")
 
 
-def start(ctx, req: dict) -> dict:
+def start(ctx, req: dict, *, assigned: dict | None = None) -> dict:
     """`{store, kind: common|private|employee|memory, node?, parent?, employeeId?, title?, focus?, contributors?: [role]}`: add the story to its area's epic in the company's project, with its tasks.
     The area is the division of the node: its product owner owns the epic and plans, and its own people check, discuss and write. A node of no division (an app, the company) belongs to the CEO.
     Nothing runs until Run."""
@@ -281,14 +298,24 @@ def start(ctx, req: dict) -> dict:
     kind = str(req.get("kind") or "common")
     if kind not in KINDS:
         raise ChakraError("validation_failed", f"kind is one of {', '.join(KINDS)}")
+    if assigned is None and kind in ("common", "private"):
+        from . import knowdelivery
+
+        profile = knowdelivery.profile(ctx, define["app"])
+        if profile:
+            return knowdelivery.start(ctx, req, cfg, profile)
+    if assigned:
+        existing = next((r for r in records.rows(ctx, RUN) if r.get("deliveryKey") == assigned["key"]), None)
+        if existing:
+            return {"run": existing}
     node = str(req.get("node") or "")  # the node of the graph this story is about: its input is that node and its neighbours, not the store's data
     docs = [] if node else knowdata._docs(folder / "data")
-    if kind in ("common", "private") and not node and not req.get("division") and sum(len(d["body"]) for d in docs) > MAX_CHUNKS * FIELD:
+    if assigned is None and kind in ("common", "private") and not node and not req.get("division") and sum(len(d["body"]) for d in docs) > MAX_CHUNKS * FIELD:
         # a store too large for one story is made division by division: each story reads that division's data only
         parts = sorted({d["look"]["division"] or "general" for d in docs})
         title0 = records.text(req, "title")[:100] or define["title"]
         return {"runs": [start(ctx, req | {"division": g, "title": f"{title0}: {g}"})["run"] for g in parts]}
-    div = _area(ctx, s, cfg, node)
+    div = studio._get(s, "divisions", assigned["division"], "delivery division") if assigned else _area(ctx, s, cfg, node)
     team = studio.team_of(s, div)
     held = {r["id"]: r["name"] for r in studio._rows(s, "role_templates")}
     app = div["app"]
@@ -302,40 +329,61 @@ def start(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", "title is required")
     focus = records.text(req, "focus")
     # who answers for it: a division's product owner (else a team lead); the CEO for what no division owns. Who does it: the owner's own people, a lead first.
-    if div["id"] != cfg["division_id"]:
+    if assigned:
+        owner = next((e for e in team if e["id"] == assigned["lead"]), None)
+    elif div["id"] != cfg["division_id"]:
         owner = next((e for e in team if e["level"] == "owner"), None) or next((e for e in team if e["level"] == "lead"), None)
     else:
         owner = next((e for e in team if held.get(e["role_template_id"]) == cfg["owner"]), None)
     if not owner:
         raise ChakraError("validation_failed", f"{div['name']} has no product owner or team lead to own this")
     maker = (next((e for e in team if e["id"] != owner["id"] and e["level"] == "lead"), None) or next((e for e in team if e["id"] != owner["id"]), None) or owner)
+    if assigned:
+        maker = next((e for e in team if e["id"] == assigned["maker"]), None)
+        if not maker:
+            raise ChakraError("validation_failed", "the designated knowledge writer is no longer on the delivery team")
     wanted = [r for r in dict.fromkeys(str(x) for x in req.get("contributors") or []) if r]
     roles, on_team = _roles(s, app), {e["role_template_id"] for e in team}
     for r in wanted:
         if r not in roles or roles[r]["id"] not in on_team:
             raise ChakraError("validation_failed", f"{div['name']}'s team holds no {r}")
     parent = str(req.get("parent") or "") or node or ("emp." + stores.slug(who["id"]) if who else "company")
-    header, chunks = _material(ctx, s, folder, define, kind, who, title, focus, str(req.get("division") or ""), parent, node)
+    selected = req.get("harness") or _picks(ctx, req).get(define["app"], {}).get("harness") or cfg.get("harness")
+    chunk_limit = FIELD if selected == "agy" else knowchunks.CHUNK_CHARS
+    header, chunks, spans = _material(ctx, s, folder, define, kind, who, title, focus, str(req.get("division") or ""), parent, node, chunk_limit=chunk_limit)
+    snapshot = knowchunks.manifest(s, cfg["project_id"], assigned["story"]) if assigned else None
+    if isinstance(snapshot, dict):
+        chunks, spans = snapshot["chunks"], snapshot["spans"]
     header += knowtemplate.brief(knowtemplate.current(ctx, folder.name, kind))  # the owner's template for this kind of document, kept in Samanvaya
-    small = len(chunks) == 1  # fits in one field: every task reads the data itself. Otherwise the maker digests each piece and the steps read the digests
-    brief = header + ("\n\nDATA\n" + chunks[0] if small else "\n\nThe data is large: it is given to you as the digests of its pieces, from your earlier steps.")
+    small = not spans and len(chunks) == 1
+    brief = header + ("\n\nDATA\n" + chunks[0]["text"] if small else "\n\nRead the earlier source summaries and evidence to complete this task.")
     task = lambda e, key, name: _template(s, base, e["app"], held[e["role_template_id"]], name, GUIDE[key])  # noqa: E731  made once per role, then it is the owner's to edit in Samanvaya
-    digests = [{"key": f"digest:{i + 1}", "taskTemplateId": task(maker, "digest", "Knowledge: digest the data"), "dependsOn": [], "assigneeId": maker["id"],
-                "title": f"Digest {i + 1} of {len(chunks)}"} for i in range(len(chunks)) if not small]
+    roster = {e["id"]: e for e in team}
+    extractor = roster[assigned["crew"]["extract"]] if assigned else maker
+    resolver = roster[assigned["crew"]["resolve"]] if assigned else owner
+    skill_ids = assigned["skills"] if assigned else {}
+    extract = _template(s, base, app, held[extractor["role_template_id"]], "Knowledge: extract a source window", GUIDE["extract"] +
+                        " Focus on the current chunk. Use previous and next to clarify cross-boundary meaning.",
+                        kind="knowledge_extract", schema="JSON", skill="JN-Extract-Evidence", skills=skill_ids.get("extract", ())) if spans else ""
+    digests = [{"key": f"digest:{i + 1}", "taskTemplateId": extract or task(maker, "digest", "Knowledge: digest the data"), "dependsOn": ["plan"] if assigned else [], "assigneeId": extractor["id"],
+                "title": f"{'Extract source' if spans else 'Digest'} {i + 1} of {len(chunks)}"} for i in range(len(chunks)) if spans or not small]
+    write = _template(s, base, app, held[maker["role_template_id"]], "Knowledge: write tracked entities and nodes", ENTITY_WRITE, schema="JSON", skill="JN-Write-Graph", skills=skill_ids.get("write", ())) if spans else task(who or maker, "write", "Knowledge: write nodes for myself" if who else "Knowledge: write nodes")
+    resolve = _template(s, base, app, held[resolver["role_template_id"]], "Knowledge: reconcile entity evidence", GUIDE["reconcile"], skill="JN-Resolve-Entities", skills=skill_ids.get("resolve", ())) if spans else task(owner, "resolve", "Knowledge: resolve")
+    plan = _template(s, base, app, held[owner["role_template_id"]], "Knowledge: plan source coverage", GUIDE["plan"], skills=skill_ids.get("plan", ())) if assigned else task(owner, "plan", "Knowledge: plan")
     keys = [x["key"] for x in digests]
     points, last = [], "check"
     for r in wanted:  # one after another: each reads what the others said, which is the discussion
         key = "points:" + stores.slug(r)
         points.append({"key": key, "taskTemplateId": _template(s, base, app, r, "Knowledge: add points", GUIDE["points"]), "dependsOn": [last, *keys], "title": f"Points: {r}"})
         last = key
-    steps = [{"key": "plan", "taskTemplateId": task(owner, "plan", "Knowledge: plan"), "dependsOn": keys, "assigneeId": owner["id"]},
+    steps = [{"key": "plan", "taskTemplateId": plan, "dependsOn": [] if assigned else keys, "assigneeId": owner["id"]},
              {"key": "check", "taskTemplateId": task(maker, "check", "Knowledge: check the data"), "dependsOn": ["plan", *keys], "assigneeId": maker["id"]}, *points,
-             {"key": "resolve", "taskTemplateId": task(owner, "resolve", "Knowledge: resolve"), "dependsOn": [last, *keys], "assigneeId": owner["id"]},
-             {"key": "write", "taskTemplateId": task(who or maker, "write", "Knowledge: write nodes for myself" if who else "Knowledge: write nodes"), "dependsOn": ["resolve", *keys],
+             {"key": "resolve", "taskTemplateId": resolve, "dependsOn": [last, *keys], "assigneeId": resolver["id"]},
+             {"key": "write", "taskTemplateId": write, "dependsOn": ["resolve", *keys],
               "assigneeId": (who or maker)["id"], **({"title": f"Write: {who['name']}"} if who else {})},
              {"key": "graph", "taskTemplateId": _template(s, base, (who or maker)["app"], held[(who or maker)["role_template_id"]], "Knowledge: add the nodes to the graph", GUIDE["graph"], kind="knowledge_write", runtimes=["deterministic"]),
               "dependsOn": ["write"], "assigneeId": (who or maker)["id"]}]
-    run_steps = digests + steps
+    run_steps = [steps[0], *digests, *steps[1:]] if assigned else digests + steps
     templates = {t["id"]: t for t in studio._rows(s, "task_templates")}
     doing = workflows.assign_steps(run_steps, templates, team)
     pbase = base | {"projectId": cfg["project_id"]}
@@ -344,18 +392,33 @@ def start(ctx, req: dict) -> dict:
     area = div["name"] if div["id"] != cfg["division_id"] else "Company"
     epic = _epic(s, base, cfg, area, f"Knowledge of {area}. Owner: {held[owner['role_template_id']]} ({owner['name']})")
     label = {"common": "Common", "private": "Private", "employee": "Own knowledge", "memory": "Memory"}[kind]
-    story = studioprojects.item_save(studioprojects._sctx(s), pbase | {"title": f"{label}: {title}"[:80], "description": brief[:600], "epicId": epic})["item"]["id"]
+    story = assigned["story"] if assigned else studioprojects.item_save(studioprojects._sctx(s), pbase | {"title": f"{label}: {title}"[:80], "description": brief[:600], "epicId": epic})["item"]["id"]
 
     def reads(x: dict) -> tuple[str, ...]:
+        slot = "extract" if x["key"].startswith("digest:") else x["key"]
+        task_note = (assigned or {}).get("workplan", {}).get(slot, "")
         if x["key"].startswith("digest:"):
             n = int(x["key"][7:])
-            return (f"{header}\n\nDATA (piece {n} of {len(chunks)})\n{chunks[n - 1]}",)
-        return (brief,)
+            if spans:
+                return (f"{header}\n\n[Knowledge window {story} {n}]", task_note)
+            return (f"{header}\n\nDATA (piece {n} of {len(chunks)})\n{chunks[n - 1]['text']}",)
+        return (brief, task_note)
 
-    ids, made = workflows._make_tasks(s, pbase, run_steps, templates, doing, team, {}, brief, reads, {"item_id": story}, plans_later=True)
+    ids, made = workflows._make_tasks(s, pbase, run_steps, templates, doing, team, {}, brief, reads,
+                                     {"item_id": story, "reviewer_id": assigned["reviewer"]} if assigned else {"item_id": story},
+                                     earlier=assigned["before"] if assigned else (), plans_later=True, resume_key="knowledge-delivery" if assigned else "")
+    if spans and not snapshot:
+        studioprojects.artifact_save(s, pbase | {"actorId": extractor["id"], "taskId": ids["digest:1"], "path": knowchunks.artifact_path(story),
+                                                 "content": json.dumps({"chunks": chunks, "spans": spans}, ensure_ascii=False), "reason": "knowledge source windows at story creation"})
     studioprojects._via(projects.task_plan)(s, pbase | {"sprintId": cfg["sprint_id"], "taskIds": made})
     row = {"app": cfg["app"], "store": folder.name, "kind": kind, "employee": who["id"] if who else "", "title": title, "story_id": story, "tasks": ids, "status": "ready", "note": "",
            "owners": [held[owner["role_template_id"]]], "parent": parent, "at": time.strftime("%Y-%m-%d %H:%M"), "by": actor}
+    if spans:
+        row["source_spans"] = spans
+        row["chunk_snapshot"] = True
+    if assigned:
+        row["deliveryKey"] = assigned["key"]
+        row["dispatchId"] = assigned["dispatch"]
     return {"run": records.save(ctx, RUN, records.next_id(ctx, RUN, "KRN"), row, actor, "flow-start")}
 
 
@@ -384,13 +447,122 @@ def _handed(target: Path, title: str) -> bool:
     return f.is_file() and bool(re.search(r"(?m)^handover:\s*yes\s*$", f.read_text(encoding="utf-8", errors="replace").split("\n---", 1)[0]))
 
 
+def _evidence(refs, manifests: dict, inputs: dict) -> list[dict]:
+    out = []
+    for cite in refs[:24] if isinstance(refs, list) else []:
+        if not isinstance(cite, dict):
+            continue
+        ref, quote = str(cite.get("ref") or ""), str(cite.get("quote") or "").strip()[:600]
+        span = manifests.get(ref)
+        if not span or not quote:
+            continue
+        task_id, text = inputs[span["piece"]]
+        mark = f"[Source {ref}]\n"
+        start = text.find(mark)
+        if start < 0:
+            continue
+        passage = text[start + len(mark):start + len(mark) + span["size"]]
+        offset = passage.find(quote)
+        if offset >= 0:
+            out.append({"source": span["source"], "title": span["title"], "revision": span["revision"],
+                        "start": span["offset"] + offset, "quote": quote, "taskId": task_id})
+    return out
+
+
+def _tracked_nodes(ctx, cfg: dict, run: dict, rows: dict, artifact: dict, items: list, actor: str) -> tuple[int, str]:
+    from . import knowgraph
+
+    folder = knowgraph._folder(ctx, run["app"])
+    db = knowgraph.sync(folder)
+    parent = run.get("parent") or "company"
+    existing = {r["id"]: r for r in db.execute("SELECT id, kind, level, app, division FROM node")}
+    if parent not in existing:
+        raise ChakraError("not_found", f"knowledge parent '{parent}' is missing")
+    app, division = existing[parent]["app"], existing[parent]["division"]
+    if run["kind"] == "private" and "-app-" in run["store"]:
+        app = app or run["store"].split("-app-", 1)[1]
+    inputs = {int(key.split(":", 1)[1]): (tid, rows[tid].get("inputs", ""))
+              for key, tid in run["tasks"].items() if key.startswith("digest:")}
+    if run.get("chunk_snapshot"):
+        chunks = knowchunks.load(ctx, cfg["project_id"], run["story_id"])
+        inputs = {piece: (ref[0], chunks[piece - 1]["text"]) for piece, ref in inputs.items()}
+    origin = {"projectId": cfg["project_id"], "storyId": run["story_id"], "runId": run["id"], "taskId": run["tasks"]["write"],
+              "publishTaskId": run["tasks"]["graph"], "artifact": artifact["path"], "version": artifact["version"], "store": run["store"], "dispatchId": run.get("dispatchId", "")}
+    redirects, pending = {}, {}
+    for item in items:
+        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+            raise ChakraError("validation_failed", "every tracked node needs a title")
+        kind = item.get("kind") if item.get("kind") in knowgraph.KINDS else "concept"
+        title = str(item["title"]).strip()[:160]
+        key = str(item.get("id") or title)
+        if key in redirects:
+            raise ChakraError("validation_failed", f"duplicate node key '{key}'")
+        canonical = str(item.get("canonical_id") or "")
+        if canonical and canonical not in existing:
+            raise ChakraError("validation_failed", f"unknown canonical node '{canonical}'")
+        # Company folders isolate companies. The app and store distinguish matching labels across scopes.
+        digest = sha256(f"{run['store']}\n{app}\n{parent}\n{kind}\n{' '.join(key.casefold().split())}".encode()).hexdigest()[:24]
+        id_ = canonical or f"entity.{kind}.{digest}"
+        redirects[key] = id_
+        if canonical:
+            tracked = knowgraph._parse(folder / f"{canonical}.md")["tracking"].get("work")
+            if not isinstance(tracked, dict) or tracked.get("store") != run["store"] or existing[canonical]["app"] != app:
+                continue  # catalogue nodes and entities in other stores remain link targets
+            if existing[canonical]["kind"] != kind:
+                raise ChakraError("validation_failed", f"canonical node '{canonical}' has a different type")
+        if id_ in pending:
+            raise ChakraError("validation_failed", f"multiple outputs name the same entity '{title}'")
+        pending[id_] = (item, kind, title)
+
+    levels = {id_: row["level"] for id_, row in existing.items() if id_ not in pending}
+    writes = []
+    for id_, (item, kind, title) in pending.items():
+        up = str(item.get("parent") or parent)
+        up = redirects.get(up, up)
+        if up not in levels or up == id_:
+            raise ChakraError("validation_failed", f"list the parent of '{title}' before the node and use a valid parent ID")
+        levels[id_] = levels[up] + 1
+        links = []
+        for link in item.get("links") or []:
+            if not isinstance(link, dict):
+                continue
+            to = str(link.get("to") or "")
+            to = redirects.get(to, to)
+            if to in existing or to in pending:
+                rel = re.sub(r"[^a-z0-9_ -]", "", str(link.get("rel") or "related").lower())[:30] or "related"
+                links.append(f"{rel}>{to}")
+        aliases = item.get("aliases")
+        prior_tracking = knowgraph._parse(folder / f"{id_}.md")["tracking"] if id_ in existing else {}
+        tracking = prior_tracking | {"work": origin, "aliases": list(dict.fromkeys(str(a).strip()[:160] for a in aliases[:24] if str(a).strip())) if isinstance(aliases, list) else [],
+                                     "evidence": _evidence(item.get("evidence"), run["source_spans"], inputs)}
+        tier = item["tier"] if item.get("tier") in knowgraph.TIERS else "normal"
+        writes.append((id_, title, kind, levels[id_], up, str(item.get("summary") or ""), str(item.get("body") or "")[:knowgraph.LIMIT], list(dict.fromkeys(links)), tier, tracking))
+
+    for id_, title, kind, level, up, summary, body, links, tier, tracking in writes:
+        knowgraph.put(folder, id_, title, kind, level, up, summary, body, links, tier, app=app, division=division,
+                      owner=next(iter(run.get("owners") or []), ""), by=actor, via="workflow", sources=f"story:{run['story_id']}", keep_old=True, tracking=tracking)
+    knowgraph.sync(folder)
+    return len(writes), parent
+
+
 def _nodes(ctx, s, base: dict, cfg: dict, run: dict, actor: str) -> tuple[int, str]:
     """The nodes the writer answered with are added to the company's graph, under the place the story names. There is no verification: it is knowledge once written. Returns (nodes, parent)."""
     from . import knowgraph
 
     pid = cfg["project_id"]
     rows = {t["id"]: t for t in _tasks(s, pid)}
-    text = _answer(s, base, pid, rows[run["tasks"]["write"]]).strip()
+    task = rows[run["tasks"]["write"]]
+    if run.get("source_spans"):
+        artifact = studioprojects.artifact_read(s, base | {"projectId": pid, "path": task["output_ref"]}, include_version=True)
+        try:
+            answer = json.loads(re.sub(r"\A\s*```(?:json)?\s*|\s*```\s*\Z", "", artifact["content"].strip()))
+            items = answer.get("nodes") if isinstance(answer, dict) else None
+            if not isinstance(items, list) or not items:
+                raise ValueError
+        except ValueError:
+            raise ChakraError("validation_failed", "the writer must return a JSON object with a nonempty nodes list") from None
+        return _tracked_nodes(ctx, cfg, run, rows, artifact, items, actor)
+    text = _answer(s, base, pid, task).strip()
     if not text:
         raise ChakraError("validation_failed", "the writer's answer is empty: run the writing task again")
     try:
@@ -481,7 +653,9 @@ def _settle(ctx, s, base: dict, cfg: dict, r: dict, all_rows: list[dict], failed
     if mine and all(t["status"] == "done" for t in mine):
         r = _collect(ctx, s, base, cfg, r)
     elif any(t["status"] == "blocked" for t in mine) or failed:
-        r |= {"status": "stopped", "note": next((str(t.get("blocker_reason") or t.get("blocker_kind") or "") for t in mine if t["status"] == "blocked"), failed)[:300]}
+        blocker = next((t for t in mine if t["status"] == "blocked"), None)
+        note = (blocker or {}).get("blocker_reason") or (blocker or {}).get("blocker_kind") or failed
+        r |= {"status": "stopped", "note": str(note or f"Task {blocker['id']} is blocked in Yojana")[:300]}
     else:
         r |= {"status": "running", "note": ""}
     return records.save(ctx, RUN, r["id"], r, actor, "flow-run")
@@ -496,6 +670,18 @@ def run(ctx, req: dict) -> dict:
     row = next((r for r in records.rows(ctx, RUN) if r["id"] == str(req.get("runId") or "")), None)
     if not row:
         raise ChakraError("not_found", "no such knowledge story")
+    if row.get("dispatch"):
+        from . import knowdelivery
+
+        return knowdelivery.run(ctx, req, row)
+    if row["kind"] in ("common", "private") and not row.get("dispatchId"):
+        from . import knowdelivery
+
+        configured = knowdelivery.profile(ctx, row["app"])
+        if configured:
+            target = {"store": row["store"], "kind": row["kind"], "node": row.get("parent") or "company", "title": row["title"]}
+            migrated = knowdelivery.start(ctx, _base(req) | target, _config(ctx, row["app"]), configured)["run"]
+            return knowdelivery.run(ctx, req, migrated)
     if row["status"] not in (*OPEN, "stopped", "failed"):  # a stopped story may be run again: its tasks that stopped it are the ones still to do
         return {"run": row}
     s, base = studio.studio_ctx(ctx), _base(req)
@@ -509,22 +695,27 @@ def run(ctx, req: dict) -> dict:
     failed = ""
     if row["status"] != "running":
         row = records.save(ctx, RUN, row["id"], row | {"status": "running", "note": ""}, actor, "flow-run")
-    for _ in range(CHUNK):
-        out = delivery.sprint_run(s, base | {"projectId": pid, "sprintId": cfg["sprint_id"], "max": 1})
+    for _ in range(1 if row.get("dispatchId") else CHUNK):
+        out = delivery.sprint_run(s, base | {"projectId": pid, "sprintId": cfg["sprint_id"], "max": 1, "taskIds": list(row["tasks"].values()),
+                                             "streamModel": bool(row.get("dispatchId")),
+                                             **{key: req[key] for key in ("baseUrl",) if key in req}})
         all_rows = _tasks(s, pid)
         if out["failed"]:
             failed = str(out["failed"][0])[:300]
             break
         if out["ran"]:  # after every task: the story's status, its open conflicts and, when its last task is done, live, so what a screen asks for is always true
             row = _settle(ctx, s, base, cfg, row, all_rows, "", actor)
-        held = [t for t in all_rows if t["status"] == "waiting_on_human"]
+        held = [t for t in _mine(all_rows, row) if t["status"] == "waiting_on_human"]
         for t in held:  # knowledge is not handed to a person: the review point is passed
             reviewpoints.decide_task(s, p, t, "approved", "passed: knowledge is never handed to a person", actor)
         if not out["ran"] and not held:
+            if row.get("dispatchId"):
+                remaining = [task for task in _mine(all_rows, row) if task["status"] != "done"]
+                if remaining:
+                    failed = str(out.get("stoppedBy") or "no assigned delivery task is ready; inspect the dependencies and blockers in Yojana")
             break
     all_rows = _tasks(s, pid)
-    for r in [r for r in records.rows(ctx, RUN) if r["app"] == row["app"] and r["status"] in OPEN]:  # the sprint is the company's: other stories may have moved too
-        _settle(ctx, s, base, cfg, r, all_rows, failed if r["id"] == row["id"] else "", actor)
+    _settle(ctx, s, base, cfg, row, all_rows, failed, actor)
     return {"run": next(r for r in records.rows(ctx, RUN) if r["id"] == row["id"])}
 
 
@@ -668,12 +859,19 @@ def listing(ctx, req: dict) -> dict:
     out, cfgs = [], {r["app"]: r for r in records.rows(ctx, CONFIG)}
     cache: dict[str, list[dict]] = {}
     for r in records.rows(ctx, RUN):
-        if (req.get("store") and r["store"] != req["store"]) or (req.get("app") and r["app"] != req["app"]):
+        if r.get("dispatchId") or (req.get("store") and r["store"] != req["store"]) or (req.get("app") and r["app"] != req["app"]):
             continue
         cfg = cfgs.get(r["app"])
         if r["app"] not in cache:
             cache[r["app"]] = _tasks(s, cfg["project_id"]) if cfg else []
-        rows = _mine(cache[r["app"]], r)
+        ids = set(r["tasks"].values())
+        if r.get("dispatch"):
+            for child in r.get("stories", []):
+                for key in ("discussion", "deliveryTasks", "qaTasks"):
+                    ids.update(child.get(key, {}).values())
+                if child.get("qaPlan"):
+                    ids.add(child["qaPlan"])
+        rows = [task for task in cache[r["app"]] if task["id"] in ids]
         out.append(r | {"done": sum(t["status"] == "done" for t in rows), "total": len(rows),
                         "steps": [{"title": t["title"], "status": t["status"], "who": t.get("assignee_id", "")} for t in sorted(rows, key=lambda t: int(re.sub(r"\D", "", t["id"]) or 0))]})
     return {"runs": sorted(out, key=lambda r: r["at"], reverse=True)}
@@ -730,5 +928,18 @@ def update(ctx, req: dict) -> dict:
     return {"sources": out}
 
 
+def delivery_configure(ctx, req: dict) -> dict:
+    from . import knowdelivery
+
+    return knowdelivery.configure(ctx, req)
+
+
+def legacy_preview(ctx, req: dict) -> dict:
+    from . import knowlegacy
+
+    return knowlegacy.preview(ctx, req)
+
+
 COMMANDS = {("knowledge", "update"): update, ("knowledge", "flow-choose"): choose, ("knowledge", "flow-options"): options, ("knowledge", "flow-setup"): setup, ("knowledge", "start"): start, ("knowledge", "flow-run"): run, ("knowledge", "flow-list"): listing,
-            ("knowledge", "project-store"): project_store, ("knowledge", "people-data"): people_data}
+            ("knowledge", "project-store"): project_store, ("knowledge", "people-data"): people_data, ("knowledge", "storage-migrate"): stores.migrate_storage,
+            ("knowledge", "delivery-configure"): delivery_configure, ("knowledge", "legacy-preview"): legacy_preview}

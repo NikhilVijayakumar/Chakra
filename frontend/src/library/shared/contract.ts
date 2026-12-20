@@ -251,6 +251,10 @@ export const OPS = {
   'studio.artifactRead': ['studio', 'artifact-read'],
   'studio.artifactSave': ['studio', 'artifact-save'],
   'studio.artifactHistory': ['studio', 'artifact-history'],
+  'studio.auditStamp': ['studio', 'audit-stamp'],
+  'studio.auditTrail': ['studio', 'audit-trail'],
+  'studio.auditPrune': ['studio', 'audit-prune'],
+  'studio.reportAudit': ['studio', 'report-audit'],
   'studio.artifactList': ['studio', 'artifact-list'],
   'studio.harnessModels': ['studio', 'harness-models'],
   'studio.chat': ['studio', 'chat'],
@@ -389,6 +393,7 @@ export const OPS = {
   'release.save': ['release', 'save'],
   'release.delete': ['release', 'delete'],
   'knowledge.layers': ['knowledge', 'layers'],
+  'knowledge.legacyPreview': ['knowledge', 'legacy-preview'],
   'knowledge.graphMigrate': ['knowledge', 'graph-migrate'],
   'knowledge.graphSave': ['knowledge', 'graph-save'],
   'knowledge.graphDelete': ['knowledge', 'graph-delete'],
@@ -479,6 +484,17 @@ export const OPS = {
   'insight.researchStart': ['insight', 'research-start'],
   'insight.researchList': ['insight', 'research-list'],
   'insight.researchShare': ['insight', 'research-share'],
+  'insight.ceo': ['insight', 'ceo'],
+  'sources.search': ['sources', 'search'],
+  'sources.fetch': ['sources', 'fetch'],
+  'sources.collect': ['sources', 'collect'],
+  'sources.add': ['sources', 'add'],
+  'sources.list': ['sources', 'list'],
+  'sources.read': ['sources', 'read'],
+  'sources.check': ['sources', 'check'],
+  'sources.map': ['sources', 'map'],
+  'sources.mapStatus': ['sources', 'map-status'],
+  'sources.notes': ['sources', 'notes'],
   'flow.targets': ['flow', 'targets'],
   'flow.list': ['flow', 'list'],
   'flow.save': ['flow', 'save'],
@@ -507,7 +523,7 @@ export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
 )
 /** Operations only the Chakra window may run (never an embedded app). */
 export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local', 'service.work'])
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.setRemote', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'knowledge.analyse', 'knowledge.audit', 'knowledge.graphAudit', 'knowledge.flowRun', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.setRemote', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'knowledge.analyse', 'knowledge.audit', 'knowledge.graphAudit', 'knowledge.flowRun', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart', 'sources.search', 'sources.fetch', 'sources.collect', 'sources.map', 'studio.reportAudit'])
 
 export interface ChakraApi {
   cli: {

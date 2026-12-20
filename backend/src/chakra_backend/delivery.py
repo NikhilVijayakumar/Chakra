@@ -280,14 +280,17 @@ def sprint_run(ctx, req: dict) -> dict:
     history = _history(ctx, req)
     ran, waiting, failed, stopped = [], {}, {}, ""
     tried = set(studio._ids(req, "skip")) if req.get("skip") else set()
+    task_ids = set(studio._ids(req, "taskIds")) if "taskIds" in req else None
     while len(ran) < limit and not stopped:
         tasks = _tasks(p)
         ready = [t for t in sorted(p.rows("Backlog"), key=planning._number)
                  if t.get("sprint_id") == sprint["id"] and (t["status"] in ("todo", "doing") or (t["status"] == "blocked" and t.get("blocker_kind") == "ai_unavailable"))  # the AI could not work (limit, no internet, client down): try again on the next run
-                 and t["id"] not in tried  # "doing" here was left by a run that was cut off
+                 and t["id"] not in tried and (task_ids is None or t["id"] in task_ids)  # "doing" here was left by a run that was cut off
                  # ponytail: assumes one runner per project; add a run lock if two machines or processes ever run the same project
                  and all(tasks.get(d, {}).get("status") == "done" for d in t.get("depends_on", "").split(";") if d)]
         if not ready:
+            if task_ids is not None:
+                break
             moved = kickoff.next_sprint(ctx, _base(req, p), p, sprint)
             if not moved:
                 break
@@ -307,13 +310,15 @@ def sprint_run(ctx, req: dict) -> dict:
         stopped = next((k for k in LIMITS if k in cfg and (used[k] >= cfg[k] or used[k] + (want.get(k) or 0) > cfg[k])), "")
         if stopped:
             break
-        run = _base(req, p) | {"taskId": task["id"]} | {k: req[k] for k in ("baseUrl",) if k in req}
+        run = _base(req, p) | {"taskId": task["id"]} | {k: req[k] for k in ("baseUrl", "streamModel") if k in req}
         if harness != "deterministic":
             run |= {"harness": harness, "model": model}
         try:
             out = lmstudio.run_task(ctx, run)
         except ChakraError as e:
             failed[task["id"]] = f"{task['title']}: {e.message}"
+            if req.get("stopOnFailure"):
+                break
             continue
         ran.append({"taskId": task["id"], "harness": harness, "status": out["status"]})
         tried -= {task["id"]} if out["status"] == "todo" and out["outcome"] == "blocked" else set()  # asked above: runs again once answered

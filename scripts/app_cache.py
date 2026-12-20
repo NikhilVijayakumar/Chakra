@@ -58,7 +58,7 @@ def pull(cwd: Path) -> None:
     print(f"{name} ({branch}): {'pull: ' if r.returncode == 0 else 'WARNING, pull failed, building the local sources: '}{' / '.join(lines[-3:])}", flush=True)
 
 
-def source_key(cwd: Path, env: str, folders: list[Path] | None = None) -> str | None:
+def source_key(cwd: Path, env: str, folders: list[Path] | None = None, inputs: tuple[Path, ...] = ()) -> str | None:
     """A fingerprint of the sources. `folders` (sources inside Chakra, which changes for many other reasons): their files.
     Otherwise the app's repository: its commit, tracked changes and untracked files. None when it is not a git repository."""
     h = hashlib.sha256(env.encode())
@@ -74,15 +74,17 @@ def source_key(cwd: Path, env: str, folders: list[Path] | None = None) -> str | 
     for base, p in files:
         if p.is_file():
             h.update(p.relative_to(base).as_posix().encode() + b"\0" + p.read_bytes())
+    for p in inputs:
+        h.update(p.name.encode() + b"\0" + p.read_bytes())
     return h.hexdigest()[:16]
 
 
 def cached_build(name: str, script: Path, cwd: Path, env: str, entry: str, store: Path, others: list[Path], run, *,
-                 fresh: bool = False, folders: list[Path] | None = None, extra_env: dict | None = None, label: str = "") -> Path:
+                 fresh: bool = False, folders: list[Path] | None = None, extra_env: dict | None = None, label: str = "", inputs: tuple[Path, ...] = ()) -> Path:
     """Run `<script> --env <env> --out <folder>` unless `store` (or another variant's cache) already holds these sources.
     Returns a throwaway folder with the result; the caller removes it."""
     stage = Path(tempfile.mkdtemp(prefix=f"chakra-{name}-"))
-    key = source_key(cwd, env, folders)
+    key = source_key(cwd, env, folders, inputs)
     slot = f"{name}-{env}-{key}" if key else None
     hit = None if fresh or not slot else next((d / slot for d in [store, *others] if (d / slot / entry).is_file()), None)
     if hit:

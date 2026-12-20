@@ -15,6 +15,7 @@ export interface Job {
   total: number
   done: number
   current: string
+  phase?: string
   failed: string[]
 }
 
@@ -28,7 +29,7 @@ export const useJob = (): { job: Job | null; start: (label: string, steps: JobSt
       const r = await op<{ job: Job | null }>('knowledge.jobStatus')
       if (!live || r.isError) return
       setJob((was) => {
-        if (was && (was.done !== r.data?.job?.done || was.state !== r.data?.job?.state)) refreshKnowledge()
+        if (was && (was.done !== r.data?.job?.done || was.state !== r.data?.job?.state || was.phase !== r.data?.job?.phase)) refreshKnowledge()
         return r.data?.job ?? null
       })
     }
@@ -61,7 +62,7 @@ export const JobBar = ({ job, stop }: { job: Job | null; stop: () => Promise<voi
     <Stack spacing={0.5} sx={{ p: 1, border: 1, borderColor: 'divider', borderRadius: 1 }}>
       <Typography variant="subtitle2">{`${job.label}: ${t(`know.job.${job.state}`)} ${job.done} / ${job.total}`}</Typography>
       {job.state === 'running' && <LinearProgress variant="determinate" value={(100 * job.done) / Math.max(job.total, 1)} />}
-      {job.current && <Typography variant="caption">{`${t('know.layer.running')}: ${job.current}`}</Typography>}
+      {job.current && <Typography variant="caption">{`${t('know.layer.running')}: ${job.current}${job.phase ? ` · ${job.phase.replace('-', ' ')}` : ''}`}</Typography>}
       {job.state === 'running' && (
         <Typography variant="caption" color="text.secondary">
           {t('know.job.leave')}

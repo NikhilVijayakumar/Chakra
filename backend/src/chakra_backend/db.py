@@ -6,6 +6,8 @@ from pathlib import Path
 
 from .registry import Registry
 
+BUSY_SECONDS = 15  # how long a write waits for another process's write (reads are not blocked by a write until it commits)
+
 SCHEMA_VERSION = 2  # 2: sync/dirty/deleted columns, quarantine; pending_updates removed
 # Not cache: kept when the cache is rebuilt and never emptied by `sync clear` (otp, and the app registry: see appregistry.py)
 KEEP = ('otp', 'app_registry', 'external_app', 'data_root', 'human_workflow')
@@ -38,7 +40,7 @@ END;
 
 def connect(path: Path, registry: Registry) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=BUSY_SECONDS)  # several processes share the file: a writer waits this long for another's write, then fails with 'database is locked' instead of waiting for ever
     db.row_factory = sqlite3.Row
     if db.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
         # an older cache is rebuilt (edits it held and had not pushed are lost); the KEEP tables survive
@@ -90,7 +92,7 @@ def connect_studio(path: Path, registry: Registry, company: sqlite3.Connection |
     company database already held for the studio (left in place there)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fresh = not path.exists()
-    db = sqlite3.connect(path)
+    db = sqlite3.connect(path, timeout=BUSY_SECONDS)  # several processes share the file: a writer waits this long for another's write, then fails with 'database is locked' instead of waiting for ever
     db.row_factory = sqlite3.Row
     db.executescript(
         """

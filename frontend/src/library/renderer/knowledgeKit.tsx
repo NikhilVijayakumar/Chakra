@@ -23,7 +23,7 @@ export const useTransport = (s?: KnowledgeSend): KnowledgeSend => {
 }
 /** One operation, shaped as the screens read it. Never throws. */
 const READS =
-  /^knowledge\.(health|storeList|flowOptions|flowList|people|doc|templates|chat|graph(Get|Tree|Search|Map|Analyse|AuditStatus|Versions)|job(Status)|layers|health[A-Za-z]*)$/
+  /^knowledge\.(health|storeList|flowOptions|flowList|people|doc|templates|chat|graph(Get|Tree|Search|Map|Analyse|AuditStatus|Versions)|job(Status)|layers|legacyPreview|health[A-Za-z]*)$/
 export const op = async <T,>(name: string, payload?: Record<string, unknown>): Promise<Res<T>> => {
   const r = await send(name, payload)
   if (!READS.test(name)) kept.clear() // a write: what was kept may be old now (screens ask again when they next open, or at Refresh)

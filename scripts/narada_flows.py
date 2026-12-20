@@ -8,17 +8,205 @@ from __future__ import annotations
 
 H = True
 SRC = "Give the source address and the date read for every claim; a claim from memory is marked unverified, never presented as current."
+CITE_NOTES = ("Write only from the NOTES of the step 'Read sources' (each note is a fact with its source id and the exact words it comes from). Cite every claim with its source id in square brackets, "
+              "like [S2], and end the section with the sources you cited: id, title, address, date read. A claim that no note supports is written 'unverified' and is never stated as fact. "
+              "Never use a source that is not in the notes, and never invent a quote, a figure or a source.")
 UNK = "Unknown stays unknown; say what you could not find."
 NOSPOIL = "Never reveal the twist, culprit or ending."
 
+CITE = ("Cite every factual claim with a number [n] and end the section with its numbered source list: title, address, date read, and the line that supports the claim. "
+        "A claim without a source is written 'unverified' and is never stated as fact. Never invent a source, a quote or a figure.")
+FOCUS = ("Genre focus, used to change the subsections and nothing else. Action-crime thriller: the types of crime (heist, organised crime, smuggling, kidnapping, terror plot, corruption, vigilante justice), how each is planned and run, weapons, tactics and institutions. "
+         "Psychological thriller: psychological crime and abuse (gaslighting, coercive control, stalking, manipulation, impersonation, identity fraud, serial offending), the unreliable detail, clinical terms and what is accurate. "
+         "Romantic drama: the kinds of relationship and dramatic relation (forbidden, class or family divide, second chance, long distance, rivals to lovers, loss), the obstacle and the chemistry. "
+         "Romantic thriller: the thriller elements inside a romance (honey trap, betrayal, blackmail, obsession, double life, deception), where love and danger meet.")
+BEST = ("Best fit for the audience", ["Options ranked for the target audience", "Evidence for the ranking", "What is only a hypothesis"])
+
+# Report templates: the main headings with their subsections. One template serves every genre; the outline step adapts the subsections to the genre (FOCUS).
+TEMPLATES = {
+    "audience": [("Who the audience is", ["Age and life stage", "Language and region", "Platforms and how they find stories", "What they pay for"]),
+                 ("What they like and leave for", ["Praised", "Disliked", "Quotes, short and attributed"]),
+                 ("Comparable works", ["What each promised", "How it was received", "What was different about those that worked"]),
+                 ("Craft details they expect", ["Details that matter to this genre", "Where each shows in marketing"]), BEST],
+    "guide": [("Definition and boundaries", ["What the genre promises", "What it is not", "Neighbouring genres and where the line is"]),
+              ("Terminology", ["Glossary of genre terms", "Professional terms (legal, police, medical, psychological) and their accurate use", "Terms to avoid"]),
+              ("Story elements and tropes", ["Plot devices", "Kinds of reversal (named by type, never a spoiler)", "Pacing beats and set pieces"]),
+              ("Sensitivities and limits", ["Content and rating limits", "Real cases and people never to copy", "Cultural and legal care in India and abroad"])],
+    "types": [("Catalogue of types", ["Types of crime, pressure or relationship for this genre", "How the types differ", "Which are common and which are rare"]),
+              ("How each type works", ["Steps in order", "Motives", "People and roles involved", "Tools, weapons or methods"]),
+              ("Accuracy and detail", ["What is realistic", "What fiction changes and why", "Details worth adding"]),
+              BEST],
+    "character": [("Role and place in the story", ["Role and goal", "Starting point and arc", "Relation to the other leads"]),
+                  ("Traits and flaws", ["Core traits", "Flaws", "Habits and tells"]),
+                  ("Skills, means and weapons", ["Skills and limits", "Means and allies", "Weapons or methods, if any"]),
+                  ("Moral complexity", ["Where on the scale from clean to dark", "What they will and will not do", "The cost of their choices"]),
+                  ("Scale and reach", ["Personal, local, city, national or global", "Who is affected"]), BEST],
+    "graph": [("Cast and roles", ["Protagonist", "Antagonist", "Story and sub characters"]),
+              ("Relationships", ["Each pair: who, to whom, kind, tension, secret", "Power and loyalty shifts"]),
+              ("The graph", ["Nodes and edges as a list", "A Mermaid diagram of the same graph"]), BEST],
+    "emotion": [("Emotional promise of the genre", ["What the audience should feel", "What would break the promise"]),
+                ("Emotional graph of the story", ["Act by act: the audience's emotion and its intensity from 0 to 10, as a table", "Turning points"]),
+                ("Character emotional arcs", ["Protagonist", "Antagonist", "Story and sub characters"]), BEST],
+    "craft": [("Action and conflict", ["Stealth or open action", "What characters fight with", "How the conflict is shaped"]),
+              ("Tone", ["Dark to light", "Pace"]), ("Endings", ["Ending tones liked", "Ending tones that feel cheated"]), BEST],
+    "setting": [("Look and period", ["How leads and the world are described to this audience", "Period"]),
+                ("Places and geolocation", ["Settings that sell", "Geolocation of each"]), BEST],
+    "target": [("Segments", ["Age, language, country and region", "Platforms and how they find stories", "Size of each group"]),
+               ("Geolocation", ["Where each segment lives", "What changes by place"]), BEST],
+    "playbook": [("Core idea", ["What the central device of this genre is", "Why it works on the audience, at story level"]),
+                 ("Phases in story order", ["Each phase", "What the reader or viewer sees", "What the other characters notice"]),
+                 ("Targets and leverage", ["Kinds of target or victim", "What the villain or the pursuer uses"]),
+                 ("Signs, counters and how stories resolve it", ["Warning signs", "How leads break the pattern", "Endings it allows"]),
+                 ("Limits", ["Content warnings", "Kept at story level: no instructions that would work against a real person"])],
+    "structure": [("Story structure for the genre", ["The hero's journey stage by stage, applied to the genre", "Acts and beats", "Where the genre's reversals fall"]),
+                  ("Pacing", ["Pace per act", "Set pieces"]), ("Scenes, settings and backstory", ["Scene types", "Setting bible fields", "Backstory of the leads"]),
+                  ("Subplots and style", ["Subplots the genre uses", "Voice and point of view", "What changes between novel, comics, film, game and audio"])],
+    "profile": [("Segments", ["Label, age, gender, region", "Weight: share of the audience, all weights add to 100", "Goals", "Preferred content style"]),
+                ("Content presets", ["General engagement", "Audio promotion", "Novel or product promotion"]),
+                ("Sizing and evidence", ["How each weight was derived", "What is only a hypothesis"]), BEST],
+    "demography": [("Age groups", ["Each age band with its share of this genre's audience", "What each band comes for"]),
+                   ("Gender", ["Share by gender", "What each group looks for and rejects in this genre"]),
+                   ("Place and language", ["Countries and regions, urban and non-urban", "Languages, dubbing and subtitle needs"]),
+                   ("Life and income", ["Education, work and life stage", "Income and what they spend on stories"]), ("Evidence", ["Source, date and sample of each figure", "What is only a hypothesis"])],
+    "habits": [("Formats", ["Which of novel, comics, film, game, audio and audiobook this audience uses and how often", "What they pay for and what they get free"]),
+               ("Platforms and channels", ["Where they find, read, watch, listen and talk about the genre", "Social channels that work for this genre"]),
+               ("When and how", ["Time of day, binge or serial, device", "Length and pace they accept"]), ("Comparable work", ["The most followed titles in the genre and what drew the audience (no spoilers)"])],
+    "pubplatform": [("Platforms", ["Each publishing platform for this product and genre", "What it is for: format, length, rating"]),
+                    ("Audience and reach", ["Audience size and where it is (countries, India)", "Fit with this genre's audience segments", "How comparable works in this genre did there"]),
+                    ("Money and terms", ["Fees, revenue share, payout route to India", "Exclusivity and release windows"]),
+                    ("Rules that bind", ["Adult-content and rating rules", "AI disclosure and bans"]), ("Recommendation", ["Primary platforms in order, with the reason", "What would change the order"])],
+    "reachplatform": [("Platforms", ["Each social or discovery platform for this genre"]),
+                      ("Audience and reach", ["Audience size and region", "Which segments of this genre's audience are there", "What reaches them: formats and hooks that worked for comparable work"]),
+                      ("Rules and risks", ["Promotion rules and limits", "Availability by country", "Adult-content handling"]), ("Recommendation", ["Reach platforms in order", "What to post, how often, and what it costs in team time"])],
+    "supportplatform": [("Support options", ["Tips, membership, crowdfunding, direct sale: each option for this genre"]),
+                        ("Audience and fit", ["Who pays for this genre and how much", "What comparable creators offer"]),
+                        ("Money and terms", ["Fees, payout route to India, tax", "Adult-content and AI rules of each"]), ("What the studio can deliver", ["Monthly deliverables the team can keep up", "Never rewards for ratings"]),
+                        ("Recommendation", ["Support options in order", "What would change the order"])],
+    "alignment": [("Genre vibes", ["Label and weight", "Goals", "Preferred style"]),
+                  ("Alignment per content type", ["General engagement", "Audio promotion", "Novel promotion"]), ("What to avoid", ["Per vibe, what breaks the promise"])],
+    "topics": [("Topics to avoid", ["Each topic", "Why: audience, platform, law or rating", "Source"]),
+               ("Rules", ["Never generate", "Flag and discard", "Allowed only with a warning", "Fiction-only exceptions"]),
+               ("Differences by genre and audience", ["What the genre needs in the story but not in marketing", "What changes by region"])],
+    "words": [("Position", ["The genre is for adults: profanity and harsh speech in a character's voice are allowed", "What the language rules are for: groups attacked, extremism, real people, platform rules"]),
+              ("Categories", ["Slurs against a group, by category (never list the slurs in the story files)", "Dehumanising terms", "Calls to violence", "Extremist code and symbols", "Terms the platforms and advertising codes ban in marketing even when the story may keep them"]),
+              ("Context rules", ["What a character may say that narration may not", "Words allowed in the story but not in marketing", "Words that are a problem only in combination"]),
+              ("Sources", ["Platform policies", "Advertising code and law", "Date read"])],
+    "product": [("What the product is", ["Forms and lengths", "Who makes it and who uses it", "How it differs from the neighbouring products"]),
+                ("Publishing and money", ["Channels and formats", "Typical prices, fees and payouts to India", "Exclusivity and release windows"]),
+                ("Rights and AI rules", ["Ownership of each part", "AI disclosure and bans by channel"]), ("What the audience of this product expects", ["Length, pace and price", "What makes it leave"])],
+    "making": [("Stages of making", ["Stages in order", "What each stage gives the next"]), ("Roles, tools and files", ["Roles", "Tools and formats", "Files a release needs"]),
+               ("Time and cost", ["Time per stage for a small studio", "Cost per stage in India"]), ("Craft rules of the medium", ["What works", "Common mistakes", "Quality checks"]),
+               ("What a plot must give this product", ["What it keeps", "What it may change"])],
+    "audit": [("Inventory", ["Each document: name, date, who wrote it, how old", "What is missing against the section's needs"]),
+              ("Currency", ["Documents older than 180 days", "Sources that changed since the document was written"]),
+              ("Sources", ["Claims with no citation", "Citations not supported or unreachable (from the source check)"]),
+              ("Completeness", ["Template headings missing or thin", "What the genre or product needs that no document covers"]),
+              ("Consistency", ["Documents that contradict each other", "Conflicts with the content rules and the locked creative direction"]),
+              ("Renewal plan", ["Per document: keep, update, replace or retire, with the reason", "Which research workflow renews it (A1, F1, K1 or P1), for which genre or product, in what order", "Priority"])],
+    "compare": [("Choices compared", ["Each locked creative choice next to the research", "Matches, partly matches, conflicts"]),
+                ("Evidence", ["Per choice: the finding, source and date"]),
+                ("Creative team comments", ["Comment of the creative strategist per conflict"]),
+                ("What the owner must know", ["How serious each conflict is", "What each side costs"])],
+    "decide": [("Conflicts and decisions", ["Each conflict", "Options and their cost", "Recommended option"]),
+               ("Creative team comments", ["Comment of the creative strategist on each recommendation"]), ("Open decisions", ["What the owner must still decide"])],
+    "market": [("Audience and promise", ["Audience", "Promise", "Hook"]), ("Keep and avoid", ["Keep", "Avoid"]),
+               ("Evidence or hypothesis", ["Each choice tied to a source or marked a hypothesis"]), ("Creative team comments", ["Comment of the creative strategist"])],
+}
+
+
+UPDATE = "If an earlier version of this report exists, update it: keep what its sources still support, change what changed, and say what changed and when."
+CHECKING_STEP = lambda role, what: (role, "Evidence", f"Check what exists: {what}", f"List the earlier versions of the {what} held for this genre with their dates. Mark what is older than 180 days, what a source has changed since, and what is missing. " + UNK, "List with dates, what to keep and what to refresh.", "Evidence audit")  # noqa: E731
+
+
+def report(name, key, role, aspect, stage="Evidence", about="", machine="", sourced=True):
+    """The steps that write one report: an outline of the main headings, one step per heading (never the whole report at once), a citation check and the assembly."""
+    heads = TEMPLATES[key]
+    outline = ("; ".join(f"{h} ({', '.join(s)})" for h, s in heads))
+    question = f"What do reliable, current sources establish for the {name} report of the genre in the project input? {about}".strip()
+    steps = [] if not sourced else [("Source Verifier", stage, f"Collect sources: {name}", f"Research question: {question}\nSearch: {about[:80]}", "The sources kept for this report.", "Source check"),
+             ("Source Verifier", stage, f"Read sources: {name}", f"Research question: {question}\nTopics: {'; '.join(h for h, _ in heads)}", "The notes: facts with their source and exact words, by topic.", "Source check"),
+             ]
+    steps += [(role, stage, f"Outline: {name}", f"List the main headings of the {name} report and, under each, its subsections: write headings and subsections only, no content. Template (the headings stay; "
+              f"change subsections only where the genre of the project input needs it): {outline}. {FOCUS} {about}", "Outline in Markdown: headings and subheadings only.", aspect)]
+    for h, subs in heads:
+        steps.append((role, stage, f"Section: {name} - {h}", f"Write only the section '{h}' of the {name} report, following the outline, with the subsections: {'; '.join(subs)}. "
+                      f"Stay inside this section; the other sections are written by other steps. {CITE_NOTES if sourced else CITE} {UNK} {UPDATE} {about}", f"Markdown: '## {h}' with its subsections and the sources cited.", aspect))
+    steps.append(("Report Editor", stage, f"Assemble: {name}", "Join the sections in the template's order into one Markdown report: one title, a short summary first, then the sections unchanged, then one numbered source list. "
+                  "Mark any claim that has no source id, or whose source is not in the source list, 'unverified' and list it under 'Open points'. Check every heading of the template is present. Do not rewrite the sections." + (f" End with one fenced json block, the same data in this shape for the tools that read it: {machine}" if machine else ""),
+                  f"The {name} report in Markdown: summary, sections, source list, open points.", "Report assembly"))
+    if sourced:
+        steps.append(("Source Verifier", stage, f"Check sources: {name}", "Code checks the assembled report against the kept sources: every cited source opened, every quote in its page, every heading and table present.", "The errors and warnings found.", "Source check"))
+    return steps
+
+
+PLAN = [("Project Manager", "Plan", "Plan the epics and stories", "From the project input and the workflow, write the epics (one per report) and the stories under each, in the order the data needs, with the team lead each affects. "
+         "Name what each story takes from an earlier one.", "Epics and stories in Markdown.", "Delivery plan"),
+        ("Requirements Analyst", "Plan", "Write the acceptance of each story", "For each story write what the finished work must contain: the template headings, the sources it needs and how a person will check it. Mark what the genre changes.",
+         "Acceptance per story.", "Delivery plan"),
+        ("Scrum Master", "Plan", "Break the stories into tasks with the team leads", "With the leads of the teams the stories affect, split each story into tasks for the specialists, in order, and note what could block them.", "Tasks per story.", "Delivery plan")]
+
+
+# which workflow's reports the next one reads: the order the research runs in. The seed writes it into each workflow's description as "After: R1, R2."
+STANDALONE = {"P1", "U1"}  # not part of a genre's order: the seed writes "Standalone." into its description
+AFTER = {
+    "A1": ["R1"], "F1": ["R1"], "R2": ["R1", "K1"], "R3": ["R2", "A1", "F1"],
+    "W2": ["R3"], "D2": ["R3"], "D3": ["W2", "D2"], "W12": ["W2", "D2", "A1"],
+    "W3": ["R3"], "W4": ["W3", "W2"], "W5": ["W4"], "W6": ["W5"],
+    "W7": ["W4"], "W8": ["R3"], "W10": ["W4", "D2"], "W11": ["W10"], "W9": ["W6", "W7"],
+}
+
 FLOWS = [
     # ---------------------------------------------------------------- level A: division
+    ("K1", "Direction", "generate", "Genre knowledge research", "The genre. This is the knowledge the plot choices (R2) rest on: what the genre is, its terms, and the types of crime, pressure or relationship it is made of. A person writing a lead or a villain needs it first.", [
+        *PLAN,
+        CHECKING_STEP("Genre Knowledge Researcher", "genre knowledge reports"),
+        *report("Genre guide", "guide", "Genre Knowledge Researcher", "Genre guide"),
+        *report("Types catalogue", "types", "Genre Knowledge Researcher", "Types catalogue"),
+        *report("Genre playbook and villain's methods", "playbook", "Genre Knowledge Researcher", "Playbook", about="The central device of the genre and how the villain or pursuer works it (action-crime: the operation; psychological: the manipulation pattern; romantic drama: the courtship and the obstacle; romantic thriller: the honey trap and the betrayal). Write for fiction, at story level. " + NOSPOIL),
+        *report("Structure and craft guide", "structure", "Genre Knowledge Researcher", "Structure and craft"),
+        ("Direction Product Owner", "Approval", "Approve the genre knowledge", "A person reads the reports and the QA verdict and accepts them or sends them back.", "Approved or reasons.", H)]),
     ("R1", "Direction", "generate", "Genre and product audience research", "The product type (novel, comics, short film, full film, game, audio or audiobook) and any owner limits. The creative data (direction, guideline) already exists and is not rewritten here.", [
         ("Audience Research Analyst", "Evidence", "Check what research exists and how old it is", "List the research already held for this genre and product with its date. Mark what is older than 180 days, what is missing and what the owner's limits make irrelevant. " + UNK, "Research list with dates, gaps and what to refresh.", "Evidence audit"),
-        ("Audience Research Analyst", "Evidence", "Research who the audience is and where it is", "Say who buys, reads, watches or plays this genre in this product: age, language, region, platforms they use, what they pay for and how they find new work. " + SRC, "Audience findings, one claim per row with source and date.", "Audience"),
-        ("Audience Research Analyst", "Evidence", "Research what the audience likes and dislikes", "From reviews, comments and community posts, list what this audience praises and what makes it leave. Keep quotes short and attributed. Separate evidence from your own reading. " + SRC, "Likes and dislikes with sources.", "Audience"),
-        ("Audience Research Analyst", "Evidence", "Find comparable works and their results", "Pick recent comparable works of this genre and product. For each give what it promised, how it was received and sold if known, and what was different about the ones that worked. " + SRC, "Comparables table with sources and dates.", "Comparables"),
-        ("Audience Research Analyst", "Evidence", "Collect the craft details this audience expects", "Name the craft details that matter to this genre's audience (a crime thriller: the crime and its sequence and which details to add; a psychological thriller: the unreliable detail; a romance: the chemistry and the obstacle) and where each shows in marketing. " + SRC, "Craft details with sources.", "Comparables")]),
+        *report("Genre and audience", "audience", "Audience Research Analyst", "Audience"),
+        ("Direction Product Owner", "Approval", "Approve the genre research", "A person reads the report and the QA verdict and accepts it or sends it back.", "Approved or reasons.", H)]),
+    ("A1", "Direction", "generate", "Audience profile", "The genre and the approved genre research (R1). This is the audience data of that one genre, read by the creative direction and the marketing of every product: who the segments are and how big, their age, gender, place and income, the formats and platforms they use, and how each content type fits the genre. Reference files from other projects are not sources. There are no brand goals here: the owner sets them.", [
+        CHECKING_STEP("Audience Research Analyst", "audience profile, demography, habits and genre alignment"),
+        *report("Audience profile", "profile", "Audience Research Analyst", "Audience profile"),
+        *report("Demography and place", "demography", "Audience Research Analyst", "Demography"),
+        *report("Platforms and habits", "habits", "Audience Research Analyst", "Habits"),
+        *report("Genre alignment guidelines", "alignment", "Audience Research Analyst", "Genre alignment"),
+        ("Direction Product Owner", "Approval", "Approve the audience data", "A person reads the reports and the QA verdict and accepts them or sends them back.", "Approved or reasons.", H)]),
+    ("P1", "Direction", "generate", "Product knowledge research", "The product (novel, comics, film, game, music or audiobook) in the project input. This is what the product is and how it is made, the same for every genre; the genre only changes the examples.", [
+        CHECKING_STEP("Product Knowledge Researcher", "product knowledge reports"),
+        *report("Product guide", "product", "Product Knowledge Researcher", "Product guide"),
+        *report("Making guide", "making", "Product Knowledge Researcher", "Making guide"),
+        ("Direction Product Owner", "Approval", "Approve the product knowledge", "A person reads the reports and the QA verdict and accepts them or sends them back.", "Approved or reasons.", H)]),
+    ("U1", "Direction", "audit", "Knowledge audit and renewal plan", "The section (target audience, content rules, product knowledge or genre knowledge), the genre or product, and the list of its documents with their dates, in the project input. Nothing is rewritten here: the audit finds what is stale, unsourced, missing or contradictory and plans the renewal; the research workflows then renew it.", [
+        ("Knowledge Auditor", "Evidence", "Check what exists: the documents in scope", "From the list in the project input and the knowledge store, list every document in scope with its date and author. Mark what is older than 180 days and what is missing against what the section needs. " + UNK, "Document list with dates, age and gaps.", "Knowledge audit"),
+        *report("Knowledge audit", "audit", "Knowledge Auditor", "Knowledge audit", about="Audit the documents of the scope in the project input. Do not rewrite or repair any of them; say what is wrong and where. " + NOSPOIL,
+                sourced=False, machine='{"issues":[{"document":"document name, or the gap","kind":"stale | unsourced | missing | conflict","severity":"high | medium | low","what":"the problem in one sentence","action":"update | replace | retire | add","workflow":"A1 | F1 | K1 | P1, the research that fixes it"}]}. One row for every issue found, none left out, none merged; severity high when a decision or a release rests on it'),
+        ("Direction Product Owner", "Approval", "Approve the renewal plan", "A person reads the audit and the QA verdict and approves which documents are renewed, in what order, or sends the plan back.", "Approved or reasons.", H)]),
+    ("F1", "Direction", "generate", "Forbidden topics and words research", "The genre, the genre research (R1) and the audience regions. This is the content-rule data the writing and the marketing of every product are filtered by: what the audience, the platforms, the advertising code and the law do not allow, and what the genre may keep in the story but not in marketing. Every genre of the studio is for adults and mature audiences: strong language, violence, crime and adult themes are allowed, so this is not a children's-content list. The rules exist to stop extremism, to stop a story blaming a religion, gender, ethnicity, nationality, caste, sexuality, disability or profession, to protect real people, and to meet platform and law. Describe slurs by category and never list them.", [
+        CHECKING_STEP("Content Rules Researcher", "forbidden topics and words"),
+        *report("Forbidden topics", "topics", "Content Rules Researcher", "Forbidden topics"),
+        *report("Forbidden words", "words", "Content Rules Researcher", "Forbidden words"),
+        ("Direction Product Owner", "Approval", "Approve the content rules", "A person reads the reports and the QA verdict and accepts them or sends them back.", "Approved or reasons.", H)]),
+    ("R2", "Direction", "generate", "Plot choices research", "The genre, the genre knowledge (K1) and the genre audience research (R1). The plot is the first story: every novel, comic, film, game and audio product is built from it, so the choices researched here are the ones all of them keep. No real person, brand or title is named as a model.", [
+        *PLAN,
+        *report("Protagonist", "character", "Character Researcher", "Protagonist", about="The lead: a man, a woman or both, how skilled at the start, how they stand in the world, whether romantic orientation matters to this audience and how it is usually written. " + NOSPOIL),
+        *report("Antagonist", "character", "Character Researcher", "Antagonist", about="The villain and the crime or pressure: type, scale and reach, skill, how clean or grey. " + NOSPOIL),
+        *report("Supporting characters", "character", "Character Researcher", "Supporting characters", about="The story and sub characters around the leads and what each is for. " + NOSPOIL),
+        *report("Character graph", "graph", "Character Researcher", "Character graph", about="Use the three character reports. " + NOSPOIL),
+        *report("Emotional graph", "emotion", "Character Researcher", "Emotional graph", about="Use the character graph and the genre guide. " + NOSPOIL),
+        *report("Action, tone and endings", "craft", "Audience Research Analyst", "Action, tone and endings", about=NOSPOIL),
+        *report("Looks, period and setting", "setting", "Audience Research Analyst", "Looks and setting", about="Describe traits; never name a real person, actor or brand."),
+        *report("Target audience", "target", "Audience Research Analyst", "Target audience", about="Keep audiences apart and give the geolocation of each."),
+        ("Direction Product Owner", "Approval", "Approve the plot choices research", "A person reads the reports and the QA verdict and accepts them or sends them back.", "Approved or reasons.", H)]),
+    ("R3", "Direction", "audit", "Creative and market alignment", "The plot choices research (R2), the genre research (R1) and the locked creative direction of the genre and its products, as given in the project input.", [
+        *report("Alignment comparison", "compare", "Creative Strategist", "Alignment", stage="Direction", about="Put each locked creative choice (crime, protagonists, villain, ending, period, scale, medium craft) next to what the research says. Do not change the direction. The creative strategist adds comments. " + NOSPOIL),
+        *report("Conflicts and decisions", "decide", "Creative Strategist", "Alignment", stage="Direction", about="Recommend one option per conflict; the owner decides. " + NOSPOIL),
+        *report("Market decision for the plot", "market", "Creative Strategist", "Alignment", stage="Direction", about="The marketing decision the plot and every product built on it follow, tied to the evidence or marked a hypothesis. " + NOSPOIL),
+        ("Direction Product Owner", "Approval", "Approve the alignment", "A person reads the reports and the QA verdict, takes the decisions on the conflicts and accepts the alignment or sends it back.", "Approved or reasons.", H)]),
     ("W2", "Publishing", "audit", "Channel rules review", "The channels to review.", [
         ("Channel Rules Researcher", "Channels", "Collect each channel's formats and limits", "For each channel give the accepted file formats, size and length limits, caption and title limits and aspect ratios, each with the official page and the date read. Never answer from memory; say unverified.", "One entry per channel: formats and limits.", "Formats and limits"),
         ("Channel Rules Researcher", "Channels", "Collect each channel's money model and exclusivity", "For each channel give how the work earns (sales, ad share, subscriptions, tips), the fee, the payout rule and route to India, and any exclusivity that blocks other channels, each with source and date.", "One entry per channel: money and exclusivity.", "Money and exclusivity"),
@@ -28,6 +216,13 @@ FLOWS = [
         ("Rights and Policy Checker", "Channels", "Mark rule changes and the releases at risk", "Compare the entries with the previous ones and list every change that affects a planned release: what changed, which release, what must be redone.", "Changes and affected releases.", "Rights and policy"),
         ("Release Critic", "Channels", "Challenge the channel entries", "Name the rules that rest on one source or on memory, those that may have changed, and which planned release each puts at risk. Say what would change the recommendation.", "Weak entries and the releases they put at risk.", "Challenge"),
         ("Publishing Product Owner", "Approval", "Approve the channel entries", "A person checks the sources and the QA verdict and accepts the entries or sends them back.", "Approved or reasons.", H)]),
+    ("W12", "Publishing", "generate", "Platform reach and support research", "The genre, the approved audience profile (A1) and channel rules (W2). Researches, for each product of the genre, which platforms publish it, which give it reach and which let the audience support it, and how big and how fit each is.", [
+        (lambda c: (c[0], "Channels") + c[2:])(CHECKING_STEP("Channel Rules Researcher", "platform reach and support")),
+        *report("Publishing platforms", "pubplatform", "Channel Rules Researcher", "Publishing platforms", stage="Channels", about="One report for the genre, with a section per product (novel, comics, film, game, audio, audiobook). Use the approved channel rules; do not repeat them."),
+        *report("Reach platforms", "reachplatform", "Channel Rules Researcher", "Reach platforms", stage="Channels", about="Social and discovery platforms. Use the audience profile's segments, age, place and habits as the measure of fit."),
+        *report("Support platforms", "supportplatform", "Channel Rules Researcher", "Support platforms", stage="Channels", about="Where the audience can pay the studio directly. Never suggest rewards for ratings."),
+        ("Release Critic", "Channels", "Challenge the platform reports", "Name the platforms recommended on one source or on memory, those whose reach figures are old, and the ones the audience profile does not support. Say what would change the order.", "Weak entries and what would change the recommendation.", "Challenge"),
+        ("Publishing Product Owner", "Approval", "Approve the platform reach and support", "A person reads the reports and the QA verdicts, takes the recommendation to the CEO in the Publishing chat, and records the CEO's answer here: approved, or the reasons it goes back.", "Approved with the CEO's answer, or reasons.", H)]),
     ("D2", "Audience", "generate", "Promotion and marketing research", "The product and genre (a division) and the approved direction.", [
         ("Campaign Planner", "Campaign", "Find which promotion formats work for this product", "List the promotion formats used for this product and genre (trailer, cover reveal, excerpt, panel reveal, devlog, behind the scenes) with what each costs to make and what happened for comparable works. " + SRC, "Formats with cost, results, sources and dates.", "Promotion formats"),
         ("Campaign Planner", "Campaign", "Find when and how often to post", "From comparable campaigns and each channel's guidance, say the launch phases, posting rhythm and best windows for this audience. Mark what is evidence and what is hypothesis.", "Phases and rhythm with evidence labels.", "Promotion formats"),

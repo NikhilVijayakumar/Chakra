@@ -28,19 +28,38 @@ def _json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def served(url: str) -> list[str]:
-    """The models a local server offers now; empty when it does not answer."""
+def _served_details(url: str) -> dict[str, dict]:
     try:
         with urllib.request.urlopen(f"{url}/models", timeout=3) as r:
-            return [m["id"] for m in json.loads(r.read()).get("data", []) if "embed" not in m["id"]]
+            models = {}
+            for model in json.loads(r.read()).get("data", []):
+                mid = model["id"]
+                limit = model.get("context_length") or (model.get("meta") or {}).get("n_ctx")
+                if "embed" not in mid:
+                    models[mid] = {
+                        "provider": model.get("owned_by"),
+                        "context": limit if isinstance(limit, int) and limit > 0 else None,
+                        "status": (model.get("status") or {}).get("value") if isinstance(model.get("status"), dict) else None,
+                    }
+            return models
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return []
+        return {}
+
+
+def served(url: str) -> list[str]:
+    """The models a local server offers now; empty when it does not answer."""
+    return list(_served_details(url))
 
 
 def local_model(url: str, wanted: str) -> str:
     """A server that holds one model (Strata) runs that one, whatever was asked; otherwise the one asked for."""
-    ids = served(url)
-    return ids[0] if len(ids) == 1 else wanted
+    return local_configuration(url, wanted)[0]
+
+
+def local_configuration(url: str, wanted: str) -> tuple[str, dict]:
+    models = _served_details(url)
+    mid = next(iter(models)) if len(models) == 1 else wanted
+    return mid, models.get(mid, {})
 
 
 def _opencode_model() -> str:

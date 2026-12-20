@@ -8,8 +8,10 @@ Operations (`knowledge file-*`): `list`, `save` (create, or replace with `replac
 
 from __future__ import annotations
 
+import os
 import re
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import knowdata, records, stores, studio
@@ -18,7 +20,46 @@ from .errors import ChakraError
 AREA = re.compile(r"data|common|private|roles/[a-z0-9-]+|employees/[A-Za-z0-9_-]+")
 SETTABLE = ("owner", "note", "tier", "app", "suite", "color", "division", "divisionColor", "divisionShape")  # headers a caller may set; `status` and `from` are the workflow's
 LIMIT = 500
+LOCK_WAIT = 10  # seconds a writer waits for another writer of the same store, then fails with `busy`
+LOCK_STALE = 30  # a lock this old was left by a process that died: it is taken over, so no writer holds a store for ever
 BODY = 100_000  # characters of one document
+
+
+@contextmanager
+def _write_lock(folder: Path):
+    """One writer at a time per store; reading takes no lock. The lock is a file made exclusively, so it works across processes (several apps, a script)."""
+    lock = folder / ".write.lock"
+    deadline = time.time() + LOCK_WAIT
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > LOCK_STALE:
+                    lock.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            if time.time() > deadline:
+                raise ChakraError("busy", "another app is writing this knowledge store: try again in a moment") from None
+            time.sleep(0.1)
+    try:
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _guarded(fn):
+    """A write operation of a store, under the store's write lock (the store is named by `store`, or is the first part of `id`)."""
+    def run(ctx, req: dict) -> dict:
+        name = str(req.get("store") or str(req.get("id") or "").removeprefix("company/").split("/")[0])
+        if not name:
+            return fn(ctx, req)
+        with _write_lock(knowdata._folder(ctx, name)):
+            return fn(ctx, req)
+    run.__name__, run.__doc__ = fn.__name__, fn.__doc__
+    return run
 
 
 def _author(req: dict) -> tuple[str, str]:
@@ -91,6 +132,7 @@ def file_list(ctx, req: dict) -> dict:
     return {"store": folder.name, "total": len(out), "files": out[:limit]}
 
 
+@_guarded
 def file_save(ctx, req: dict) -> dict:
     """`{store, area?, title, text, replace?, owner?, from?: [data titles], set?: {header: value}}`: put a document in its place (the area is `data` unless given). An existing document of that title
     is an error unless `replace` is set. Outside `data` it is written as a draft."""
@@ -122,6 +164,7 @@ def file_save(ctx, req: dict) -> dict:
     return {"id": f"{folder.name}/{area}/{file.name}", "replaced": existed}
 
 
+@_guarded
 def file_edit(ctx, req: dict) -> dict:
     """`{id, text?, patch?: [{find, replace}], set?: {header: value|null}, checked?: bool, reason?}`: change a document and nothing else. `text` replaces the body; `patch` changes text found exactly once;
     `set` writes or (with null) removes a header (`owner`, `note`, `app`, `suite`, `color`, `division`, `divisionColor`, `divisionShape`); `checked` marks that its owner has read it and found it right.
@@ -152,6 +195,7 @@ def file_edit(ctx, req: dict) -> dict:
     return {"id": f"{folder.name}/{area}/{file.name}", **_info(folder, area, file)}
 
 
+@_guarded
 def file_move(ctx, req: dict) -> dict:
     """`{id, to: {store?, area}, reason?}`: move a document to another area (data to common, say) or another store. Moved out of `data` it becomes a draft, so nothing becomes knowledge without being verified."""
     by, via = _author(req)
@@ -211,6 +255,7 @@ def file_share(ctx, req: dict) -> dict:
     return moved
 
 
+@_guarded
 def file_delete(ctx, req: dict) -> dict:
     """`{id, reason}`: remove a document. A reason is required; the text is kept under the store's `overrides/`."""
     by, via = _author(req)

@@ -13,12 +13,22 @@ import json
 import re
 import sqlite3
 import time
+from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import knowfiles, records, stores
 from .errors import ChakraError
 
-KINDS = ("index", "app", "division", "workflow", "step", "role", "skill", "task", "employee", "team", "product", "release", "concept", "tool", "decision", "memory")
+KINDS = ("index", "app", "division", "workflow", "step", "role", "skill", "task", "employee", "team", "product", "release", "term", "concept", "tool", "decision", "memory")
+ENTITY_VIEWS = {
+    "organization": ("app", "division", "team", "role", "employee", "product", "release"),
+    "delivery": ("workflow", "step", "task", "skill", "tool", "decision"),
+    "terminology": ("term", "concept", "memory"),
+    "semantic": ("term", "concept", "product", "workflow", "decision", "memory"),
+}
+TOPIC_KINDS = ("term", "concept", "product")
+TOPIC_LINKS = ("about", "applies_to", "defines", "describes", "explains", "related", "related_to", "uses", "part_of", "supports", "contradicts")
 TIERS = ("short", "normal", "deep")
 LINK = re.compile(r"^\s*([a-z_][a-z0-9_ -]{0,30})\s*>\s*([A-Za-z0-9._:-]{1,120})\s*$")
 ID = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,118}$")
@@ -52,11 +62,16 @@ def _db(folder: Path) -> sqlite3.Connection:
 
 def _parse(file: Path) -> dict:
     head, body = stores.front_matter(file.read_text(encoding="utf-8", errors="replace"))
+    try:
+        tracking = json.loads(str(head.get("tracking") or "{}"))
+    except ValueError:
+        tracking = {}
     links = [m.groups() for x in str(head.get("links") or "").split(";") if (m := LINK.match(x))]
     return {"id": file.stem, "title": str(head.get("title") or file.stem), "kind": str(head.get("kind") or "concept"), "level": int(re.sub(r"\D", "", str(head.get("level") or "1")) or 1),
             "parent": str(head.get("parent") or ""), "summary": str(head.get("summary") or ""), "tier": str(head.get("tier") or "normal"), "tags": str(head.get("tags") or ""),
             "app": str(head.get("app") or ""), "division": str(head.get("division") or ""), "owner": str(head.get("owner") or ""), "sources": str(head.get("sources") or ""),
-            "by": str(head.get("by") or ""), "updated": str(head.get("updated") or ""), "body": body, "links": links, "head": head}
+            "by": str(head.get("by") or ""), "updated": str(head.get("updated") or ""), "body": body, "links": links, "head": head,
+            "tracking": tracking if isinstance(tracking, dict) else {}}
 
 
 def sync(folder: Path) -> sqlite3.Connection:
@@ -78,7 +93,9 @@ def sync(folder: Path) -> sqlite3.Connection:
         db.execute("INSERT OR REPLACE INTO node VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (id_, n["title"], n["kind"], n["level"], n["parent"], n["summary"], n["tier"], n["tags"], n["app"], n["division"],
                    n["owner"], n["sources"], json.dumps(look), n["by"], n["updated"], len(n["body"]), m))
         db.executemany("INSERT OR IGNORE INTO link VALUES (?,?,?)", [(id_, rel.strip(), dst) for rel, dst in n["links"]])
-        db.execute("INSERT INTO fts (id, title, summary, body, tags) VALUES (?,?,?,?,?)", (id_, n["title"], n["summary"], n["body"], n["tags"]))
+        aliases = n["tracking"].get("aliases")
+        searchable = " ".join([n["tags"], id_, *(str(alias) for alias in aliases if alias)]) if isinstance(aliases, list) else n["tags"]
+        db.execute("INSERT INTO fts (id, title, summary, body, tags) VALUES (?,?,?,?,?)", (id_, n["title"], n["summary"], n["body"], searchable))
     db.commit()
     return db
 
@@ -86,6 +103,55 @@ def sync(folder: Path) -> sqlite3.Connection:
 def _card(r) -> dict:
     return {"id": r["id"], "title": r["title"], "kind": r["kind"], "level": r["level"], "parent": r["parent"], "summary": r["summary"], "tier": r["tier"], "tags": [x for x in r["tags"].split(",") if x.strip()],
             "app": r["app"], "division": r["division"], "owner": r["owner"], "look": json.loads(r["look"] or "{}"), "chars": r["chars"], "updated": r["updated"]}
+
+
+def recall_nodes(ctx, scope: list[Path], employee: dict, role: str, words: set[str], deep: bool) -> list:
+    """Read the same graph revisions seen by the inspector, using the employee's store view."""
+    if not scope or not words:
+        return []
+    store_ids = {p.name for p in scope}
+    runs = {r.get("story_id"): r for r in records.rows(ctx, "knowrun") if r.get("story_id") and r["store"] in store_ids and not r.get("dispatch")}
+    query = " OR ".join(f'"{word}"' for word in sorted(words)[:24])
+    out = []
+    for home in sorted({p.parent for p in scope}):
+        folder = home / "graph"
+        if not folder.is_dir():
+            continue
+        allowed = {p.name: p for p in scope if p.parent == home}
+        db = _db(folder) if (folder / "index.sqlite").is_file() else sync(folder)
+        try:
+            rows = db.execute("SELECT n.* FROM fts JOIN node n ON fts.id=n.id WHERE fts MATCH ? ORDER BY rank LIMIT 120", (query,)).fetchall()
+        finally:
+            db.close()
+        for row in rows:
+            if row["kind"] == "index" or (row["tier"] == "deep" and not deep):
+                continue
+            run = next((runs.get(src.removeprefix("story:")) for src in row["sources"].split(",") if src.startswith("story:")), None)
+            if not run:
+                continue
+            store = allowed.get(run["store"])
+            if not store or (row["app"] and row["app"] != employee["app"]):
+                continue
+            if run["kind"] in ("employee", "memory") and run.get("employee") != employee["id"]:
+                continue
+            if run["kind"] == "private":
+                if not stores.reads_private(store, role):
+                    continue
+            elif "all" not in stores.members(store) and role not in stores.members(store):
+                continue
+            path = folder / f"{row['id']}.md"
+            if not path.is_file():
+                continue
+            node = _parse(path)
+            body = node["body"] or node["summary"]
+            heading = f"{node['title']} {node['tags']} {' '.join(node['tracking'].get('aliases') or [])}".lower()
+            score = sum(3 * (word in heading) + (word in body.lower()) for word in words)
+            if body and score:
+                revision = sha256(json.dumps({"head": node["head"], "body": node["body"]}, sort_keys=True).encode()).hexdigest()
+                label = f"graph:{home.name}/{row['id']}@{revision[:12]} {node['title']}"
+                ref = {"company": run["app"], "store": run["store"], "nodeId": row["id"], "revision": revision, "work": node["tracking"].get("work", {})}
+                out.append(((score + 1, label, body), ref))
+    return out
 
 
 def _open(ctx, req: dict) -> tuple[Path, sqlite3.Connection]:
@@ -133,8 +199,10 @@ def save(ctx, req: dict) -> dict:
             raise ChakraError("validation_failed", f"link target '{to}' is not a node id")
         links.append(f"{rel}>{to}")
     tags = ",".join(str(t).strip() for t in (req.get("tags") or []) if str(t).strip()) if isinstance(req.get("tags"), list) else str(req.get("tags") or "")
+    existing = folder / f"{id_}.md"
+    tracking = _parse(existing)["tracking"] if existing.is_file() else {}
     put(folder, id_, title, kind, (up["level"] + 1) if up else 0, parent, str(req.get("summary") or ""), body, links, tier, tags, str(req.get("app") or ""), str(req.get("division") or ""),
-        str(req.get("owner") or ""), str(req.get("sources") or ""), by, via, keep_old=True)
+        str(req.get("owner") or ""), str(req.get("sources") or ""), by, via, keep_old=True, tracking=tracking)
     sync(folder)
     return {"id": id_}
 
@@ -163,20 +231,31 @@ def docs_index(folder: Path, db: sqlite3.Connection, store: str) -> str:
 
 
 def put(folder: Path, id_: str, title: str, kind: str, level: int, parent: str, summary: str, body: str, links: list[str], tier: str = "normal", tags: str = "", app: str = "", division: str = "",
-        owner: str = "", sources: str = "", by: str = "", via: str = "script", keep_old: bool = False) -> None:
+        owner: str = "", sources: str = "", by: str = "", via: str = "script", keep_old: bool = False, *, tracking: dict | None = None) -> None:
     """Write one node's file (the index is brought up to date by `sync`). `links` are `rel>id`."""
     file = folder / f"{id_}.md"
-    if keep_old and file.exists():  # the old text is kept
-        (folder / "overrides").mkdir(exist_ok=True)
-        (folder / "overrides" / f"{time.strftime('%Y%m%d-%H%M%S')}-{file.name}").write_text(file.read_text(encoding="utf-8"), encoding="utf-8")
     lines = [f"title: {title}", f"kind: {kind}", f"level: {level}", f"parent: {parent}", f"summary: {' '.join(summary.split())[:600]}", f"tier: {tier}", f"tags: {tags}", f"app: {app}",
              f"division: {division}", f"owner: {owner}", f"sources: {sources}", f"links: {'; '.join(links)}", f"by: {by}", f"via: {via}", f"updated: {time.strftime('%Y-%m-%d %H:%M')}"]
+    if tracking:
+        lines.append(f"tracking: {json.dumps(tracking, ensure_ascii=False)}")
     text = "---\n" + "\n".join(l.replace("\n", " ") for l in lines) + "\n---\n" + body.strip() + "\n"
     if file.is_file():  # unchanged apart from its time stamp: leave the file (and the index) alone, so a rebuild is quick
         old = file.read_text(encoding="utf-8", errors="replace")
         if re.sub(r"(?m)^updated: .*$", "", old) == re.sub(r"(?m)^updated: .*$", "", text):
             return
-    file.write_text(text, encoding="utf-8")
+        if keep_old:
+            overrides = folder / "overrides"
+            overrides.mkdir(exist_ok=True)
+            stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}"
+            (overrides / f"{stamp}-{file.name}").write_text(old, encoding="utf-8")
+    with NamedTemporaryFile(dir=folder, suffix=".tmp", mode="w", encoding="utf-8", delete=False) as pending:
+        temp = Path(pending.name)
+        try:
+            pending.write(text)
+            pending.close()
+            temp.replace(file)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def delete(ctx, req: dict) -> dict:
@@ -208,7 +287,7 @@ def get(ctx, req: dict) -> dict:
         at = db.execute("SELECT parent FROM node WHERE id=?", (at,)).fetchone()["parent"]
     node = _parse(folder / f"{id_}.md")
     title = lambda i: (db.execute("SELECT title, kind FROM node WHERE id=?", (i,)).fetchone() or {"title": i, "kind": ""})  # noqa: E731
-    return _card(row) | {"body": node["body"], "by": node["by"], "sources": [x for x in node["sources"].split(",") if x.strip()], "path": path,
+    return _card(row) | {"body": node["body"], "by": node["by"], "sources": [x for x in node["sources"].split(",") if x.strip()], "path": path, "tracking": node["tracking"],
                          "children": [_card(r) for r in db.execute("SELECT * FROM node WHERE parent=? ORDER BY kind, title", (id_,))],
                          "links": [{"rel": r["rel"], "to": r["dst"], "title": title(r["dst"])["title"], "missing": not db.execute("SELECT 1 FROM node WHERE id=?", (r["dst"],)).fetchone()}
                                    for r in db.execute("SELECT rel, dst FROM link WHERE src=? ORDER BY rel", (id_,))],
@@ -226,10 +305,45 @@ def tree(ctx, req: dict) -> dict:
 FILTERS = ("kind", "tier", "app", "division", "owner", "level", "parent")
 
 
+def _topics(db: sqlite3.Connection) -> dict:
+    """Group visible entities around named terms, concepts and products connected by semantic links."""
+    types = ",".join("?" for _ in ENTITY_VIEWS["semantic"])
+    verbs = ",".join("?" for _ in TOPIC_LINKS)
+    visible = {row["id"]: row for row in db.execute(f"SELECT id, kind, title FROM node WHERE kind IN ({types})", ENTITY_VIEWS["semantic"])}
+    scores: dict[str, dict[str, int]] = {}
+    anchors: set[str] = set()
+    for row in db.execute(f"SELECT src, rel, dst FROM link WHERE replace(replace(rel, ' ', '_'), '-', '_') IN ({verbs})", TOPIC_LINKS):
+        a, b = row["src"], row["dst"]
+        if a == b or a not in visible or b not in visible:
+            continue
+        for subject, topic, direction in ((a, b, 2), (b, a, 1)):
+            kind = visible[topic]["kind"]
+            if kind in TOPIC_KINDS:
+                weights = scores.setdefault(subject, {})
+                weights[topic] = weights.get(topic, 0) + direction * (len(TOPIC_KINDS) - TOPIC_KINDS.index(kind))
+                if direction == 2:
+                    anchors.add(topic)
+    groups = {}
+    for id_, candidates in scores.items():
+        # Prefer an outgoing topic and keep its anchor in the same group.
+        target = id_ if id_ in anchors else min(candidates, key=lambda key: (-candidates[key], key))
+        groups[id_] = {"id": target, "label": visible[target]["title"]}
+    for anchor in anchors:
+        groups[anchor] = {"id": anchor, "label": visible[anchor]["title"]}
+    return groups
+
+
 def search(ctx, req: dict) -> dict:
     """`{company, q?, kind?, tier?, app?, division?, owner?, level?, parent?, tag?, limit?}`: nodes matching the words (title, explanation, detail, tags) and every filter given. A list of cards; open one with `graph-get`."""
     _, db = _open(ctx, req)
     where, args = [], []
+    view = str(req.get("view") or "")
+    if view:
+        kinds = ENTITY_VIEWS.get(view)
+        if not kinds:
+            raise ChakraError("validation_failed", "unknown entity view")
+        where.append(f"n.kind IN ({','.join('?' for _ in kinds)})")
+        args.extend(kinds)
     for k in FILTERS:
         if req.get(k) not in (None, ""):
             where.append(f"n.{k}=?")
@@ -245,7 +359,8 @@ def search(ctx, req: dict) -> dict:
                           [match, *args, limit]).fetchall()
     else:
         rows = db.execute(f"SELECT n.*, '' AS hit FROM node n {'WHERE ' + ' AND '.join(where) if where else ''} ORDER BY n.level, n.title LIMIT ?", [*args, limit]).fetchall()
-    return {"nodes": [_card(r) | {"hit": r["hit"]} for r in rows]}
+    topics = _topics(db) if view == "semantic" else {}
+    return {"nodes": [_card(r) | {"hit": r["hit"], "topic": topics.get(r["id"])} for r in rows]}
 
 
 def map_(ctx, req: dict) -> dict:
@@ -255,6 +370,12 @@ def map_(ctx, req: dict) -> dict:
     start = str(req.get("id") or "")
     hops = max(1, min(int(req.get("hops") or 1), 3))
     only = str(req.get("kind") or "")
+    view = str(req.get("view") or "")
+    kinds = ENTITY_VIEWS.get(view, ())
+    if view and not kinds:
+        raise ChakraError("validation_failed", "unknown entity view")
+    allowed = {r[0] for r in db.execute(f"SELECT id FROM node WHERE kind IN ({','.join('?' for _ in kinds)})", kinds)} if kinds else None
+    limit = 40 if allowed is not None else 150
     seen: dict[str, int] = {}
     edges: dict[tuple[str, str, str], None] = {}
     frontier = [start] if start else [r["id"] for r in db.execute("SELECT id FROM node WHERE parent=''")] + [r["id"] for r in db.execute("SELECT id FROM node WHERE parent IN (SELECT id FROM node WHERE parent='')")]
@@ -270,16 +391,18 @@ def map_(ctx, req: dict) -> dict:
                 if r["parent"]:
                     edges[(r["parent"], r["id"], "contains")] = None
                     nxt += [x for x in (r["parent"], r["id"]) if x not in seen]
-        for x in nxt:
-            if len(seen) < 150:
-                seen.setdefault(x, depth)
-        frontier = [x for x in dict.fromkeys(nxt) if x in seen]
+        frontier = []
+        for x in sorted(set(nxt)):
+            if len(seen) < limit and x not in seen and (allowed is None or x in allowed):
+                seen[x] = depth
+                frontier.append(x)
     if not start:
         for r in db.execute("SELECT id, parent FROM node WHERE parent!=''"):
             if r["id"] in seen and r["parent"] in seen:
                 edges[(r["parent"], r["id"], "contains")] = None
     cards = {r["id"]: _card(r) for r in db.execute(f"SELECT * FROM node WHERE id IN ({','.join('?' * len(seen))})", list(seen))} if seen else {}
-    nodes = [c | {"hops": seen[i]} for i, c in cards.items() if not only or c["kind"] == only or seen[i] == 0]
+    topics = _topics(db) if view == "semantic" else {}
+    nodes = [c | {"hops": seen[i], "topic": topics.get(i)} for i, c in cards.items() if not only or c["kind"] == only or seen[i] == 0]
     keep = {n["id"] for n in nodes}
     return {"nodes": nodes, "edges": [{"from": a, "to": b, "kind": k} for (a, b, k) in edges if a in keep and b in keep], "centre": start}
 

@@ -265,6 +265,11 @@ def item_save(ctx, req: dict) -> dict:
         rec["epic_id"] = studio._t(req, "epicId")
         if rec["epic_id"]:
             rec["milestone_id"] = p.need("Epics", rec["epic_id"], "epic")["milestone_id"]
+    if "leadId" in req:
+        lead = studio._t(req, "leadId")
+        if lead and not any(row["employee_id"] == lead and row["status"] == "active" for row in p.pm):
+            raise ChakraError("validation_failed", "the story lead must be an active project member")
+        rec["lead_id"] = lead
     if rec["status"] == "done" and req.get("status") and req.get("itemId"):
         _verified(ctx, p, req, rec["id"])
     p.put("Items", rec)

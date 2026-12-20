@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import date, timedelta
 
-from . import appfeatures, brainstorming, dhi, story, studio, studioprojects, vfs, workflows
+from . import agents, appfeatures, brainstorming, dhi, story, studio, studioprojects, vfs, workflows
 from .errors import ChakraError
 
 APPS = ("naradasutra", "kathasutra", "chitrakathasutra", "vani", "dhi")  # who may ask (and the CLI on this machine)
@@ -68,11 +68,20 @@ def _need_reader(sctx, req: dict) -> None:
 
 
 def _divisions(sctx, actor: str) -> list[dict]:
-    """Dhi's product divisions the person may see: names and status only, nothing else of Dhi's."""
+    """Dhi's product divisions the person may see: names, status and whether the product is published, nothing else of Dhi's."""
     base = dataclasses.replace(sctx, db=sctx.cdb, cdb=None)
     mine = dhi.allowed(base, actor)
     companies = {c["id"]: c["name"] for c in dhi.rows(base, "companies")}
-    found = [{"id": r["id"], "company": companies.get(r.get("company", ""), ""), "product": r.get("product", ""), "division": r.get("division", ""), "status": r.get("status", "")}
+    switch = {(r.get("company"), r.get("product")): r.get("publishing") for r in dhi.rows(base, "portfolio")}
+
+    def publishing(r: dict) -> bool:
+        """The rule of Dhi's Products screen: a product is published unless switched off, plot and software only when switched on; a division can switch itself off."""
+        on = switch.get((r.get("company"), r.get("product")))
+        listed = on == "yes" if r.get("product") == PLOT or r.get("company") == "CO002" else on != "no"
+        return listed and r.get("publishing") != "no"
+
+    found = [{"id": r["id"], "company": companies.get(r.get("company", ""), ""), "product": r.get("product", ""), "division": r.get("division", ""), "status": r.get("status", ""),
+              "publishing": publishing(r)}
              for r in dhi.rows(base, "divisions") if r.get("company") in mine]
     return sorted(found, key=lambda d: d["product"] != PLOT)  # plot first
 
@@ -103,6 +112,13 @@ def divisions(ctx, req: dict) -> dict:
     for d in items:
         d["due"] = [k for k in KINDS if not d[k] or d[k]["expired"]]
     return {"items": items}
+
+
+def ceo(ctx, req: dict) -> dict:
+    """Dhi's CEO, for the apps' chats: who to ask when a decision is the company's."""
+    sctx, _ = _open(ctx, req)
+    e = agents.ceo(sctx)
+    return {"id": e["id"], "name": e["name"]}
 
 
 def decision_save(ctx, req: dict) -> dict:
@@ -236,7 +252,7 @@ def research_start(ctx, req: dict) -> dict:
     sctx, actor = _open(ctx, req)
     division = _division(sctx, actor, req.get("divisionId"))
     once, writing = req.get("type"), req.get("type") == DIRECTION
-    if once and not writing and (once not in ONCE or division["product"] == PLOT):
+    if once and not writing and (once not in ONCE or not division["publishing"]):
         raise ChakraError("validation_failed", "type is platform, channels or direction, for a product that is published")
     if writing:
         once = None
@@ -359,6 +375,6 @@ def research_share(ctx, req: dict) -> dict:
     return {"path": saved["path"], "version": saved["version"], "taskId": task["id"]}
 
 
-COMMANDS = {("insight", "divisions"): divisions, ("insight", "decision-save"): decision_save, ("insight", "decision-list"): decision_list, ("insight", "readiness"): readiness,
+COMMANDS = {("insight", "divisions"): divisions, ("insight", "ceo"): ceo, ("insight", "decision-save"): decision_save, ("insight", "decision-list"): decision_list, ("insight", "readiness"): readiness,
             ("insight", "source-projects"): source_projects, ("insight", "source-read"): source_read, ("insight", "research-start"): research_start, ("insight", "research-list"): research_list,
             ("insight", "research-share"): research_share}

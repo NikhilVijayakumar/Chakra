@@ -16,11 +16,12 @@ from chakra_backend.cli import default_context  # noqa: E402
 APP, SOURCE, NAME = "naradasutra", "narada-publishing", "Naradasutra"
 DIRECTORS = (("Production Head", "Coordinate delivery across all products with their section heads and confirm each final product is ready to hand over."),)
 # task titles that may search the web when run on claude or codex
-WEB = {"Research audience and comparable works", "Collect each channel's current rules", "Choose the support services"}
+WEB = {"Research audience and comparable works", "Collect each channel's current rules", "Choose the support services", "Research the protagonist the audience wants", "Research the antagonist and the crime or pressure", "Research action, tone and endings", "Research looks, period and setting", "Research the target audience and where it lives"}
 GENRES = ("Action-crime thriller", "Psychological thriller", "Romantic drama", "Romantic thriller")
 HUMAN, QA = True, "Quality assurance"
 DROPPED = ("D1", "D4", "W1")  # plan and creative-direction creation is not a workflow: that data is already set (W1 became R1, research only)
 OFF = ("W11",)  # defined, switched off until a budget exists (paid advertising)
+CODE_STEPS = {"Collect sources: ": "sources_collect", "Read sources: ": "sources_read", "Check sources: ": "sources_check"}  # plain code: see researchsteps.py in Chakra
 CHECKING = ("Verifier", "Critic", "Reviewer", "Checker", "Operator")  # roles that check or are people: their steps get no QA specialist of their own
 REVIEW_OUT = "JSON review: a score from 0 to 10, strengths, and a list of problems each with the taskId, what is wrong and one concrete fix."
 OK = "Complete, uses only the given input and sourced facts; unknowns are said to be unknown; nothing invented."
@@ -60,11 +61,16 @@ SKILLS = {
                 "Use only the metrics given. A missing value is unavailable, not zero. Keep platforms apart and compare equal ages (24 hours, 7 days, 30 days). Keep observation, hypothesis and recommendation separate. Never change story canon; propose notes for a person to accept."),
     "live": ("Check a live release", "Compare what is live with what was approved.",
              "Open every recorded address. Compare files, title, copy, price, visibility, rating and AI disclosure with the approval. Say matches or differs and what differs. An unsure outcome is NEEDS_REVIEW, never a blind retry."),
+    "cite": ("Cite every claim", "Every factual claim carries a numbered source so a person can confirm it is not invented.",
+             "Cite each factual claim [n] and end the section with the numbered list: title, address, date read, the supporting line. A claim without a source is 'unverified', never fact. Never invent a source, quote or figure."),
+    "template": ("Write by template", "Write one section of a report from its outline.",
+                 "Use the outline's headings and subsections exactly. Write only the section you were given; other steps write the others. Keep what the genre changes inside the subsections."),
     "decide": ("Decide go, change or stop", "An owner's decision from the evidence and the QA verdict.",
                "Read the QA verdict and the open problems first. Decide go, change or stop and give the reason in one paragraph, naming the evidence and what you accept as a hypothesis. Send back anything unsourced. You decide; you do not research."),
 }
 ROLE_SKILLS = {
-    "Audience Research Analyst": ["audience", "ledger"], "Audience Analyst": ["audience", "ledger"], "Comparables Analyst": ["audience", "ledger"], "Trend Analyst": ["audience", "ledger"],
+    "Audience Research Analyst": ["audience", "ledger", "cite", "template"], "Genre Knowledge Researcher": ["audience", "ledger", "cite", "template"], "Character Researcher": ["audience", "ledger", "cite", "template"],
+    "Report Editor": ["ledger", "template"], "Content Rules Researcher": ["rights", "ledger", "cite", "template"], "Product Knowledge Researcher": ["audience", "ledger", "cite", "template"], "Knowledge Auditor": ["verify", "challenge", "ledger", "template"], "Audience Analyst": ["audience", "ledger"], "Comparables Analyst": ["audience", "ledger"], "Trend Analyst": ["audience", "ledger"],
     "Revenue Analyst": ["money", "ledger"], "Format Analyst": ["ledger"], "Rights Analyst": ["rights", "ledger"], "Rights and Policy Checker": ["rights"],
     "Platform Specialist": ["platform", "ledger"], "Channel Rules Researcher": ["platform", "ledger"], "Source Verifier": ["verify"], "Rules Verifier": ["verify"],
     "Critical Reviewer": ["challenge"], "Release Critic": ["challenge"], "Research Lead": ["ledger", "verify"],
@@ -106,10 +112,21 @@ CHANNELS = """Roles: primary (the work lives there), reach (people find it), sup
 # section -> (head's duty, stages, roles as (name, level, department, duty))
 SECTIONS = {
     "Direction": ("Keep every genre's marketing direction sourced, dated and consistent.",
-                  ("Evidence", "Direction", "Approval"),
+                  ("Plan", "Evidence", "Direction", "Approval"),
                   [("Direction Product Owner", "owner", "Strategy", "Own one genre's marketing direction for every product."),
                    ("Creative Strategist", "lead", "Strategy", "Write the audience, promise, hook, do and don't of a genre and product."),
-                   ("Audience Research Analyst", "specialist", "Strategy", "Collect dated evidence on audiences and comparable works.")]),
+                   ("Audience Research Analyst", "specialist", "Strategy", "Collect dated evidence on audiences and comparable works."),
+                   ("Research Lead", "lead", "Research", "Lead the genre research: keep every report to its template, every claim cited, and review each stage before QA."),
+                   ("Genre Knowledge Researcher", "specialist", "Research", "Research what a genre is made of: its terms, its types of crime, pressure or relationship, its tropes and what is accurate, each cited."),
+                   ("Character Researcher", "specialist", "Research", "Research what the lead, the villain, the supporting cast and the emotional shape of a genre's plot can be: traits, skills, moral complexity, scale, weapons, graphs; each cited."),
+                   ("Knowledge Auditor", "specialist", "Research", "Audit the stored knowledge of a genre or product: age, sources, gaps and contradictions, and plan its renewal. You do not rewrite it."),
+                   ("Product Knowledge Researcher", "specialist", "Research", "Research what a product (novel, comics, film, game, music, audiobook) is and how it is made, each claim cited."),
+                   ("Content Rules Researcher", "specialist", "Research", "Research what the audience, platforms, advertising code and law do not allow, as filter lists of topics and words, each cited and dated."),
+                   ("Source Verifier", "specialist", "Research", "Re-open every source a report cites and say whether it supports the claim. You did not write the reports."),
+                   ("Report Editor", "specialist", "Research", "Join the sections of a report in the template's order with one source list and mark what the source check could not confirm; never rewrite a section."),
+                   ("Scrum Master", "lead", "Delivery", "Run the planning of a research project with the team leads: stories, tasks and blockers."),
+                   ("Project Manager", "specialist", "Delivery", "Plan the epics and stories of a research project and the order the data needs."),
+                   ("Requirements Analyst", "specialist", "Delivery", "Write what each story must contain so a person can check it.")]),
     "Publishing": ("Keep every release rights-clean, within platform rules and approved by a person.",
                    ("Intake", "Channels", "Release plan", "Assets", "Publish", "Approval"),
                    [("Publishing Product Owner", "owner", "Planning", "Own one genre's releases and approve them."),
@@ -121,6 +138,8 @@ SECTIONS = {
                     ("Release Operator", "specialist", "Production", "A person who uploads, checks the result is live and records the address."),
                     ("Rules Verifier", "specialist", "Planning", "Re-open each channel rule's official page and say whether it supports the entry. You did not write the entries."),
                     ("Release Critic", "specialist", "Planning", "Challenge a plan: conflicts, unverified rules, dates, price and what can go wrong; name what must change."),
+                    ("Source Verifier", "specialist", "Planning", "Re-open every source a report cites and say whether it supports the claim. You did not write the reports."),
+                    ("Report Editor", "specialist", "Planning", "Join the sections of a report in the template's order with one source list and mark what the source check could not confirm; never rewrite a section."),
                     ("Live Checker", "specialist", "Production", "After a person publishes, check each destination shows what was approved: files, copy, price, visibility, rating.")]),
     "Audience": ("Keep campaigns honest, deliverable and measured.",
                  ("Campaign", "Support", "Insights", "Approval"),
@@ -131,7 +150,7 @@ SECTIONS = {
                   ("Insights Analyst", "specialist", "Insights", "Compare dated metrics with the goal and state lessons as hypotheses.")]),
 }
 
-from narada_flows import FLOWS  # noqa: E402  the workflows: (id, section, kind, name, input, steps)
+from narada_flows import AFTER, FLOWS, STANDALONE  # noqa: E402  the workflows: (id, section, kind, name, input, steps)
 
 
 def direction(section: str, stage: str, genre: str) -> str:
@@ -175,14 +194,16 @@ def seed(ctx) -> dict:
     def role(name, section, department, level, duty):
         rid = upsert("role_templates", "role_template", {
             "name": name, "app": APP, "section": section, "department": department, "level": level, "responsibility": duty,
-            "goalTemplate": duty[:-1] + ("." if level == "head" else " for {genre} works."), "skillIds": skills_of(name), "source": SOURCE}, app=APP, name=name)["id"]
+            "goalTemplate": duty[:-1] + ("." if level == "head" else " for {genre} works."), "skillIds": skills_of(name), "source": SOURCE}, app=APP, section=section, name=name)["id"]
         held[rid] = skills_of(name)
         return rid
 
     def task(role_id, title, stage_id, objective, out, kind="", runtimes=(), reviews=(), inp="The project input and the earlier steps' output."):
+        code = next((k for p, k in CODE_STEPS.items() if title.startswith(p)), "")  # collecting, reading and checking sources is plain code with no model of its own
+        kind, runtimes = code or kind, ["deterministic"] if code else runtimes
         return upsert("task_templates", "task_template", {
             "roleTemplateId": role_id, "title": title, "stage": [stage_id], "objective": objective, "inputSpec": inp, "outputSchema": out, "acceptance": OK,
-            "tools": ["web"] if title in WEB else [], "kind": kind, "runtimes": list(runtimes), "reviews": list(reviews), "skillIds": held.get(role_id) or [skill["id"]], "source": SOURCE}, role_template_id=role_id, title=title)["id"]
+            "tools": ["web"] if title in WEB or title.startswith(("Section: ", "Verify sources: ")) else [], "kind": kind, "runtimes": list(runtimes), "reviews": list(reviews), "skillIds": held.get(role_id) or [skill["id"]], "source": SOURCE}, role_template_id=role_id, title=title)["id"]
 
     for name, duty in DIRECTORS:
         role(name, "App", "App", "director", duty)
@@ -213,11 +234,13 @@ def seed(ctx) -> dict:
                 for role_name, _, title, objective, out, *extra in group:
                     gate = [add(task(ids[role_name], title, sid, objective, out, runtimes=["human"]), gate)]
                 continue
-            makers, prev = [], list(gate)
+            makers, prev, read_key = [], list(gate), ""
             for role_name, _, title, objective, out, *extra in group:  # extra: True = a person does it; a text = the aspect (default: the role) whose QA specialist checks it
                 human = any(x is True for x in extra)
                 tid = task(ids[role_name], title, sid, objective, out, runtimes=["human"] if human else [])
-                key = add(tid, prev)
+                key = add(tid, prev + ([read_key] if read_key and title.startswith(("Section: ", "Assemble: ")) and read_key not in prev else []))  # the writers read the notes themselves
+                if title.startswith("Read sources: "):
+                    read_key = key
                 makers.append((role_name, tid, key, title, human, next((x for x in extra if isinstance(x, str)), role_name)))
                 prev = [key]
             # the lead of the makers' department reviews the stage's work
@@ -254,7 +277,7 @@ def seed(ctx) -> dict:
             gate = [signed]
         full = f"{fid} {name}"
         req = {"name": full, "app": APP, "section": section, "kind": kind, "steps": out_steps, "inputSpec": inp, "description": f"{name}. Each stage: the specialists, the lead's review, the QA specialist of each aspect "
-               "(measure, genre benchmark, in-depth review), the QA lead's sign-off; then a person decides. A person does every step that publishes, spends, generates or approves."}
+               "(measure, genre benchmark, in-depth review), the QA lead's sign-off; then a person decides. A person does every step that publishes, spends, generates or approves." + (f" After: {', '.join(AFTER[fid])}." if AFTER.get(fid) else "") + (" Standalone." if fid in STANDALONE else "")}
         rows = studio._rows(ctx, "workflows", app=APP, name=full)
         old = next((w for w in rows if w["status"] == "active"), None) or next(iter(rows), None)
         if fid in OFF:
@@ -270,6 +293,8 @@ def seed(ctx) -> dict:
     # workflows that were made and are not wanted any more are switched off; QA specialists no workflow uses any more are retired with their tasks and people (kept for history)
     for w in studio._rows(ctx, "workflows", app=APP):
         if w["status"] == "active" and w["name"].split(" ", 1)[0] in DROPPED:
+            workflows.workflow_update(ctx, {"workflowId": w["id"], "status": "inactive"})
+        elif w["status"] == "active" and w["name"].split(" ", 1)[0] in {f[0] for f in FLOWS} and w["name"] not in {f"{f[0]} {f[3]}" for f in FLOWS}:  # a flow that was renamed: the old one is switched off
             workflows.workflow_update(ctx, {"workflowId": w["id"], "status": "inactive"})
     used = {i for d in specialists.values() for i in d.values()}
     for r in studio._rows(ctx, "role_templates", app=APP):

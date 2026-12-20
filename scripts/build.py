@@ -268,6 +268,15 @@ def build_cli(out: Path, onefile: bool) -> Path:
 
     exe = "chakra.exe" if WIN else "chakra"
     built = be / "dist" / (exe if onefile else "chakra")
+    return install_cli(out, built)
+
+
+def install_cli(out: Path, built: Path) -> Path:
+    """Install an already compiled CLI, including after an interrupted installation."""
+    exe = "chakra.exe" if WIN else "chakra"
+    binary = built / exe if built.is_dir() else built
+    if not binary.is_file():
+        raise RuntimeError(f"compiled CLI is missing: {binary}")
     dest = out / CLI_BUILD
     if dest.is_symlink() or (hasattr(dest, "is_junction") and dest.is_junction()):
         raise RuntimeError(f"refusing to replace linked build folder: {dest}")
@@ -365,7 +374,7 @@ def folder_of(name: str) -> str:
     return re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
 
 
-def build_one(app: dict, variant: str, env: str, fresh: bool) -> dict | None:
+def build_one(app: dict, variant: str, env: str, fresh: bool, library: Path | None = None) -> dict | None:
     """One app of a variant, built or taken from the cache: the app's entry with its `staged` folder. None when it cannot be built here."""
     name = str(app.get("name", "")).strip()
     script = Path(str(app.get("script", "")))
@@ -383,13 +392,17 @@ def build_one(app: dict, variant: str, env: str, fresh: bool) -> dict | None:
     entry = str(app.get("entry") or "index.html")
     own = [script.parent.parent] if script.resolve().is_relative_to(ROOT) else None  # an app that lives in Chakra
     others = [cache_dir(v) for v in variants() if v != variant]
-    stage = cached_build(folder_of(name), script, cwd, env, entry, cache_dir(variant), others, run, fresh=fresh, folders=own, label=name)
     pkg = next((d / "package.json" for d in (cwd, cwd.parent) if (d / "package.json").is_file()), None)
-    version = app.get("version") or (json.loads(pkg.read_text("utf-8")).get("version", "") if pkg else "")
+    package = json.loads(pkg.read_text("utf-8")) if pkg else {}
+    dependencies = package.get("dependencies") or {}
+    local_ui = library if str(dependencies.get("@nikhilvijayakumar/chakra-ui", "")).startswith("file:") else None
+    stage = cached_build(folder_of(name), script, cwd, env, entry, cache_dir(variant), others, run, fresh=fresh, folders=own, label=name,
+                         extra_env={"CHAKRA_UI_TARBALL": str(local_ui.resolve())} if local_ui else None, inputs=(local_ui,) if local_ui else ())
+    version = app.get("version") or package.get("version", "")
     return {**app, "name": name, "entry": entry, "version": version, "staged": stage}
 
 
-def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) -> dict[str, Path]:
+def build_apps(out: Path, variant: str, env: str, app_names: str | None = None, library: Path | None = None) -> dict[str, Path]:
     """Build each app of the variant with its own script, `<script> --env <env> --out <folder>` run in the app's cwd
     (so an Electron app can use its own CLI inside it), several at a time, then post-process here: check the entry, copy the
     result into <out>/apps/<variant>/<folder>/ and write its manifest and the variant's variant.json. `app_names` builds only
@@ -406,7 +419,7 @@ def build_apps(out: Path, variant: str, env: str, app_names: str | None = None) 
     done: dict[str, Path] = {}
     fresh = bool(picked) or os.environ.get("CHAKRA_BUILD_FRESH") == "1"
     with ThreadPoolExecutor(max_workers=max(1, int(os.environ.get("CHAKRA_BUILD_JOBS") or 4))) as pool:
-        built = list(pool.map(lambda x: build_one(x, variant, env, fresh), wanted_apps))
+        built = list(pool.map(lambda x: build_one(x, variant, env, fresh, library), wanted_apps))
     for app in filter(None, built):
         name, entry, staging, version = app["name"], app["entry"], app["staged"], app["version"]
         folder = folder_of(name)
@@ -661,7 +674,11 @@ def main() -> int:
     if a.apps or both:
         apps_out = dev_dir(a.out) if dev else out_dir("CLI", a.out)
         apps_out.mkdir(parents=True, exist_ok=True)
-        installed = {f"{v}/{n}": p for v in units for n, p in build_apps(apps_out, v, a.env or ("dev" if dev else "pro"), a.app).items()}
+        library = made.get("library tarball")
+        if not library:
+            lib_dir = dev_dir(a.out) if dev else out_dir("LIB", a.out)
+            library = max(lib_dir.glob("nikhilvijayakumar-chakra-ui-*.tgz"), key=lambda p: p.stat().st_mtime, default=None)
+        installed = {f"{v}/{n}": p for v in units for n, p in build_apps(apps_out, v, a.env or ("dev" if dev else "pro"), a.app, library).items()}
         if a.app:
             missing = {n.strip().lower() for n in a.app.split(",")} - {k.split("/")[1] for k in installed}
             if missing:

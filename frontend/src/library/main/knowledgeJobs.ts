@@ -17,6 +17,7 @@ export interface Job {
   total: number
   done: number
   current: string
+  phase: string
   failed: string[]
   at: number
 }
@@ -33,19 +34,24 @@ const work = async (cli: string, who: Record<string, unknown>, steps: JobStep[],
     for (const s of steps) {
       if (stopping) break
       j.current = s.title
+      j.phase = ''
       let runId = s.runId
+      let dispatch = false
       if (s.start) {
         const made = await runCli(cli, 'knowledge', s.start.command, { ...s.start.payload, ...who }, 180_000, true)
         if (!made.ok) j.failed.push(`${s.title}: ${made.error.message}`)
         else runId = (made.data as { run?: { id?: string } } | undefined)?.run?.id
       }
-      for (let i = 0; runId && i < PRESSES && !stopping; i++) {
+      for (let i = 0; runId && (i < PRESSES || dispatch) && !stopping; i++) {
         const r = await runCli(cli, 'knowledge', 'flow-run', { ...who, runId }, 900_000, true)
         if (!r.ok) {
           j.failed.push(`${s.title}: ${r.error.message}`)
           break
         }
-        const run = (r.data as { run?: { status?: string; note?: string } } | undefined)?.run
+        const run = (r.data as { run?: { id?: string; phase?: string; status?: string; note?: string; dispatch?: boolean } } | undefined)?.run
+        runId = run?.id || runId
+        dispatch = !!run?.dispatch
+        j.phase = run?.phase ?? ''
         if (run?.status === 'ready' || run?.status === 'running') continue
         if (run?.status !== 'live') j.failed.push(`${s.title}: ${run?.status ?? 'no answer'}${run?.note ? ` (${run.note})` : ''}`)
         break
@@ -57,6 +63,7 @@ const work = async (cli: string, who: Record<string, unknown>, steps: JobStep[],
   }
   j.state = stopping ? 'stopped' : 'done'
   j.current = ''
+  j.phase = ''
 }
 
 /** `knowledge.jobStart {label, steps}`, `knowledge.jobStatus`, `knowledge.jobStop`: one job at a time. */
@@ -73,7 +80,7 @@ export const knowledgeJob = (op: string, cli: string, body: Record<string, unkno
   if (!steps.length) return fail('invalid_request', 'there is nothing to run')
   const who = Object.fromEntries(['appId', 'actorId'].filter((k) => k in body).map((k) => [k, body[k]])) // decided by the host, never by the page
   stopping = false
-  job = { id: String(Date.now()), label: String(body.label ?? 'Knowledge'), state: 'running', total: steps.length, done: 0, current: '', failed: [], at: Date.now() }
+  job = { id: String(Date.now()), label: String(body.label ?? 'Knowledge'), state: 'running', total: steps.length, done: 0, current: '', phase: '', failed: [], at: Date.now() }
   void work(cli, who, steps, job)
   return ok({ job })
 }

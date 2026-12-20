@@ -16,17 +16,49 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, audittrail, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
 DEFAULT_URL = "http://127.0.0.1:47831/v1"  # Strata, which holds one model
 
 
+def _stream_reply(response) -> dict:
+    content, event = [], []
+    model, finish, usage = "", "", {}
+    for line in response:
+        line = line.rstrip(b"\r\n")
+        if line.startswith(b"data:"):
+            event.append(line[5:].lstrip(b" "))
+        if line or not event:
+            continue
+        data = b"\n".join(event)
+        event.clear()
+        if data == b"[DONE]":
+            break
+        chunk = json.loads(data)
+        if chunk.get("error"):
+            raise ChakraError("runtime_error", f"the local model stream failed: {str(chunk['error'])[:300]}")
+        model = chunk.get("model") or model
+        usage = chunk.get("usage") or usage
+        choices = chunk.get("choices") or []
+        if choices:
+            choice = choices[0]
+            if delta := (choice.get("delta") or {}).get("content"):
+                content.append(delta)
+            finish = choice.get("finish_reason") or finish
+    if not finish:
+        raise ChakraError("runtime_error", "the local model stream ended before the reply was complete")
+    return {"model": model, "usage": usage,
+            "choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}]}
+
+
 def _post(url: str, body: dict, timeout: float) -> dict:
     req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
+            if r.headers.get_content_type() == "text/event-stream":
+                return _stream_reply(r)
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:300]
@@ -115,9 +147,11 @@ def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
         product = _vani(ctx, p, task, me | {"variables": req.get("variables")})
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
     t0 = time.monotonic()
-    from . import knowgraphaudit  # here, not at the top: it needs what this module's importers load first
+    from . import knowgraphaudit, knowlegacy  # here, not at the top: they need what this module's importers load first
 
-    code_steps = {"knowledge_write": knowflow.write_report, **knowgraphaudit.CODE}
+    code_steps = {"knowledge_write": knowflow.write_report, "knowledge_migrate": knowlegacy.report, **knowgraphaudit.CODE, **researchsteps.CODE}
+    if task.get("kind") in researchsteps.CODE:  # a research step reads with the harness and model this run was started with
+        me = me | {"_run": {k: req.get(k) for k in ("harness", "model", "baseUrl")}}
     write = task.get("kind") in code_steps  # a code step of a knowledge story (the nodes added to the graph, an audit's analysis, fix or close), done as this task, by this employee
     report = (code_steps[task["kind"]](ctx, p, task, me) if write else
               product | {"score": 100, "failures": 0, "checked": 1, "failed": []} if code else hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me))
@@ -159,12 +193,19 @@ def run_task(ctx, req: dict) -> dict:
         raise ChakraError("validation_failed", f"task {task['id']} may only run on {', '.join(runtimes)}")
     model = studio._t(req, "model") or ((task.get("model") or str(ctx.settings.get("lmstudio_model") or "")) if rt == RUNTIME else "")
     base = str(req.get("baseUrl") or ctx.settings.get("lmstudio_url") or DEFAULT_URL).rstrip("/")
+    extraction = task.get("kind") == "knowledge_extract"
+    brief_req = dict(req)
+    model_info = {}
     if rt == RUNTIME:
-        model = modellist.local_model(base, model)
+        model, model_info = modellist.local_configuration(base, model)
         if not model:
             raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering or holds several (name one, or set lmstudio_model)")
+        if model_info.get("context"):
+            brief_req["contextTokens"] = model_info["context"]
+    if rt == "agy":
+        brief_req["transportChars"] = harness.MAX_ARG - 2_000
     timeout = float(ctx.settings.get("lmstudio_timeout") or 900)
-    brief = briefs.build(ctx, p, task, req, resolve_private=True)
+    brief = briefs.build(ctx, p, task, brief_req, resolve_private=True, full_source_window=rt == RUNTIME and extraction)
     emp_app = next((e["app"] for e in studio._rows(ctx, "virtual_employees") if e["id"] == task["assignee_id"]), "")
     private = brief.pop("privateInputs")
     if private:
@@ -194,11 +235,16 @@ def run_task(ctx, req: dict) -> dict:
     began = time.strftime("%Y-%m-%dT%H:%M:%S")
     path = f"{task['id']}/{_slug(task['title'])}.{'json' if fmt or re.search(r'json', brief['schema'], re.I) else 'md'}"
     temperature = float(req.get("temperature", 0.3))
+    strata = model_info.get("provider") == "strata"
+    cold_start = None
+    if rt == RUNTIME and not session_run:
+        status = model_info.get("status")
+        cold_start = (status != "loaded" if status else None) if strata else _cold(base, model)
     log: dict = {"taskId": task["id"], "title": task["title"], "taskTemplateId": brief["taskTemplateId"], "employee": brief["employee"], "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                 "runtime": rt, "model": model, "endpoint": base if rt == RUNTIME else "", "temperature": temperature, "timeoutS": timeout, "structuredOutput": bool(fmt),
+                 "runtime": rt, "provider": model_info.get("provider"), "model": model, "endpoint": base if rt == RUNTIME else "", "temperature": temperature, "timeoutS": timeout, "structuredOutput": bool(fmt),
                  "skills": brief["skills"], "sections": brief["sections"], "contextTokens": brief["contextTokens"], "answerTokens": brief["answerTokens"],
-                 "tokensEstimate": brief["tokensEstimate"], "promptVersion": brief["promptVersion"], "warnings": list(brief["warnings"]),
-                 "system": redact(brief["system"]), "user": redact(brief["user"]), "attempts": [], "outputRef": path, "coldStart": _cold(base, model) if rt == RUNTIME and not session_run else None}
+                 "tokensEstimate": brief["tokensEstimate"], "promptVersion": brief["promptVersion"], "warnings": list(brief["warnings"]), "knowledgeInputs": brief["knowledgeInputs"],
+                 "system": redact(brief["system"]), "user": redact(brief["user"]), "attempts": [], "outputRef": path, "coldStart": cold_start}
     sent_back = bool(task.get("output_ref")) and any(r["project_id"] == p.id and r["task_id"] == task["id"] and r["source"] == "qa" and r["status"] == "open" for r in studio._rows(ctx, "feedback"))
     notes: dict = {}
     n = 0
@@ -207,8 +253,10 @@ def run_task(ctx, req: dict) -> dict:
             t0 = time.monotonic()
             if rt == RUNTIME:
                 body = {"model": model, "messages": chat, "temperature": temperature}
-                if session_run:
+                if session_run and not strata:
                     body["max_tokens"] = session_run["remaining"]["tokens"] - prompt_tokens
+                if strata and req.get("streamModel"):
+                    body.update(stream=True, stream_options={"include_usage": True})
                 if fmt:
                     body["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "strict": True, "schema": promptnotes.schema(fmt)}}
                 reply = _post(f"{base}/chat/completions", body, timeout)
@@ -220,7 +268,10 @@ def run_task(ctx, req: dict) -> dict:
                 u = {"prompt": usage.get("prompt_tokens"), "completion": usage.get("completion_tokens"), "total": usage.get("total_tokens"),
                      "reasoning": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")}
             else:  # a CLI harness: the brief on standard input, isolated, timed here; a retry sends the problems along because there is no conversation to continue
-                prompt = brief["system"] + "\n\n" + brief["user"] + ("" if n == 1 else "\n\nYour previous answer had these problems:\n- " + "\n- ".join(findings) + "\nAnswer again in the same output format, fixing them.")
+                feedback = "\n- ".join(findings)
+                if rt == "agy":
+                    feedback = feedback[:800]
+                prompt = brief["system"] + "\n\n" + brief["user"] + ("" if n == 1 else "\n\nYour previous answer had these problems:\n- " + feedback + "\nAnswer again in the same output format, fixing them.")
                 look = knowflow.repo_for_task(ctx, task["id"])  # a task that makes knowledge of an app may read that app's repository: the model decides what it needs from it
                 if look:
                     prompt += (f"\n\nTHE APP'S REPOSITORY is at {look}. You may read it (read only): its README, docs and code. Use it to know what the app is and does, "
@@ -254,8 +305,11 @@ def run_task(ctx, req: dict) -> dict:
                                                     "reason": ("qa rework · " if sent_back else "") + f"{rt} {used} attempt {n}: " + ("passed the checks" if not findings else "; ".join(findings))[:300]})
             if not findings:
                 break
-            chat += [{"role": "assistant", "content": answer},
-                         {"role": "user", "content": "Your answer has these problems:\n- " + "\n- ".join(findings) + "\nAnswer again in the same output format, fixing them."}]
+            correction = {"role": "user", "content": "Your answer has these problems:\n- " + "\n- ".join(findings)[:800] + "\nAnswer again in the same output format, fixing them."}
+            if extraction:
+                chat = [*chat[:2], correction]
+            else:
+                chat += [{"role": "assistant", "content": answer}, correction]
     except ChakraError as e:  # the model could not be used: record it, hand the task back
         log.update(outcome="failed", status="todo", error=e.message, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[])
         _save_run(ctx, p, log)
@@ -273,6 +327,7 @@ def run_task(ctx, req: dict) -> dict:
         log.update(outcome="blocked", status=status, model=used, tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[], error="")
         return {"taskId": task["id"], "runId": _save_run(ctx, p, log), "outcome": "blocked", "status": status, "attempts": n, "model": used, "outputRef": path,
                 "findings": [], "tokens": tokens, "promptVersion": brief["promptVersion"], "warnings": brief["warnings"], "askedAbove": asked}
+    audittrail.written(ctx, p, path, rt, used)  # first stamp of the text: who wrote it
     outcome = "success" if not findings else "needs_fix"
     quality = qa.score(qa.measure(answer, log, path.endswith(".json")))  # the form of what was generated; judged quality is the QA sign-off
     log["quality"] = quality
@@ -283,7 +338,8 @@ def run_task(ctx, req: dict) -> dict:
         "summary": f"{'answered' if not findings else 'answered, checks still failing'} in {n} attempt{'s' if n > 1 else ''}"},
         artifact_inputs=brief.get("artifactInputs"))
     status = "done" if not findings else "blocked"  # done goes to review; blocked waits for the owner or another harness
-    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status, "output_ref": path}})
+    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": status, "output_ref": path,
+                                                                      "blocker_reason": "; ".join(findings)[:300]}})
     if not findings and emp_app in ("vyasa", "dhi"):  # what the employee decided to create or record is carried out as that employee, under its role
         from . import employeework
 

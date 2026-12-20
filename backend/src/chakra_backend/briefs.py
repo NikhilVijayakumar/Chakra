@@ -11,7 +11,7 @@ import re
 
 from pathlib import Path
 
-from . import messages, planframe, qa, studio, studiodocs, studioprojects, toolsets, vfs
+from . import knowchunks, messages, planframe, qa, studio, studiodocs, studioprojects, toolsets, vfs
 from .errors import ChakraError
 
 CONTEXT_TOKENS = 40000  # what the local models are run with
@@ -125,7 +125,7 @@ def _plans_of(p, task: dict) -> list[dict]:
     return list(found.values())
 
 
-def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
+def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_window=False) -> dict:
     """The brief for `task` (a backlog row of project `p`)."""
     emp_id = task["assignee_id"]
     if not emp_id:
@@ -161,6 +161,19 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
         warnings.append("unfilled placeholders: " + ", ".join(sorted(left)) + " (pass them as variables)")
 
     kind_of = task.get("kind") or ""
+    source_window = knowchunks.WINDOW.search(parts["inputs"]) if kind_of == "knowledge_extract" else None
+    if source_window:
+        # Older generated extraction tasks copied this instruction from their template.
+        parts["objective"] = parts["objective"].removesuffix(" Keep the result under 1,500 tokens.")
+        story, piece = source_window[1], int(source_window[2]) - 1
+        if story != task.get("item_id"):
+            raise ChakraError("validation_failed", "source window must belong to this task's story")
+        chunks = knowchunks.load(ctx, p.id, story)
+        if not 0 <= piece < len(chunks):
+            raise ChakraError("validation_failed", "source window index is outside its snapshot")
+        original_inputs = knowchunks.WINDOW.sub("", parts["inputs"]).rstrip()
+        primary = "\n\nCURRENT SOURCE CHUNK\n" + chunks[piece]["text"]
+        parts["inputs"] = original_inputs + primary
     if kind_of in SCORED:
         parts["objective"] += "\n\nThe score is a whole number from 0 to 100, not out of 10."
 
@@ -285,15 +298,26 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
 
     from . import stores
 
+    knowledge_inputs = []
     try:  # the two documents of the employee's own view that fit the task best; a task never fails for want of them
-        known = stores.recall(ctx, studio.studio_ctx(ctx), emp, f"{task['title']} {task.get('objective', '')}", most=2, size=1500, written=True)
+        known = stores.recall(ctx, studio.studio_ctx(ctx), emp, f"{task['title']} {task.get('objective', '')}", most=2, size=1500, written=True, knowledge_inputs=knowledge_inputs)
     except ChakraError:
         known = ""
-    limit = (int(req.get("contextTokens") or CONTEXT_TOKENS) - ANSWER_TOKENS) * CHARS_PER_TOKEN
+        knowledge_inputs.clear()
+    context = int(req.get("contextTokens") or CONTEXT_TOKENS)
+    answer_tokens = ANSWER_TOKENS
+    limit = (context - answer_tokens) * CHARS_PER_TOKEN
+    if req.get("transportChars"):
+        limit = min(limit, int(req["transportChars"]))
+    if source_window:
+        limit -= 1_200  # protocol, prompt notes and a bounded correction on retry
+    if source_window and full_source_window:
+        limit, answer_tokens = None, 0
     sys_t, usr_t = system(rules_text, skill_texts), user(earlier)
-    over = len(sys_t) + len(usr_t) - limit
+    over = len(sys_t) + len(usr_t) - limit if limit is not None else 0
     if over > 0 and known:  # the first thing to go
         known = ""
+        knowledge_inputs.clear()
         usr_t = user(earlier)
         over = len(sys_t) + len(usr_t) - limit
     if over > 0 and earlier:  # the finished work is cut first, evenly
@@ -309,11 +333,19 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False) -> dict:
         sys_t = system(rules_text, skill_texts)
         over = len(sys_t) + len(usr_t) - limit
     if over > 0:
-        raise ChakraError("validation_failed", f"task {task['id']} does not fit the {limit // CHARS_PER_TOKEN + ANSWER_TOKENS}-token context even after cutting; split it into smaller tasks")
+        raise ChakraError("validation_failed", f"task {task['id']} exceeds the runtime prompt budget of {limit:,} estimated characters; use smaller source chunks or a larger context")
+    if source_window:
+        available = None if limit is None else limit - (len(sys_t) + len(usr_t) - len(primary)) - 4
+        window, reduced = knowchunks.window(chunks, piece, available)
+        parts["inputs"] = original_inputs + window
+        usr_t = user(earlier)
+        artifact_inputs.append({"path": knowchunks.artifact_path(story), "version": 1, "taskId": task["id"], "piece": piece + 1, "truncated": reduced})
+        if reduced:
+            warnings.append("adjacent source context was shortened to fit the runtime budget")
     return {"system": sys_t, "user": usr_t, "schema": parts["output_schema"], "tools": (tpl["tools"] if tpl else ""),
             "skills": [{"id": s[2], "name": s[0], "chars": len(s[1])} for s in skill_texts], "tokensEstimate": (len(sys_t) + len(usr_t)) // CHARS_PER_TOKEN,
-            "artifactInputs": artifact_inputs, "privateInputs": private, "promptVersion": hashlib.sha256((sys_t + "\0" + usr_t).encode()).hexdigest()[:12], "warnings": warnings,
-            "sections": sections, "contextTokens": limit // CHARS_PER_TOKEN + ANSWER_TOKENS, "answerTokens": ANSWER_TOKENS,
+            "artifactInputs": artifact_inputs, "knowledgeInputs": knowledge_inputs, "privateInputs": private, "promptVersion": hashlib.sha256((sys_t + "\0" + usr_t).encode()).hexdigest()[:12], "warnings": warnings,
+            "sections": sections, "contextTokens": context, "answerTokens": answer_tokens,
             "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]}, "taskTemplateId": task.get("task_template_id", "")}
 
 
