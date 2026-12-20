@@ -91,7 +91,13 @@ def _card(r) -> dict:
 def _open(ctx, req: dict) -> tuple[Path, sqlite3.Connection]:
     stores._reader(req)
     folder = _folder(ctx, records.text(req, "company", required=True))
-    return folder, sync(folder)
+    db = sync(folder)
+    mine = stores.viewer(ctx, req)
+    if mine and re.fullmatch(r"[a-z0-9]+", mine):  # another app sees the common nodes, its own, and every employee: the rest is hidden by views that shadow the tables for this connection
+        seen = f"app='' OR app='{mine}' OR kind IN ('employee', 'product', 'release')"
+        db.execute(f"CREATE TEMP VIEW node AS SELECT * FROM main.node WHERE {seen}")
+        db.execute(f"CREATE TEMP VIEW link AS SELECT * FROM main.link WHERE src IN (SELECT id FROM main.node WHERE {seen}) AND dst IN (SELECT id FROM main.node WHERE {seen})")
+    return folder, db
 
 
 def save(ctx, req: dict) -> dict:
@@ -281,7 +287,11 @@ def map_(ctx, req: dict) -> dict:
 def analyse(ctx, req: dict) -> dict:
     """`{company}`: what the graph says about itself: how much there is by level, kind, tier, app and division; the hubs (most connected); and what is wrong or thin: orphans (a parent that is not there),
     nodes nothing connects to, links to nothing, indexes with no children, nodes with no explanation or no owner, over-wide indexes, and the sizes of the connected parts."""
-    _, db = _open(ctx, req)
+    return analysis(_open(ctx, req)[1])
+
+
+def analysis(db: sqlite3.Connection) -> dict:
+    """The graph's own numbers (see `analyse`), from its index."""
     one = lambda sql, *a: [dict(r) for r in db.execute(sql, a)]  # noqa: E731
     by = lambda col: {(str(r[col]) if r[col] not in (None, "") else "none"): r["n"] for r in db.execute(f"SELECT {col}, COUNT(*) AS n FROM node GROUP BY {col} ORDER BY n DESC")}  # noqa: E731
     total = db.execute("SELECT COUNT(*) FROM node").fetchone()[0]

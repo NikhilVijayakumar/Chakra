@@ -23,8 +23,11 @@ def waiting(ctx) -> list[dict]:
     s = studio.studio_ctx(ctx)
     app_of = {d["id"]: d["app"] for d in studio._rows(s, "divisions")}
     out = []
+    from . import knowflow  # late: knowflow reads the studio too
+
+    knowledge = knowflow.project_ids(ctx)  # made by Dhi's division, but not Dhi's to decide: the knowledge run passes its own review points
     for r in studio._rows(s, "studio_projects"):
-        if r["status"] != "active" or app_of.get(r.get("division_id")) != "dhi":
+        if r["status"] != "active" or app_of.get(r.get("division_id")) != "dhi" or r["id"] in knowledge:
             continue
         tasks = {t["id"]: t for t in studioprojects.projects._rows(s, r["id"], "Backlog")}
         for t in tasks.values():

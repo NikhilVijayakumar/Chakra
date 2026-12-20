@@ -21,7 +21,7 @@ def _group(ctx) -> str:
 
 def _app_choices(s) -> list[str]:
     """Apps a company can take: those with a studio (Dhi's own advisors serve the whole group)."""
-    return sorted({*studio.known_apps(s), *(e["app"] for e in studio._rows(s, "virtual_employees"))} - {"dhi"})
+    return sorted({*studio.known_apps(s), *(e["app"] for e in studio._rows(s, "virtual_employees"))} - {"dhi", *SUITE_APPS["riddhi"]})  # the Riddhi bundle's apps belong to every company already
 
 
 # The bundles a company's tools come in, and the apps of each. The same app is not the same in two bundles: Yojana in Dharma is for the people (their metrics), in Riddhi for the AI employees (theirs).

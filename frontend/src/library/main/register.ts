@@ -3,6 +3,7 @@ import type { CliConfig, Envelope, Op } from '../shared/contract'
 import { runCli, validateCliPath, verifyCli } from './cliClient'
 import { closeConnection, connectionFor } from './connection'
 import { createCliConfigStore } from './cliConfigStore'
+import { knowledgeJob } from './knowledgeJobs'
 
 export interface IpcLike {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Electron handler args are untyped
@@ -102,6 +103,7 @@ export const registerChakra = (opts: RegisterOptions): ChakraHandle => {
       body.actorId = who
     }
     delete body.dataSource
+    if (op === 'knowledge.jobStart' || op === 'knowledge.jobStatus' || op === 'knowledge.jobStop') return knowledgeJob(op, cliPath, body) // carried out here, in the background of the page
     const source = opts.dataSource?.((e as { sender?: unknown })?.sender)
     if (source) body.dataSource = source
     const [group, command] = OPS[op as Op]

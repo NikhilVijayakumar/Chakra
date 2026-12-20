@@ -20,7 +20,8 @@ from pathlib import Path
 from . import delivery, harness, knowdata, knowtemplate, projects, records, reviewpoints, stores, studio, studioprojects, workflows
 from .errors import ChakraError
 
-CONFIG, RUN = "knowflow", "knowrun"
+CONFIG, RUN, PICK = "knowflow", "knowrun", "knowpick"
+HARNESS_KEYS = ("harness", "model", "reviewHarness", "reviewModel")
 NAME = "Create knowledge"
 CHUNK = 20  # tasks one press of Run may carry out
 STAGES = (("Planning", "Say what is to be made and what the data lacks."), ("Discussion", "Each role adds its points; conflicts are set out."),
@@ -32,8 +33,19 @@ FIELD = 12_000  # characters of data one task reads directly; a task field holds
 MAX_CHUNKS = 8  # so a store's data may be about 96,000 characters; beyond that it must be split
 
 
+def project_ids(ctx) -> set[str]:
+    """The Yojana projects that make knowledge. They are worked and watched in the Knowledge menu: nothing about them goes to Telegram or mail, and no director is asked to decide them."""
+    return {r["project_id"] for r in records.rows(ctx, CONFIG) if r.get("project_id")}
+
+
 def _base(req: dict) -> dict:
     return {k: req[k] for k in ("appId", "actorId") if k in req}
+
+
+def _picks(ctx, req: dict) -> dict[str, dict]:
+    """The harness and model the calling app chose for each company (every app chooses its own; Dhi's choice is the company's). company -> the choice; empty for Dhi and Chakra's own windows."""
+    mine = stores.viewer(ctx, req)
+    return {r["id"].split("|")[0]: r for r in records.rows(ctx, PICK) if mine and r["id"].endswith(f"|{mine}")}
 
 
 def _config(ctx, app: str) -> dict:
@@ -58,7 +70,9 @@ def options(ctx, req: dict) -> dict:
     knowledge = {r["project_id"] for r in records.rows(ctx, CONFIG)}
     divs = {d["id"]: d["app"] for d in studio._rows(s, "divisions")}
     projs = [{"id": p["id"], "name": p["name"], "app": divs.get(p["division_id"], "")} for p in studio._rows(s, "studio_projects") if p["status"] == "active" and p["id"] not in knowledge]
-    return {"divisions": [x for x in out if x["roles"]], "configs": records.rows(ctx, CONFIG), "projects": projs}
+    picks = _picks(ctx, req)
+    configs = [c | {k: picks[c["app"]].get(k, "") for k in HARNESS_KEYS} if c["app"] in picks else c for c in records.rows(ctx, CONFIG)]  # what this app chose, else the company's
+    return {"divisions": [x for x in out if x["roles"]], "configs": configs, "projects": projs}
 
 
 def _template(s, req: dict, app: str, role: str, title: str, objective: str, kind: str = "work", stage: str = "", schema: str = "", reviewer: str = "", runtimes: list[str] | None = None) -> str:
@@ -443,6 +457,13 @@ def choose(ctx, req: dict) -> dict:
     stores._writer(req)
     app = records.text(req, "app", required=True)
     cfg = _config(ctx, app)
+    mine = stores.viewer(ctx, req)
+    if mine:  # another app: its own choice, kept apart; the company's (Dhi's) is not changed
+        got = {k: str(req.get(k) or "") for k in HARNESS_KEYS}
+        for k in ("harness", "reviewHarness"):
+            if got[k] and got[k] not in (*harness.HARNESSES, "lmstudio"):
+                raise ChakraError("validation_failed", f"{k} is one of lmstudio, {', '.join(harness.HARNESSES)}")
+        return {"config": cfg | got | {"id": cfg["id"]} | {"picked": records.save(ctx, PICK, f"{app}|{mine}", got, stores._writer(req), "flow-choose")["id"]}}
     new = cfg | {k: str(req[k]) for k in ("harness", "model", "reviewHarness", "reviewModel", "admin") if k in req}
     for k in ("harness", "reviewHarness"):
         if new.get(k) and new[k] not in (*harness.HARNESSES, "lmstudio"):
@@ -481,7 +502,8 @@ def run(ctx, req: dict) -> dict:
     cfg = _config(ctx, row["app"])
     pid = cfg["project_id"]
     p = studioprojects._p(s, base | {"projectId": pid}, manager=True)
-    pick = {k: str(req.get(k) or cfg.get(k) or "") for k in ("harness", "model", "reviewHarness", "reviewModel")}  # who runs the work, who runs the review: this call's choice, else the company's
+    own = _picks(ctx, req).get(cfg["app"], {})  # the calling app's own choice comes before the company's
+    pick = {k: str(req.get(k) or own.get(k) or cfg.get(k) or "") for k in HARNESS_KEYS}  # who runs the work, who runs the review: this call's choice, else the company's
     if any(pick.values()):
         delivery.sprint_limits(s, base | {"projectId": pid, "sprintId": cfg["sprint_id"], **pick})
     failed = ""

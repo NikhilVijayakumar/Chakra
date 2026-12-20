@@ -115,8 +115,11 @@ def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
         product = _vani(ctx, p, task, me | {"variables": req.get("variables")})
     studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "doing"}})
     t0 = time.monotonic()
-    write = task.get("kind") == "knowledge_write"  # the last step of a knowledge story: the writer's answer is added to the graph, as this task, by this employee
-    report = (knowflow.write_report(ctx, p, task, me) if write else
+    from . import knowgraphaudit  # here, not at the top: it needs what this module's importers load first
+
+    code_steps = {"knowledge_write": knowflow.write_report, **knowgraphaudit.CODE}
+    write = task.get("kind") in code_steps  # a code step of a knowledge story (the nodes added to the graph, an audit's analysis, fix or close), done as this task, by this employee
+    report = (code_steps[task["kind"]](ctx, p, task, me) if write else
               product | {"score": 100, "failures": 0, "checked": 1, "failed": []} if code else hr.evidence(ctx, p, task) | {"score": 100, "failures": 0, "checked": 1, "failed": []} if task.get("kind") == "hr_evidence" else qa.report_for(ctx, p, task, me))
     path = f"{task['id']}/{_slug(task['title'])}.json"
     studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": path, "content": json.dumps(product if code else report, ensure_ascii=False, indent=1), "reason": f"deterministic checks: score {report['score']}, {report['failures']} failures"})
@@ -130,7 +133,7 @@ def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
     log = {"taskId": task["id"], "title": task["title"], "taskTemplateId": task.get("task_template_id", ""), "employee": {"id": emp["id"], "name": emp["name"], "role": role["name"], "department": emp["department"]},
            "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "runtime": "deterministic", "model": "qa-measures", "endpoint": "", "temperature": 0, "timeoutS": 0, "structuredOutput": False,
            "skills": [], "sections": {"system": [], "user": []}, "contextTokens": 1, "answerTokens": 0, "tokensEstimate": 0, "promptVersion": "", "warnings": [],
-           "system": "", "user": "No model was used: plain code added the writer's answer to the graph." if write else "No model was used: plain code measured the outputs this task waits for.", "attempts": [], "outputRef": path, "outcome": "success", "status": "done",
+           "system": "", "user": "No model was used: plain code did this step of a knowledge story." if write else "No model was used: plain code measured the outputs this task waits for.", "attempts": [], "outputRef": path, "outcome": "success", "status": "done",
            "tokens": 0, "durationS": round(time.monotonic() - t0, 1), "findings": [], "error": "", "report": {k: report[k] for k in ("checked", "score", "failures", "failed")}}
     run_id = _save_run(ctx, p, log)
     return {"taskId": task["id"], "runId": run_id, "outcome": "success", "status": "done", "attempts": 0, "model": "qa-measures", "outputRef": path, "findings": [], "tokens": 0, "promptVersion": "", "warnings": []}

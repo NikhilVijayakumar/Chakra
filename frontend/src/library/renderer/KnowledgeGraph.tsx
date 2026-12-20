@@ -22,6 +22,7 @@ import {
 } from '@mui/material'
 import { LoadingState, MarkdownBody } from '@nikhilvijayakumar/prati'
 import { useState, type ReactNode } from 'react'
+import { AuditPanel } from './KnowledgeAudit'
 import { op, refreshKnowledge, useLoad, useT } from './knowledgeKit'
 
 interface Look {
@@ -358,6 +359,7 @@ const AnalysisView = ({
   )
   return (
     <Stack spacing={2}>
+      <AuditPanel company={company} onOpen={onOpen} />
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
         {tile('nodes', data.total)}
         {tile('connections', data.links)}

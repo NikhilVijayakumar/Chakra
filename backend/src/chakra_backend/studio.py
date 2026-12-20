@@ -26,7 +26,8 @@ LEVELS = ("director", "head", "owner", "lead", "specialist")
 SHARED = ("director", "head")  # not in any division: they take part in every division's flow of their app (heads: of their section)
 RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
 TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report",
-              "vani_dialogue_submit", "vani_dialogue_verify", "vani_evidence", "vani_repair_evidence", "knowledge_write")  # planning tasks (planning.KINDS, consult_up) have no template
+              "vani_dialogue_submit", "vani_dialogue_verify", "vani_evidence", "vani_repair_evidence", "knowledge_write",
+              "knowledge_audit", "knowledge_analyse", "knowledge_fix", "knowledge_close")  # planning tasks (planning.KINDS, consult_up) have no template
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 
 
@@ -97,7 +98,10 @@ def known_apps(ctx) -> tuple[str, ...]:
     c = ctx.registry.apps
     rows = dbm.effective_rows(company(ctx), ctx.registry.get(c["app_content"]))
     slugs = [str(r[c["app_name"]]).replace(" ", "").lower() for r in rows if r[c["app_status"]] == c["active_value"]]
-    return tuple(a for a in dict.fromkeys([*APPS, *slugs]) if a and a not in ALL_APPS and a not in DHARMA_APPS)
+    from .dhicompanies import SUITE_APPS  # late: it reads the studio too
+
+    riddhi = [a for a in SUITE_APPS["riddhi"] if a != "dhi"]  # the Riddhi bundle's tools have a studio of their own: what the AI employees work with
+    return tuple(a for a in dict.fromkeys([*APPS, *slugs, *riddhi]) if a and a not in ALL_APPS and (a not in DHARMA_APPS or a in riddhi))
 
 
 def app_names(ctx) -> dict[str, str]:
@@ -521,6 +525,47 @@ def division_create(ctx, req: dict) -> dict:
     return {"divisionId": div["id"], "employees": [_emp(e) for e in employees]}
 
 
+def app_owner(ctx, req: dict) -> dict:
+    """`{app}`: give a Riddhi bundle app (Mula, Arpana, Yojana, Samanvaya) a division and a product owner, once: a role template *Product Owner* of its own, a division named after the app in the
+    *Company management* genre pack, and one active AI employee in it. These apps are worked through their CLI and have no workflows for AI employees yet, so nothing else is made.
+    Anything that already exists is kept; the answer says what was made."""
+    from .dhicompanies import SUITE_APPS
+
+    _owner(ctx, req)
+    app = _t(req, "app", required=True)
+    if app == "dhi" or app not in SUITE_APPS["riddhi"]:
+        raise ChakraError("validation_failed", f"{app} is not an app of the Riddhi bundle: {', '.join(a for a in SUITE_APPS['riddhi'] if a != 'dhi')}")
+    label = app_names(ctx).get(app, app.title())
+    pack = next((p for p in _rows(ctx, "genre_packs") if p["name"] == "Company management"), None)
+    if not pack:
+        raise ChakraError("not_found", "the genre pack 'Company management' is missing")
+    role_c, div_c, emp_c = ctx.registry.get("role_templates"), ctx.registry.get("divisions"), ctx.registry.get("virtual_employees")
+    made: dict[str, str] = {}
+    try:
+        role = next((r for r in _rows(ctx, "role_templates") if r["app"] == app and r["level"] == "owner" and r["status"] == "active"), None)
+        if not role:
+            role = {c: "" for c in role_c.columns} | {"id": writes.next_id(ctx.db, role_c), "name": "Product Owner", "app": app, "section": "Product", "category": "Product", "department": "Product", "level": "owner",
+                    "goal_template": f"Own {label} for the AI employees: what it is for, how it is used through its CLI and its data, and what it needs next, so that they use it well.",
+                    "responsibility": f"Answers for {label}: keeps what it is for, its commands and its data clear for every AI employee, decides what it needs next, and is the one the others ask.",
+                    "rubric": f"what {label} is for, its CLI, its data, and what the AI employees need from it", "source": "app-owner", "status": "active"}
+            _store_no_commit(ctx, role_c, role)
+            made["role"] = role["id"]
+        div = next((d for d in _rows(ctx, "divisions") if d["app"] == app and d["status"] == "active"), None)
+        if not div:
+            div = {"id": writes.next_id(ctx.db, div_c), "name": label, "app": app, "genre_pack_id": pack["id"], "status": "active"}
+            _store_no_commit(ctx, div_c, div)
+            made["division"] = div["id"]
+        if not any(e["division_id"] == div["id"] and e["level"] == "owner" and e["status"] == "active" for e in _rows(ctx, "virtual_employees")):
+            emp = _person(emp_c, writes.next_id(ctx.db, emp_c), _pick_names(ctx, 1, label)[0], div, role, pack, _boss_of_owner(ctx, app, role["section"]))
+            _store_no_commit(ctx, emp_c, emp)
+            made["employee"] = emp["id"]
+        ctx.db.commit()
+    except BaseException:
+        ctx.db.rollback()
+        raise
+    return {"app": app, "made": made}
+
+
 def division_grow(ctx, req: dict) -> dict:
     """Give a division the people of role templates it lacks: every active role of its section that suits its genre (a role with genres
     only suits those) and has no person in the division yet. Leads report to the owner, specialists to the lead of their department."""
@@ -813,7 +858,7 @@ COMMANDS = {
     ("studio", "stage-list"): _simple_list("stages", (("app", "app"), ("section", "section"))),
     ("studio", "genre-add"): _simple_add("genre_packs"), ("studio", "genre-update"): _simple_update("genre_packs"),
     ("studio", "genre-list"): _simple_list("genre_packs"),
-    ("studio", "division-create"): division_create, ("studio", "division-grow"): division_grow, ("studio", "genre-onboard"): genre_onboard, ("studio", "division-list"): division_list, ("studio", "division-show"): division_show,
+    ("studio", "division-create"): division_create, ("studio", "app-owner"): app_owner, ("studio", "division-grow"): division_grow, ("studio", "genre-onboard"): genre_onboard, ("studio", "division-list"): division_list, ("studio", "division-show"): division_show,
     ("studio", "app-team-create"): app_team_create, ("studio", "planning-team"): planning_team, ("studio", "employee-list"): employee_list, ("studio", "employee-hire"): employee_hire, ("studio", "employee-get"): employee_get,
     ("studio", "employee-update"): employee_update, ("studio", "employee-retire"): employee_retire,
     ("studio", "skill-add"): skill_add, ("studio", "skill-update"): skill_update, ("studio", "division-retire"): division_retire, ("studio", "skill-list"): skill_list, ("studio", "sync"): sync, ("studio", "status"): status,

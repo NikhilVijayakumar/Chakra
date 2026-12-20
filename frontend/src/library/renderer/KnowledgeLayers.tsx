@@ -18,6 +18,7 @@ import {
 } from '@mui/material'
 import { LoadingState } from '@nikhilvijayakumar/prati'
 import { useState } from 'react'
+import { JobBar, useJob, type Job, type JobStep } from './KnowledgeJob'
 import { op, refreshKnowledge, useLoad, useT } from './knowledgeKit'
 
 interface Story {
@@ -50,12 +51,12 @@ interface Layer {
   people?: number
 }
 
-const LayerCard = ({ n, layer, company }: { n: number; layer: Layer; company: string }) => {
+const LayerCard = ({ n, layer, company, job, start }: { n: number; layer: Layer; company: string; job: Job | null; start: (label: string, steps: JobStep[]) => Promise<string> }) => {
   const t = useT()
-  const [busy, setBusy] = useState('')
+  const [local, setBusy] = useState('')
+  const busy = local || (job?.state === 'running' ? 'job' : '')
   const [note, setNote] = useState('')
   const [show, setShow] = useState(false)
-  const [step, setStep] = useState('')
   const left = layer.targets.filter((x) => !x.story)
   const done = layer.live ?? 0
   const unfinished = layer.targets.length - done
@@ -66,51 +67,13 @@ const LayerCard = ({ n, layer, company }: { n: number; layer: Layer; company: st
     setBusy('')
     refreshKnowledge()
   }
-  /** A story takes minutes but a call is cut off after half a minute: keep asking until the story stops (live, stopped or failed), or nothing has finished for a quarter of an hour. */
-  const follow = async (id: string): Promise<void> => {
-    let seen = -1
-    let idle = 0
-    for (let i = 0; i < 450 && idle < 112; i++) {
-      await new Promise((r) => setTimeout(r, 8000))
-      const r = await op<{ layers: Layer[] }>('knowledge.layers', { company })
-      refreshKnowledge()
-      const story = r.data?.layers.flatMap((l) => l.targets).find((x) => x.story?.id === id)?.story
-      if (!story || !['ready', 'running'].includes(story.status)) return
-      idle = story.done === seen ? idle + 1 : 0
-      seen = story.done
-    }
-  }
-  /** One action: make the stories that are missing, then run every story that has not finished. Only a finished story counts. */
+  /** One action: the stories that are missing are made and every story that has not finished is run, in the background of the app (main/knowledgeJobs.ts). Only a finished story counts. */
   const makeAndRun = async (): Promise<string> => {
-    const failed: string[] = []
-    const ids: string[] = layer.targets.filter((x) => x.story && x.story.status !== 'live').map((x) => x.story!.id)
-    for (const [i, x] of left.entries()) {
-      setStep(`${t('know.layer.making')} ${i + 1} / ${left.length}: ${x.title}`)
-      const r = await op('knowledge.start', {
-        store: x.store,
-        kind: x.kind,
-        node: x.node,
-        title: x.title.slice(0, 80)
-      })
-      if (r.isError) failed.push(`${x.title}: ${r.statusMessage}`)
-      else {
-        const id = (r.data as { run?: { id?: string } } | undefined)?.run?.id
-        if (id) ids.push(id)
-      }
-      refreshKnowledge() // the counts above rise as each story is made
-    }
-    for (const [i, id] of ids.entries()) {
-      const x = layer.targets.find((y) => y.story?.id === id)
-      setStep(`${t('know.layer.running')} ${i + 1} / ${ids.length}${x ? `: ${x.title}` : ''}`)
-      const r = await op('knowledge.flowRun', { runId: id })
-      if (r.isError) {
-        if (/in time/i.test(r.statusMessage ?? '')) await follow(id)
-        else failed.push(`${x?.title ?? id}: ${r.statusMessage}`)
-      }
-      refreshKnowledge()
-    }
-    setStep('')
-    return failed.join('; ')
+    const steps: JobStep[] = [
+      ...layer.targets.filter((x) => x.story && x.story.status !== 'live').map((x) => ({ title: x.title, runId: x.story!.id })),
+      ...left.map((x) => ({ title: x.title, start: { command: 'start' as const, payload: { store: x.store, kind: x.kind, node: x.node, title: x.title.slice(0, 80) } } }))
+    ]
+    return steps.length ? start(`${t('know.layer.make')}: ${t(`know.layer.${layer.id}`)}`, steps) : ''
   }
   const status = layer.complete ? 'done' : layer.open ? 'open' : 'locked'
   return (
@@ -200,16 +163,7 @@ const LayerCard = ({ n, layer, company }: { n: number; layer: Layer; company: st
                               <Button
                                 size="small"
                                 disabled={Boolean(busy)}
-                                onClick={() =>
-                                  void run(x.story!.id, async () => {
-                                    const r = await op('knowledge.flowRun', { runId: x.story!.id })
-                                    if (!r.isError) return ''
-                                    if (!/in time/i.test(r.statusMessage ?? ''))
-                                      return t('know.layer.failed')
-                                    await follow(x.story!.id) // the call was cut off, the story is still being made
-                                    return ''
-                                  })
-                                }
+                                onClick={() => void run(x.story!.id, () => start(x.title, [{ title: x.title, runId: x.story!.id }]))}
                               >
                                 {t('know.layer.run')}
                               </Button>
@@ -227,8 +181,7 @@ const LayerCard = ({ n, layer, company }: { n: number; layer: Layer; company: st
         {layer.id === 'employees' && (
           <Typography variant="body2">{`${layer.people ?? 0} ${t('know.layer.people')}${layer.open ? '' : ` ${t('know.layer.locked.why')}`}`}</Typography>
         )}
-        {busy && <LinearProgress sx={{ mt: 1 }} />}
-        {busy && step && <Typography variant="caption">{step}</Typography>}
+        {local && <LinearProgress sx={{ mt: 1 }} />}
         {note && (
           <Alert severity="warning" sx={{ mt: 1 }}>
             {note}
@@ -242,14 +195,16 @@ const LayerCard = ({ n, layer, company }: { n: number; layer: Layer; company: st
 /** The four layers of a company's knowledge, in the order they are made. */
 export const KnowledgeLayers = ({ app }: { app: string }) => {
   const t = useT()
+  const { job, start, stop } = useJob()
   const { data, error } = useLoad<{ layers: Layer[] }>('knowledge.layers', { company: app }, !!app)
   if (!app) return <Alert severity="info">{t('know.company.pick')}</Alert>
   if (error) return <Alert severity="error">{error}</Alert>
   if (!data) return <LoadingState />
   return (
     <Stack spacing={2}>
+      <JobBar job={job} stop={stop} />
       {data.layers.map((l, i) => (
-        <LayerCard key={l.id} n={i + 1} layer={l} company={app} />
+        <LayerCard key={l.id} n={i + 1} layer={l} company={app} job={job} start={start} />
       ))}
     </Stack>
   )

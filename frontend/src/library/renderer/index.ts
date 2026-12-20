@@ -13,6 +13,7 @@ export type { Stage, StageState } from './BootScreen'
 export { SyncPanel } from './SyncPanel'
 export { AppLauncher } from './AppLauncher'
 export { KnowledgeWorkspace } from './KnowledgeWorkspace'
+export { AppKnowledge, COMMON_STORES } from './AppKnowledge'
 export type {
   KnowledgeContext,
   KnowledgeLook,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from . import dhi, policy, studio
+from . import dhi, knowflow, policy, studio
 
 SHOWN = 5  # task titles named in one message
 
@@ -18,7 +18,11 @@ def _flush_db(ctx, db, projects: str, retry: bool = False) -> int:
     for r in rows:
         groups.setdefault((r["project_id"], r["event"]), []).append(r)
     sent = 0
+    quiet = knowflow.project_ids(ctx)  # knowledge projects tell nobody: what happens there is seen in the Knowledge menu
     for (pid, event), items in groups.items():
+        if pid in quiet:
+            db.executemany("UPDATE notice SET sent_at=strftime('%s','now') WHERE id=?", [(r["id"],) for r in items])
+            continue
         name = next(iter(db.execute(f"SELECT name FROM {projects} WHERE id=?", (pid,)).fetchall()), {"name": pid})["name"]
         titles = []
         for r in items[:SHOWN]:
