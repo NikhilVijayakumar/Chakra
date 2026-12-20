@@ -4,6 +4,7 @@ Safe to run again.   python scripts/narada_studio_seed.py
 """
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -21,6 +22,22 @@ GENRES = ("Action-crime thriller", "Psychological thriller", "Romantic drama", "
 HUMAN, QA = True, "Quality assurance"
 DROPPED = ("D1", "D4", "W1")  # plan and creative-direction creation is not a workflow: that data is already set (W1 became R1, research only)
 OFF = ("W11",)  # defined, switched off until a budget exists (paid advertising)
+OWNER_NOTE = ("No person takes part in this workflow: you decide, as the owner of this work, from the evidence and the QA verdict, and give the reason. Where the step is an action outside the studio "
+              "(publishing, creating an account, spending money), record the decision and the instruction for whoever does it; never say it was done. ")
+
+
+def owner_text(text: str) -> str:
+    return re.sub(r"\b[Aa] person\b", lambda m: "the owner" if m[0][0] == "a" else "The owner", text)
+
+
+def owner_step(st: tuple) -> tuple:
+    """A step a person decided or did (the approval stage, or marked human) is decided by the owner role it names, an AI employee, with the reason. The flag stays: it keeps the step
+    after the stage's sign-off and out of the QA specialists' checks."""
+    if st[1] != "Approval" and not any(x is True for x in st[5:]):
+        return st
+    return (st[0], st[1], st[2], OWNER_NOTE + owner_text(st[3]), *st[4:])
+
+
 CODE_STEPS = {"Collect sources: ": "sources_collect", "Read sources: ": "sources_read", "Check sources: ": "sources_check"}  # plain code: see researchsteps.py in Chakra
 CHECKING = ("Verifier", "Critic", "Reviewer", "Checker", "Operator")  # roles that check or are people: their steps get no QA specialist of their own
 REVIEW_OUT = "JSON review: a score from 0 to 10, strengths, and a list of problems each with the taskId, what is wrong and one concrete fix."
@@ -205,21 +222,22 @@ def seed(ctx) -> dict:
             "roleTemplateId": role_id, "title": title, "stage": [stage_id], "objective": objective, "inputSpec": inp, "outputSchema": out, "acceptance": OK,
             "tools": ["web"] if title in WEB or title.startswith(("Section: ", "Verify sources: ")) else [], "kind": kind, "runtimes": list(runtimes), "reviews": list(reviews), "skillIds": held.get(role_id) or [skill["id"]], "source": SOURCE}, role_template_id=role_id, title=title)["id"]
 
-    for name, duty in DIRECTORS:
-        role(name, "App", "App", "director", duty)
     ids, stage_ids, qa = {}, {}, {}
+    for name, duty in DIRECTORS:
+        ids[name] = role(name, "App", "App", "director", duty)
     for section, (head, stages, roles) in SECTIONS.items():
         for n, name in enumerate(stages, 1):
             stage_ids[section, name] = upsert("stages", "stage", {"app": APP, "section": section, "position": n, "name": name, "description": f"{name} work of {section}.",
                                                                   "output": f"The {name.lower()} result."}, app=APP, section=section, name=name)["id"]
         ids[section, "head"] = role(f"{section} Section Head", section, section, "head", head)
         for name, level, department, duty in roles:
-            ids[name] = role(name, section, department, level, duty)
+            ids[name] = ids[section, name] = role(name, section, department, level, duty)  # by name for the callers that have one section; by section and name where a name (Source Verifier, Report Editor) exists in several
         qa[section] = role(f"{section} QA Lead", section, QA, "lead", f"Decide whether {section.lower()} work may go on, and name who must fix what.")
 
     made, retire_keep, specialists = [], set(), {}
     dept_of = {r[0]: r[2] for _, (_h, _s, rs) in SECTIONS.items() for r in rs}
     for fid, section, kind, name, inp, steps in FLOWS:
+        steps = [owner_step(st) for st in steps]  # no person takes part: the owner role decides what a person used to
         out_steps, gate = [], []
 
         def add(tid, deps):
@@ -230,14 +248,14 @@ def seed(ctx) -> dict:
 
         for stage in dict.fromkeys(st[1] for st in steps):
             group, sid = [st for st in steps if st[1] == stage], stage_ids[section, stage]
-            if stage == "Approval" or all(any(x is True for x in st[5:]) for st in group):  # a person decides, after the last stage's sign-off
+            if stage == "Approval" or all(any(x is True for x in st[5:]) for st in group):  # the owner decides, after the last stage's sign-off
                 for role_name, _, title, objective, out, *extra in group:
-                    gate = [add(task(ids[role_name], title, sid, objective, out, runtimes=["human"]), gate)]
+                    gate = [add(task(ids.get((section, role_name)) or ids[role_name], title, sid, objective, out), gate)]
                 continue
             makers, prev, read_key = [], list(gate), ""
             for role_name, _, title, objective, out, *extra in group:  # extra: True = a person does it; a text = the aspect (default: the role) whose QA specialist checks it
                 human = any(x is True for x in extra)
-                tid = task(ids[role_name], title, sid, objective, out, runtimes=["human"] if human else [])
+                tid = task(ids.get((section, role_name)) or ids[role_name], title, sid, objective, out, runtimes=[])
                 key = add(tid, prev + ([read_key] if read_key and title.startswith(("Section: ", "Assemble: ")) and read_key not in prev else []))  # the writers read the notes themselves
                 if title.startswith("Read sources: "):
                     read_key = key
@@ -245,15 +263,15 @@ def seed(ctx) -> dict:
                 prev = [key]
             # the lead of the makers' department reviews the stage's work
             leads = [r for r in SECTIONS[section][2] if r[1] == "lead"]
-            lead = next((r[0] for r in leads if r[2] == dept_of[makers[0][0]]), leads[0][0])
+            lead = next((r[0] for r in leads if r[2] == dept_of[next(m[0] for m in makers if m[0] in dept_of)]), leads[0][0])
             work = [m for m in makers if not m[4]]
-            review = add(task(ids[lead], f"Review the {stage.lower()} work ({fid})", sid,
+            review = add(task(ids[section, lead], f"Review the {stage.lower()} work ({fid})", sid,
                               f"Review the outputs of the {stage.lower()} stage of {name.lower()}: {'; '.join(m[3] for m in work) or 'the work'}. Say for each whether it does what its task asked, "
                               "what is missing, what is unsourced or unverified, and exactly what the person who made it must fix.", REVIEW_OUT, kind="", inp="The outputs of the stage."), prev)
             # each maker's aspect has its own QA specialist: plain-code measures, a genre benchmark and an in-depth review; checks and people are not reviewed again
             aspects: dict[str, list] = {}
             for m in work:
-                if not m[0].endswith(CHECKING):
+                if not m[0].endswith(CHECKING) and not m[4]:  # a decision is not checked by a QA specialist
                     aspects.setdefault(m[5], []).append(m)
             qa_keys = []
             for aspect, items in aspects.items():
@@ -317,12 +335,17 @@ def seed(ctx) -> dict:
             if name in divisions:
                 studio.division_grow(ctx, {"divisionId": divisions[name]})
             else:
-                divisions[name] = studio.division_create(ctx, {"name": name, "app": APP, "genrePackId": packs[genre], "roleTemplateIds": [ids[r[0]] for r in roles] + [qa[section]] + list(specialists.get(section, {}).values())})["divisionId"]
+                divisions[name] = studio.division_create(ctx, {"name": name, "app": APP, "genrePackId": packs[genre], "roleTemplateIds": [ids[section, r[0]] for r in roles] + [qa[section]] + list(specialists.get(section, {}).values())})["divisionId"]
 
     for genre in GENRES:
         for section, (_, stages, _roles) in SECTIONS.items():
             for stage in stages:
                 vfs.write(ctx, briefs.direction_file(ctx, packs[genre], section, stage), direction(section, stage, genre))
+    # no person takes part in the studio's workflows: any step still marked human (the product and project-research workflows, the knowledge handover) is decided by its owner role
+    mine = {r["id"] for r in studio._rows(ctx, "role_templates", app=APP)}
+    for x in studio._rows(ctx, "task_templates"):
+        if x["role_template_id"] in mine and x["status"] != "retired" and "human" in studio.runtimes_of(x.get("runtimes", "")):
+            studio._save(ctx, "task_templates", x | {"runtimes": "", "objective": ("" if x["objective"].startswith(OWNER_NOTE) else OWNER_NOTE) + owner_text(x["objective"])})
     ctx.db.commit()
     return {"workflows": made, "divisions": sorted(divisions), "people": sum(e["app"] == APP and e["status"] == "active" for e in studio._rows(ctx, "virtual_employees"))}
 
