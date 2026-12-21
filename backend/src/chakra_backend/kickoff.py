@@ -163,6 +163,10 @@ def _apply(ctx, p, base: dict, key: str, answer: str) -> None:
     """Create what an agreed round lists. Whatever it leaves out is filled in plainly, so the run never stops on a thin plan."""
     sctx = studioprojects._sctx(ctx)
     stages = _stages(ctx, p)
+    if key == "brainstorm":
+        from . import plotflow
+
+        plotflow.name_project(ctx, p, answer)  # a project started without a name takes the plot's title
     if key == "milestones":
         entries = _entries(answer, "milestones")
         for _, name in stages:  # in stage order
