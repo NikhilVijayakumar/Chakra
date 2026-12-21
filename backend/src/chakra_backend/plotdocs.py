@@ -59,6 +59,10 @@ def _entities(ctx) -> list[tuple[str, str, re.Pattern]]:
     return out
 
 
+def _line_of(text: str) -> str:
+    return " ".join(str(text).split())[:240]
+
+
 def _chunks(body: str):
     """(heading path, text) pieces of one document body."""
     for start, stop, path in knowchunks._sections(body):
@@ -103,6 +107,12 @@ def build(ctx, req: dict) -> dict:
             h = sha256(chunk.encode("utf-8")).hexdigest()[:16]
             hit = [(eid, kind) for eid, kind, rx in entities if rx.search(chunk) or rx.search(path)]
             links = [f"mentions>{eid}" for eid, kind in hit if kind == "role"][:MAX_LINKS]
+            links += [f"applies_to>{eid.replace(':', '.', 1)}" for eid, kind in hit if kind == "stage"][:3]  # the stage nodes made below
+            if ids:
+                links.append(f"follows>{list(ids)[-1]}")  # the part before it in the same document: a walk along a document
+            kept = knowgraph._parse(folder / f"{cid}.md")["tracking"].get("pass2") if (folder / f"{cid}.md").is_file() else None
+            if kept and kept.get("chunk") == h:  # links a model proposed and code accepted stay while the text is the same
+                links += [x for x in kept.get("links", []) if x not in links]
             tags = ",".join(sorted({eid for eid, kind in hit if kind == "stage"}))
             if not hit:
                 unlinked.append(cid)
@@ -110,7 +120,7 @@ def build(ctx, req: dict) -> dict:
             counts["new" if not prev else "same" if prev == h else "changed"] += 1
             first = next((ln.strip(" -*#") for ln in chunk.splitlines() if ln.strip(" -*#")), path)
             knowgraph.put(folder, cid, (path.split(" / ")[-1] or rel)[:160], "chunk", 4, doc_id, first[:240], chunk, links, tags=tags, sources=f"{sources[n_src - 1]}/{rel}#{path}"[:300], by=by, via="script",
-                          tracking={"chunk": h, "document": rel, "headingPath": path})
+                          tracking={"chunk": h, "document": rel, "headingPath": path, **({"pass2": kept} if kept and kept.get("chunk") == h else {})})
             ids[cid] = h
         for gone in set((before.get("chunks") or {})) - set(ids):  # a heading that is no longer in the document
             (folder / f"{gone}.md").unlink(missing_ok=True)
@@ -123,6 +133,10 @@ def build(ctx, req: dict) -> dict:
             (folder / f"{cid}.md").unlink(missing_ok=True)
             counts["removed"] += 1
         (folder / f"{gone}.md").unlink(missing_ok=True)
+    for st in studio._rows(studio.studio_ctx(ctx), "stages"):  # the stage nodes the chunks point to
+        if len(st["name"]) > 4:
+            knowgraph.put(folder, f"stage.{_slug(st['name'])}", f"Stage: {st['name']}", "concept", 2, "", _line_of(st.get("description") or st["name"]), st.get("description") or st["name"], [],
+                          tags="stage", by=by, via="script")
     ledger = {"store": store, "title": title, "built": time.strftime("%Y-%m-%d %H:%M"), "sources": sources, "documents": docs,
               "totals": {"documents": len(docs), "chunks": sum(len(d["chunks"]) for d in docs.values())}}
     ledger_file.write_text(json.dumps(ledger, ensure_ascii=False, indent=1), encoding="utf-8")

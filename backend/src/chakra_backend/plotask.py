@@ -65,7 +65,7 @@ def _plot(ctx, p, args: list[str]) -> str:
     folder = _folder(ctx, p)
     versions = plotstores._read_versions(folder)
     if sub == "versions":
-        return "\n".join(f"v{v['n']} · {v['stage']} · {v['phase']} · problems {sum(v['quality'].values())} ({', '.join(f'{k} {n}' for k, n in v['quality'].items() if n) or 'none'})" for v in versions)
+        return "\n".join(f"v{v['n']} · {v['stage']} · {v['phase']} · problems {sum(v['quality'].values())} ({', '.join(f'{k} {n}' for k, n in v['quality'].items() if n) or 'none'})" + (f" · WARNING {'; '.join(v['warnings'])}" if v.get("warnings") else "") for v in versions)
     db = knowgraph.sync(folder)
     if sub == "nodes":
         store = rest[0] if rest else ""
