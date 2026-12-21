@@ -25,6 +25,7 @@ DEFAULTS = {
     # role names of the raters; `always` rate every stage, `perStage` are added for the stage (its lead is resolved from the stage)
     "raters": {"always": ["Plot Section Head", "Plot Product Owner"], "perStage": ["stage lead", "Narada creative lead", "Narada marketing leads", "QA Lead", "Audit Lead"]},
     "limits": {"qaRounds": 2, "auditRounds": 1},
+    "brainstorm": False,  # the Pitch stage makes the idea; True adds the scored brainstorm of the whole team before the first stage
     "carryLeftovers": True,  # after the last round the open gaps go into the stage output and the work goes on
     "auditPerStage": True,
 }

@@ -104,7 +104,8 @@ def build(ctx, p: dict) -> dict:
             title = f"{st['name']}: {dept} (one piece)"[:110]
             tpl = template(title, {
                 "roleTemplateId": lead["id"], "stage": [st["stage"]], "genres": studio._split(ts[0]["genres"]), "skillIds": skills[:40], "tools": list(dict.fromkeys(i for t in ts for i in studio._split(t["tools"]))),
-                "objective": ("Do all of these as one piece, in this order, then check your own work against the agreed plan of the stage and the knowledge pack before you answer. "
+                "objective": (("Begin your answer with one line `Title: <a working title for the story>`: it names the project. If the owner gave an idea, build on it; if not, invent an original one. " if st is p["out"][0] else "")
+                              + "Do all of these as one piece, in this order, then check your own work against the agreed plan of the stage and the knowledge pack before you answer. "
                               f"You carry the skills of your whole department.\n{parts}")[:12000],
                 "inputSpec": "The agreed stage plan, the work of the earlier stages, and the knowledge pack.", "outputSchema": f"One section for each part, headed with its title:\n{outs}"[:8000],
                 "acceptance": "\n".join(t["acceptance"] for t in ts if t["acceptance"])[:3000], "retryMax": str(max(int(t["retry_max"] or 2) for t in ts)), "runtimes": [], "kind": "", "reviews": []})
