@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import knowgraph, plotsettings, plotstores, studio, studioprojects, toolsets
+from . import knowgraph, plotknowledge, plotsettings, plotstores, studio, studioprojects, toolsets
 
 LOCAL, PULL = 6_000, 12_000  # characters of pack: a model that can only be pushed to, and one that can also look things up
 STOP = set("this that with from have been were their there which would about into than then them they will your what when where while also more most some such only over each other these those being after before because".split())
@@ -22,6 +22,21 @@ STOP = set("this that with from have been were their there which would about int
 NEEDS = (("character", ("plot", "setting")), ("setting", ("character",)), ("world", ("character",)), ("summary", ("character", "setting", "relationship", "plot")),
          ("chapter", ("plot", "character", "setting", "crime")), ("event", ("character", "setting", "relationship", "crime", "plot", "technology")), ("detail", ("character", "setting", "plot", "relationship")))
 ALL = plotstores.STORES
+
+
+STAGE_LINES = (("pitch", "Check the genre promise and the audience chunks; do not copy craft text."), ("idea", "Check the genre promise and the audience chunks; do not copy craft text."),
+               ("character", "Give each character want, need, flaw and an arc; hold them to the genre's character principles."), ("setting", "Give each place a function; check the characters for where they live and work."),
+               ("world", "Give each place a function; check the characters for where they live and work."), ("summary", "Use a structure from the product craft; keep to the characters and places that exist."),
+               ("chapter", "End every chapter with a hook; `plot checks` lists chapters without one."), ("event", "Every event needs an earlier cause and a later effect; use the clue list and the problems the checks found."),
+               ("detail", "Read the node you detail in full and its neighbours; change nothing else."))
+
+
+def stage_line(stage: str, kind: str) -> str:
+    if kind.startswith("qa"):
+        return "Start from the problems the checks found, verify each in the text, then look for what code cannot see."
+    if kind.startswith("audit"):
+        return "Judge the whole against the genre promise; use the ratings and the version comparison to see where quality dropped."
+    return next((line for key, line in STAGE_LINES if key in stage.lower()), "Use what the project already holds; do not contradict it.")
 
 
 def _slug(x: str) -> str:
@@ -121,6 +136,31 @@ def _flow(ctx, p, task: dict) -> str:
     return "\n".join(dict.fromkeys(lines))[:900]
 
 
+def _map(ctx, p, task: dict, stage: str, pull: bool) -> str:
+    """What exists and how big it is, so a model knows which kinds of knowledge it can use; for a model that can run commands, the commands and the first one to try."""
+    lines = []
+    try:
+        st = plotknowledge.status(ctx, {})
+        lines += [f"- Team and workflow ({st['team']['division']}): {st['team']['nodes']} nodes: who does and accepts each step, who hands over to whom.",
+                  f"- Genre craft ({plotknowledge.GENRE}): {st['genre']['chunks']} parts from {st['genre']['documents']} documents.", f"- Product craft (Plot): {st['product']['chunks']} parts from {st['product']['documents']} documents."]
+    except Exception:
+        pass
+    folder = plotstores.folder_of(ctx, p.id)
+    versions = plotstores._read_versions(folder)
+    if versions:
+        db = knowgraph.sync(folder)
+        n = {r["tags"]: r["c"] for r in db.execute("SELECT tags, COUNT(*) c FROM node WHERE kind != 'index' GROUP BY tags")}
+        lines.append(f"- This project's stores at version {versions[-1]['n']} ({versions[-1]['stage']}, {versions[-1]['phase']}): " + ", ".join(f"{s} {n.get(s, 0)}" for s in plotstores.STORES) + ".")
+    else:
+        lines.append("- This project's stores: none yet; they are made after the first stage is built.")
+    if pull:
+        first = "plot checks" if str(task.get("kind", "")).startswith(("qa", "audit")) else "plot nodes"
+        lines.append(f"- You can read more with `chakra ask`: plot nodes|node|near|checks|versions|compare|ratings, genre, product, team. Start with `chakra ask {first}`. The skill \"Plot knowledge guide\" says when to use each.")
+    else:
+        lines.append("- The cards below are the knowledge chosen for you; the skill \"Plot knowledge guide\" says what each kind is.")
+    return "\n".join(lines)
+
+
 def build(ctx, p, task: dict, budget: int = LOCAL) -> str:
     """The pack as Markdown under `budget` characters, or empty for a project that is not an agile plot project."""
     if not plotsettings.get(ctx, p.id):
@@ -132,7 +172,7 @@ def build(ctx, p, task: dict, budget: int = LOCAL) -> str:
     g_cards, g_full = _common(ctx, p, stage, words, budget)
     flow = _flow(ctx, p, task)
     # (priority, heading, text): the lowest priority is dropped first
-    parts = [(1, "The story", story[:1200]), (2, "Project canon (cards)", "\n".join(cards)), (2, "Project canon (in full, named by this task)", "\n\n".join(full)), (2, "Problems the checks found", checks),
+    parts = [(1, "What you can read", _map(ctx, p, task, stage, budget > LOCAL)), (1, "The story", story[:1200]), (2, "Project canon (cards)", "\n".join(cards)), (2, "Project canon (in full, named by this task)", "\n\n".join(full)), (2, "Problems the checks found", checks),
              (3, "Craft: genre and product (cards)", "\n".join(g_cards)), (4, "Craft: the text", "\n\n".join(g_full)), (5, "How the work flows", flow)]
     left, out = budget, []
     for pri, head, text in sorted(((p_, h, t) for p_, h, t in parts if t.strip()), key=lambda x: x[0]):

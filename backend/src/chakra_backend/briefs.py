@@ -241,6 +241,11 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
         if key in plotflow.SKILLS and plotsettings.get(ctx, p.id):
             title, text = plotflow.SKILLS[key]
             skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, key)) or text).strip(), key])
+    if plotsettings.get(ctx, p.id):  # the guide to the project's knowledge, for a role or template it was not added to
+        from . import plotguide
+
+        if not any(s[0] == plotguide.NAME for s in skill_texts):
+            skill_texts.append([plotguide.NAME, plotguide.GUIDE, "plot.guide"])
 
     lookup = ""  # a harness that can run commands is told how to look things up; the local model cannot call anything
     if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:
@@ -321,6 +326,9 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
 
         kpack_budget = plotpack.budget_for(req, task)
         kpack = plotpack.build(ctx, p, task, kpack_budget)
+        if kpack:  # one line in the task itself, by stage, so it is not only in a skill
+            parts["objective"] += ("\n\nKnowledge: read the Knowledge pack below before you write (the skill \"Plot knowledge guide\" says what each kind is). "
+                                   + plotpack.stage_line(stage, str(task.get("kind", ""))))
     except Exception as e:
         warnings.append(f"knowledge pack left out: {str(e)[:120]}")
     context = int(req.get("contextTokens") or CONTEXT_TOKENS)
