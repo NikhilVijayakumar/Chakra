@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, audittrail, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, audittrail, ctxwatch, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -249,7 +249,7 @@ def run_task(ctx, req: dict) -> dict:
                  "system": redact(brief["system"]), "user": redact(brief["user"]), "attempts": [], "outputRef": path, "coldStart": cold_start}
     sent_back = bool(task.get("output_ref")) and any(r["project_id"] == p.id and r["task_id"] == task["id"] and r["source"] == "qa" and r["status"] == "open" for r in studio._rows(ctx, "feedback"))
     notes: dict = {}
-    n = 0
+    n, carry = 0, ""
     try:
         for n in range(1, attempts + 1):
             t0 = time.monotonic()
@@ -284,6 +284,8 @@ def run_task(ctx, req: dict) -> dict:
                 u = {"prompt": tk["in"], "completion": tk["out"], "total": tk["total"], "reasoning": tk["reasoning"]}
                 extra = {"harness": {k: res[k] for k in ("sessionId", "apiMs", "turns", "reportedCostUsd", "costBasis")} | {"cacheRead": tk["cacheRead"], "cacheWrite": tk["cacheWrite"]}}
             tokens += int(u["total"] or 0)
+            if carry:  # this reply continued a cut-off answer: the two parts are one answer
+                answer, carry = ctxwatch.join(carry, answer), ""
             answer, said = promptnotes.split(answer, structured)
             notes = {} if private else said or notes
             answer = redact(answer)
@@ -310,6 +312,11 @@ def run_task(ctx, req: dict) -> dict:
             correction = {"role": "user", "content": "Your answer has these problems:\n- " + "\n- ".join(findings)[:800] + "\nAnswer again in the same output format, fixing them."}
             if extraction:
                 chat = [*chat[:2], correction]
+            elif rt == RUNTIME:  # near the window, or cut off: the instructions stay, the rest becomes a memory (ctxwatch)
+                chat, mem, carry = ctxwatch.next_chat(chat, answer, findings, n, cut, bool(fmt) or bool(re.search(r"json", brief["schema"], re.I)), brief["contextTokens"], brief["answerTokens"], u)
+                if mem:
+                    log["attempts"][-1]["compacted"] = {"carried": len(carry), "memoryChars": len(mem), "window": brief["contextTokens"]}
+                    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"{task['id']}/checkpoint.md", "content": mem, "reason": f"memory after attempt {n}"})
             else:
                 chat += [{"role": "assistant", "content": answer}, correction]
     except ChakraError as e:  # the model could not be used: record it, hand the task back
