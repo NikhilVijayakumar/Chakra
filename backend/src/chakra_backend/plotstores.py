@@ -100,10 +100,18 @@ def _mentions(text: str, names: dict[str, str]) -> list[str]:
     return [nid for n, nid in names.items() if len(n) > 2 and re.search(r"\b" + re.escape(n) + r"\b", low)]
 
 
-def build_nodes(documents: list[dict]) -> dict[str, dict]:
+def _fallback(stage: str, text: str, n: int) -> tuple[str, dict]:
+    """A stage output no entry could be read from: kept whole as one node of the store the stage belongs to, so nothing is lost and the pack is never empty."""
+    route = _route([stage]) or ("plot", "output")
+    nid = f"{route[0]}.{_slug(stage)}-whole" + (f"-{n}" if n > 1 else "")
+    return nid, {"store": route[0], "kind": "output", "title": f"{stage} (whole output)"[:160], "body": text.strip()[:20000], "fields": {}, "items": {}, "links": [], "stage": stage, "unresolved": [], "fallback": True}
+
+
+def build_nodes(documents: list[dict], warnings: list[str] | None = None) -> dict[str, dict]:
     """`documents`: `[{stage, text}]`. Returns node id -> `{store, kind, title, body, fields, links, stage, unresolved}`; a name an entry mentions becomes a link when a node of that name exists."""
     nodes: dict[str, dict] = {}
-    for doc in documents:
+    for dn, doc in enumerate(documents, 1):
+        before = len(nodes)
         for e in parse(doc["text"]):
             route = _route(e["path"]) or _route([e["name"]])
             if not route:
@@ -122,6 +130,11 @@ def build_nodes(documents: list[dict]) -> dict[str, dict]:
                 nodes[f"pacing.{_slug(e['name'].split(' - ')[0])}"] = {"store": "pacing", "kind": "pacing", "title": f"Pace of {e['name']}"[:160],
                                                                         "body": "\n".join(f"{k}: {e['fields'][k]}" for k in ("order", "chapter", "reveal", "clue", "hook", "effect", "cause") if e["fields"].get(k)) or "no structure fields",
                                                                         "fields": {k: e["fields"].get(k, "") for k in ("order", "reveal", "clue", "hook")}, "items": {}, "links": [f"about>{nid}"], "stage": doc["stage"], "unresolved": []}
+        if len(nodes) == before and doc["text"].strip():  # nothing could be read from it: keep it whole and say so
+            nid, node = _fallback(doc["stage"], doc["text"], dn)
+            nodes[nid] = node
+            if warnings is not None:
+                warnings.append(f"{doc['stage']}: no entry could be read, stored whole as {nid}")
     names = {n["title"].lower(): nid for nid, n in nodes.items() if n["store"] in ("character", "setting", "crime", "technology")}
     names |= {nid.split(".", 1)[1].replace("-", " "): nid for nid, n in nodes.items() if n["store"] in ("character", "setting", "crime", "technology")}
     event_ids = {nid.split(".", 1)[1]: nid for nid, n in nodes.items() if n["kind"] == "event"}
@@ -199,7 +212,8 @@ def build(ctx, req: dict) -> dict:
     docs = req.get("documents") or []
     if not docs:
         raise ChakraError("validation_failed", "give at least one document {stage, text}")
-    nodes = build_nodes([{"stage": d.get("stage") or stage, "text": d["text"]} for d in docs])
+    warnings: list[str] = []
+    nodes = build_nodes([{"stage": d.get("stage") or stage, "text": d["text"]} for d in docs], warnings)
     versions = _read_versions(folder)
     last = versions[-1]["manifest"] if versions else {}
     manifest, changed = dict(last), {"added": 0, "changed": 0, "same": 0}
@@ -216,10 +230,10 @@ def build(ctx, req: dict) -> dict:
         knowgraph.put(folder, f"store.{store}", store.title(), "index", 2, "", f"The {store} store of this project.", "", [], by=by, via="script")
     q = checks(folder)
     version = {"n": len(versions) + 1, "stage": stage, "phase": phase, "by": by, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "settings": (plotsettings.get(ctx, project) or {}).get("version", 0) if not req.get("into") else 0,
-               "manifest": manifest, "quality": q["counts"], "changes": changed}
+               "manifest": manifest, "quality": q["counts"], "changes": changed, "warnings": warnings}
     versions.append(version)
     (folder / "versions.json").write_text(json.dumps(versions, ensure_ascii=False, indent=1), encoding="utf-8")
-    return {"folder": str(folder), "version": version["n"], "changes": changed, "quality": q["counts"], "nodes": len(nodes)}
+    return {"folder": str(folder), "version": version["n"], "changes": changed, "quality": q["counts"], "nodes": len(nodes), "warnings": warnings}
 
 
 def compare(folder: Path, a: int, b: int) -> dict:
@@ -302,7 +316,7 @@ def analytics(ctx, req: dict) -> dict:
         settings = plotsettings.DEFAULTS
     versions = _read_versions(folder)
     vals = combined(_ratings(folder), settings)["values"]
-    return {"settings": settings, "versions": [{k: v[k] for k in ("n", "stage", "phase", "by", "at", "quality", "changes", "settings")} for v in versions], "ratings": vals,
+    return {"settings": settings, "versions": [{k: v.get(k) for k in ("n", "stage", "phase", "by", "at", "quality", "changes", "settings", "warnings")} for v in versions], "ratings": vals,
             "drops": drops(versions, vals, settings), "checks": checks(folder) if versions else None} | (extras(folder, versions, vals) if versions else {})
 
 

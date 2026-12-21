@@ -11,7 +11,7 @@ import re
 
 from pathlib import Path
 
-from . import knowchunks, messages, planframe, qa, studio, studiodocs, studioprojects, toolsets, vfs
+from . import knowchunks, messages, planframe, plotsettings, qa, studio, studiodocs, studioprojects, toolsets, vfs
 from .errors import ChakraError
 
 CONTEXT_TOKENS = 40000  # what the local models are run with
@@ -246,7 +246,7 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
     if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:
         rs = toolsets.resolve(ctx, task, role)
         lookup = (f"You can look things up about this project by running `chakra ask <what>` (project {p.id}, task {task['id']}; set CHAKRA_PROJECT and CHAKRA_TASK or pass --project and --task). "
-                  f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
+                  f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output" + (", plot, genre, product, team" if plotsettings.get(ctx, p.id) else "") + "." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
 
     if emp["app"] == "vyasa":
         lookup += (f"\n\nTo create or record something in Yojana (project {p.id}, task {task['id']}), end your answer with a block that Chakra carries out as you, "
@@ -293,6 +293,9 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
         if known:
             out += f"\n# What the company has written down\n{known}\n"
             sections["user"].append(["Knowledge map", len(known)])
+        if kpack:
+            out += f"\n# Knowledge pack\n{kpack}\n"
+            sections["user"].append(["Knowledge pack", len(kpack)])
         if lookup:
             out += f"\n# Looking things up\n{lookup}\n"
             sections["user"].append(["Looking things up", len(lookup)])
@@ -312,6 +315,14 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
     except ChakraError:
         known = ""
         knowledge_inputs.clear()
+    kpack, kpack_budget = "", 0
+    try:  # an agile plot project: what its graphs and the genre and product stores hold for this task, chosen by code; a task never fails for want of it
+        from . import plotpack
+
+        kpack_budget = plotpack.budget_for(req, task)
+        kpack = plotpack.build(ctx, p, task, kpack_budget)
+    except Exception as e:
+        warnings.append(f"knowledge pack left out: {str(e)[:120]}")
     context = int(req.get("contextTokens") or CONTEXT_TOKENS)
     answer_tokens = ANSWER_TOKENS
     limit = (context - answer_tokens) * CHARS_PER_TOKEN
@@ -326,6 +337,13 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
     if over > 0 and known:  # the first thing to go
         known = ""
         knowledge_inputs.clear()
+        usr_t = user(earlier)
+        over = len(sys_t) + len(usr_t) - limit
+    if over > 0 and kpack:  # the pack is made smaller, not dropped: its cards of the story and the canon stay
+        from . import plotpack
+
+        kpack = plotpack.build(ctx, p, task, max(1_500, len(kpack) - over))
+        warnings.append("the knowledge pack was made smaller to fit the context")
         usr_t = user(earlier)
         over = len(sys_t) + len(usr_t) - limit
     if over > 0 and earlier:  # the finished work is cut first, evenly
