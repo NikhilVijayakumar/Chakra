@@ -19,11 +19,11 @@ import re
 
 import networkx as nx
 
-from . import knowgraph, plotsettings, plotstores, studio
+from . import knowgraph, plotknowledge, plotsettings, plotstores, studio
 from .errors import ChakraError
 
 VERBS = ("plot", "genre", "product", "team")
-PREFIX = {"genre": "store.plot-genre", "product": "store.plot-product"}
+PREFIX = {"genre": "store.plot-genre", "product": "store.plot-product"}  # `genre` is narrowed to the project's genre where it is used
 STOP = set("this that with from have been were their there which would about into than then them they will your what when where while also more most some such only over each other these those".split())
 
 
@@ -114,7 +114,8 @@ def _common(ctx, p, verb: str, args: list[str]) -> str:
     if verb == "team":
         like, where = f"%{div['id'].lower()}%", " AND (id LIKE 'team.%' OR id LIKE 'flow.%' OR id LIKE 'guide.%')"
     else:
-        like, where = PREFIX[verb] + "%", f" AND id LIKE '{PREFIX[verb]}%'"
+        prefix = PREFIX[verb] if verb != "genre" else f"store.{plotknowledge.genre_store(plotknowledge.genre_of(div['name']))}"  # this plot's genre only
+        like, where = prefix + "%", f" AND id LIKE '{prefix}%'"
     if args and args[0].lower() == "read":
         nid = _resolve(db, " ".join(args[1:]), where)
         r = db.execute("SELECT title FROM node WHERE id = ?", (nid,)).fetchone()
@@ -136,5 +137,5 @@ def run(ctx, p, task: dict | None, verb: str, args: list[str]) -> str:
 
 def help_lines() -> list[str]:
     return ["  plot versions | nodes [store] | node <id> | near <id> [hops] | checks | compare <a> <b> | ratings [dimension]: this project's stores (story, characters, places, events...)",
-            "  genre <words> | genre read <id>: the genre knowledge (Psychological thriller craft)", "  product <words> | product read <id>: the product craft knowledge (Plot)",
+            "  genre <words> | genre read <id>: the genre knowledge (this plot's genre)", "  product <words> | product read <id>: the product craft knowledge (Plot)",
             "  team <words>: this team and its workflow, who hands over to whom"]

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from . import vfs
 
-AGILE_GENRES = ("Psychological thriller",)
+AGILE_GENRES = ("Psychological thriller", "Action-crime thriller", "Romantic drama", "Romantic thriller")
 FILE = "projects/{id}/plot-settings.json"
 
 DEFAULTS = {

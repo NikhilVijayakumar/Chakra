@@ -28,7 +28,9 @@ PHASES = ("implementation", "qa", "audit", "model", "edit")
 ROUTES = (("relationship", "relationship", "relationship"), ("cast", "character", "character"), ("character", "character", "character"), ("place", "setting", "place"), ("location", "setting", "place"),
           ("geograph", "setting", "place"), ("setting", "setting", "place"), ("crime", "crime", "crime"), ("evidence", "crime", "clue"), ("clue", "crime", "clue"), ("investigat", "crime", "step"),
           ("technolog", "technology", "term"), ("technical", "technology", "term"), ("terms", "technology", "term"), ("psycholog", "psychological", "mind"), ("manipulat", "psychological", "mind"),
-          ("chapter", "plot", "chapter"), ("event", "plot", "event"), ("sequence", "plot", "sequence"), ("beat", "plot", "beat"))
+          ("chapter", "plot", "chapter"), ("event", "plot", "event"), ("sequence", "plot", "sequence"), ("beat", "plot", "beat"),
+          ("romance", "relationship", "relationship"), ("chemistry", "relationship", "relationship"), ("intimate", "relationship", "relationship"), ("heat level", "emotion", "emotion"),
+          ("set piece", "plot", "sequence"), ("fight", "plot", "beat"), ("weapon", "technology", "term"))  # romance and action headings
 HEAD = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 FIELD = re.compile(r"^\s*(?:[-*]\s+)?([A-Za-z][A-Za-z ]{0,30}?):\s*(.*)$")
 

@@ -16,9 +16,10 @@ GUIDE = """You work in a plot team that keeps what it knows in graphs. Your brie
 ## The kinds of knowledge
 A. Common to the plot team (the same for every project of this genre)
 - Team and workflow: who is on the team, who reports to whom, which role does and accepts each step, who a step waits for, and the linked NaradaSutra creative (Direction) and marketing (Audience, Publishing) teams. Use it to know who to hand over to and who checks you. Ask: `chakra ask team <words>`.
-- Genre knowledge (Psychological thriller): what the genre promises its audience, its characters, conflict, settings, and the psychology behind its suspense. Use it for what this genre needs. Ask: `chakra ask genre <words>`, then `chakra ask genre read <id>`.
+- Genre knowledge (the genre of this plot): what the genre promises its audience, its characters, conflict, settings and what drives its tension or feeling. Use it for what this genre needs. Ask: `chakra ask genre <words>`, then `chakra ask genre read <id>`.
 - Product knowledge (Plot): the craft of plot itself: structures (3 act, 5 act, 7 point, hero's journey, story circle), beats, development. Use it for how to build the plot. Ask: `chakra ask product <words>`, then `chakra ask product read <id>`.
 B. Specific to this project (the story as it is built, one version per change)
+- Which stores matter depends on the genre: a thriller leans on crime, psychological and pacing; a romance leans on relationship, emotion and pacing. A store that stays empty for your genre is not an error.
 - plot: chapters, sequences, beats and events, in order. character: who they are, want, need, flaw, arc. crime: the crime, evidence, clues, investigation. setting: places and geography. relationship: who stands to whom and how it changes. technology: the technical terms and devices the story relies on. psychological: manipulation and states of mind. emotion: what the reader should feel, by character and event. pacing: how each event moves tension, with order, reveal, clue, hook.
 - Ask: `chakra ask plot nodes` (the stores and their sizes), `plot nodes <store>` (cards), `plot node <id>` (one in full, with what it links to and what links to it), `plot near <id> [hops]` (its neighbours), `plot checks` (the problems the code found), `plot versions`, `plot compare <a> <b>`, `plot ratings [emotion|pacing|suspense]`.
 C. The Knowledge pack in your brief
@@ -65,8 +66,7 @@ def install(ctx, req: dict) -> dict:
         sid = found["id"]
     else:
         sid = studio.skill_add(s, _owner_req({"name": NAME, "description": DESCRIPTION, "text": GUIDE}))["skill"]["id"]
-    div = plotknowledge._division(ctx)
-    team = {e["role_template_id"] for e in studio.team_of(s, div)}
+    team = {e["role_template_id"] for g in plotknowledge.GENRES for e in studio.team_of(s, plotknowledge._division(ctx, g))}  # every agile plot division
     roles = tasks = 0
     failed: list[str] = []
     for table, key in (("role_templates", "id"), ("task_templates", "role_template_id")):
