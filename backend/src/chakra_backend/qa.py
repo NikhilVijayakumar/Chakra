@@ -162,9 +162,16 @@ def record_signoff(ctx, p, task: dict, answer: str, run: dict) -> dict:
            "score": int(data["score"]) if str(data.get("score", "")).isdigit() else None, "summary": str(data.get("summary", ""))[:1200], "problems": problems,
            "by": {"employeeId": emp["id"], "name": emp["name"], "role": run["employee"]["role"]}, "harness": {"runtime": run["runtime"], "model": run["model"]}, "runId": run["id"]}
     rows = [r for r in vfs.read_json(ctx, _signoffs_file(ctx, p), []) if r["id"] != row["id"]] + [row]
+    rounds = sum(r["taskId"] == task["id"] for r in rows)
+    from . import plotsettings  # a project of the agile workflow carries the gaps left after the last round and goes on, where others wait for a person
+
+    cfg = plotsettings.get(ctx, p.id)
+    if cfg and cfg.get("carryLeftovers") and verdict != "pass" and rounds >= int((cfg.get("limits") or {}).get("qaRounds", MAX_QA_ROUNDS)):
+        plotsettings.add_leftovers(ctx, p.id, task.get("stage", ""), "qa", rounds, problems)
+        row.update({"verdict": "pass", "carried": problems, "summary": ("Gaps carried after the last round: " + row["summary"])[:1200]})
+        verdict = "pass"
     vfs.write_json(ctx, _signoffs_file(ctx, p), rows)
     _problems_to_feedback(ctx, p, problems, emp, run, "QA lead", rework=verdict != "pass", only_new=True)
-    rounds = sum(r["taskId"] == task["id"] for r in rows)
     return row | ({"reopened": _reopen_checks(p, task, problems)} if verdict != "pass" and rounds < MAX_QA_ROUNDS else {})
 
 

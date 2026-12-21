@@ -82,6 +82,10 @@ def _gate(p) -> list[str]:
 
 
 def begin(ctx, base: dict, genre: str, brief: str) -> None:
+    from . import plotflow, plotsettings  # the agile genres start with their own setup and a scored brainstorm
+
+    if plotsettings.uses_agile(genre):
+        return plotflow.begin(ctx, base, genre, brief)
     p = studioprojects._p(ctx, base)
     gate = _gate(p)
     who = _people(planning._team(ctx, p))
@@ -107,8 +111,9 @@ def _make(ctx, p, base: dict, key: str) -> None:
                      "Resolve the section leads' comments and give all the milestones in order. `plan` says what you decided and why; `milestones` lists each with name, goal and stage.",
                      _list_schema("milestones", {"name": _TEXT, "goal": _TEXT, "stage": _enum([n for _, n in stages])}))
     elif key == "milestones":
-        names = [m["name"] for m in p.rows("Milestones")]
-        about = f"Project: {p.row['name']}.\nThe agreed milestones:\n" + "\n".join(f"- {m['name']}: {m['goal']}" for m in p.rows("Milestones"))
+        mine = [m for m in p.rows("Milestones") if not m["name"].startswith("Setup:")]
+        names = [m["name"] for m in mine]
+        about = f"Project: {p.row['name']}.\nThe agreed milestones:\n" + "\n".join(f"- {m['name']}: {m['goal']}" for m in mine)
         ids = _round(ctx, base, "epics", "Epics of the backlog", about, who["manager"], who["leads"], [who["owner"]],
                      "Draft the epics of the backlog: for every milestone one or more epics, each with a title, a goal and its milestone.",
                      "Resolve the team leads' comments and give the agreed epics. `plan` says what you decided and why; `epics` lists each with title, goal and milestone.",
@@ -165,7 +170,7 @@ def _apply(ctx, p, base: dict, key: str, answer: str) -> None:
                 studioprojects.milestone_save(sctx, base | {"name": f"{name}: {e.get('name') or name}"[:200], "goal": str(e.get("goal") or "")[:4000]})
     elif key == "epics":
         entries = _entries(answer, "epics")
-        for m in p.rows("Milestones"):
+        for m in [m for m in p.rows("Milestones") if not m["name"].startswith("Setup:")]:  # the setup epic of an agile project is made at the start
             for e in [e for e in entries if e.get("milestone") == m["name"]] or [{"title": m["name"], "goal": m["goal"]}]:
                 studioprojects.epic_save(sctx, base | {"title": str(e.get("title") or m["name"])[:200], "goal": str(e.get("goal") or "")[:4000], "milestoneId": m["id"]})
     elif key.startswith("stories:"):
@@ -284,18 +289,22 @@ def close_finished(p) -> None:
 def next_sprint(ctx, req: dict, p, sprint: dict) -> dict | None:
     """Called when nothing is ready in the running sprint. A finished one is closed and the next started with the same
     harness choice; after the last, the audit starts. None when there is nothing to move on to."""
-    if not any(s["name"] == "Planning" for s in p.rows("Sprints")) or sprint["name"].startswith("Audit"):
-        return None
-    if any(t["status"] != "done" for t in p.rows("Backlog") if t.get("sprint_id") == sprint["id"]):
-        return None
-    close_finished(p)
-    new = next((s for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]) if s["status"] == "planned"), None)
-    if new:
-        studioprojects._via(projects.sprint_start)(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id, "sprintId": new["id"]})
-    elif not any(s["name"].startswith("Audit") for s in p.rows("Sprints")) and any(s["name"].startswith("Sprint ") for s in p.rows("Sprints")):
-        from . import audit  # here: audit builds on planning, which builds on this
-        started = audit.start(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id})
-        new = next(s for s in p.rows("Sprints") if s["id"] == started["sprintId"])
+    from . import plotaudit  # an agile plot project audits each stage when its sprint is done
+
+    handled, new = plotaudit.after(ctx, req, p, sprint)
+    if not handled:
+        if not any(s["name"] == "Planning" for s in p.rows("Sprints")) or sprint["name"].startswith("Audit"):
+            return None
+        if any(t["status"] != "done" for t in p.rows("Backlog") if t.get("sprint_id") == sprint["id"]):
+            return None
+        close_finished(p)
+        new = next((s for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]) if s["status"] == "planned"), None)
+        if new:
+            studioprojects._via(projects.sprint_start)(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id, "sprintId": new["id"]})
+        elif not any(s["name"].startswith("Audit") for s in p.rows("Sprints")) and any(s["name"].startswith("Sprint ") for s in p.rows("Sprints")):
+            from . import audit  # here: audit builds on planning, which builds on this
+            started = audit.start(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id})
+            new = next(s for s in p.rows("Sprints") if s["id"] == started["sprintId"])
     if not new:
         return None
     settings = f"projects/{p.id}/delivery.json"  # delivery._settings: the choice per sprint

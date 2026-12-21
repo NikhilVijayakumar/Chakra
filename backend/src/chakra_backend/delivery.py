@@ -19,6 +19,7 @@ CORRECTION, VERIFICATION = "correction", "verification"
 
 HARNESS_ORDER = ("lmstudio", "opencode", "agy", "claude", "codex")  # the local model first
 AUTO = ("quality", "time")  # let the history choose the harness
+AUDIT_KINDS = ("audit", "audit_report", "knowledge_audit")
 REVIEW_KINDS = ("consult", "plan_approval", "qa_review", "qa_signoff", "audit", "audit_report", "knowledge_audit", VERIFICATION)
 LIMITS = ("hours", "tokens")
 
@@ -173,15 +174,21 @@ def choose(task: dict, cfg: dict, history: dict) -> tuple[str, str]:
         return runtimes[0], task.get("model", "")
     if "deterministic" in runtimes:
         return "deterministic", ""
-    review = task.get("kind") in REVIEW_KINDS and bool(cfg.get("reviewHarness"))
-    want = cfg["reviewHarness"] if review else cfg["harness"]
+    kind = task.get("kind")
+    cls = "audit" if kind in AUDIT_KINDS else "qa"  # the app-wide choice for this sort of review (harnessdefaults)
+    if kind in REVIEW_KINDS and cfg.get("reviewHarness"):  # the sprint's own review setting wins
+        want, model = cfg["reviewHarness"], cfg.get("reviewModel", "")
+    elif kind in REVIEW_KINDS and cfg.get(f"{cls}Harness"):
+        want, model = cfg[f"{cls}Harness"], cfg.get(f"{cls}Model", "")
+    else:
+        want, model = cfg["harness"], cfg.get("model", "")
     allowed = [h for h in HARNESS_ORDER if not runtimes or h in runtimes] or list(HARNESS_ORDER)
     if want in AUTO:
         known = [(h, got) for h in allowed if (got := _per_task(history, _type(task), h))]
         if known:
             return min(known, key=lambda x: x[1]["seconds"] if want == "time" else (-(x[1]["quality"] or 0), -x[1]["firstTimeRate"], x[1]["seconds"]))[0], ""
     if want in allowed:
-        return want, cfg.get("reviewModel" if review else "model", "")
+        return want, model
     return allowed[0], ""
 
 
@@ -191,7 +198,12 @@ def _file(p) -> str:
 
 
 def _settings(ctx, p, sprint_id: str) -> dict:
-    return {"harness": "lmstudio", "reviewHarness": "", "model": "", "reviewModel": ""} | vfs.read_json(ctx, _file(p), {}).get(sprint_id, {})
+    from . import harnessdefaults  # the app-wide choice, which this sprint's own settings override
+
+    d = harnessdefaults.get(ctx)
+    impl = harnessdefaults.resolve(ctx, "implementation")
+    return {"harness": impl[0], "model": impl[1], "reviewHarness": "", "reviewModel": "",
+            "qaHarness": d["qa"]["harness"], "qaModel": d["qa"]["model"], "auditHarness": d["audit"]["harness"], "auditModel": d["audit"]["model"]} | vfs.read_json(ctx, _file(p), {}).get(sprint_id, {})
 
 
 def _sprint(p, req: dict) -> dict:
