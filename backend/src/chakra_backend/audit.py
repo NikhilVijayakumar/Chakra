@@ -16,7 +16,7 @@ import time
 from datetime import date, timedelta
 from pathlib import Path
 
-from . import planning, projects, qa, studio, studioprojects, vani_quality, vfs
+from . import planning, plotsettings, projects, qa, studio, studioprojects, vani_quality, vfs
 from .errors import ChakraError
 
 KINDS = ("audit", "audit_report")
@@ -139,7 +139,13 @@ def start(ctx, req: dict) -> dict:
     if open_ and not req.get("force"):
         raise ChakraError("validation_failed", f"the last audit round still has open tasks: {', '.join(open_[:8])}")
     limit = planning.rule(ctx, planning.section_of(ctx, p))["max_audit_rounds"]  # Policy `planning`, edited in Samanvaya
-    if len(data["rounds"]) >= limit and not req.get("force"):
+    stage = str(req.get("stageName") or "")  # an agile plot project audits each stage, with the limit of its settings
+    cfg = plotsettings.get(ctx, p.id) if stage else None
+    if cfg:
+        limit = int((cfg.get("limits") or {}).get("auditRounds", limit))
+    mine = [r for r in data["rounds"] if r.get("stage") == stage] if cfg else data["rounds"]
+    stage_id = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "") if cfg else ""
+    if len(mine) >= limit and not req.get("force"):
         raise ChakraError("validation_failed", f"{limit} audit rounds are done; the owner decides what is left (force=true runs another)")
     n = len(data["rounds"]) + 1
     targets = None
@@ -171,15 +177,20 @@ def start(ctx, req: dict) -> dict:
     planned, after = planning.team_plan(ctx, base, team, doers[0]["department"], "", [(t, who[t["id"]]) for t in tpls], [],
                                         f"Audit round {n}. The steps of this project:\n{mapped}", settings)
     for t in sorted((t for t in tpls if t["kind"] == "audit"), key=lambda t: t["id"]):
-        aimed = [i for i, x in tasks.items() if does[i] & set(studio._split(t["reviews"])) and x["status"] == "done" and x.get("output_ref")]
+        aimed = [i for i, x in tasks.items() if does[i] & set(studio._split(t["reviews"])) and x["status"] == "done" and x.get("output_ref") and (not stage_id or x.get("stage") == stage_id)]
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": [*after, *aimed], "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
         specialists.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
+    if cfg and tpls:
+        from . import plotaudit
+        first = next((t for t in tpls if t["kind"] == "audit"), None)
+        if first:
+            specialists += plotaudit.narada_tasks(ctx, p, base, first, stage, n, mapped, after, [i for i, x in tasks.items() if x["status"] == "done" and x.get("output_ref") and x.get("stage") == stage_id])
     made += specialists
     for t in (t for t in tpls if t["kind"] == "audit_report"):
         rec = {"assignee_id": who[t["id"]]["id"], "depends_on": specialists, "title": f"{t['title']} · round {n}", "inputs": f"{t['input_spec']}\n\nThe steps of this project:\n{mapped}"}
         made.append(studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"])
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint, "taskIds": [*planned, *made]})
-    data["rounds"].append({"n": n, "at": qa._now(), "tasks": [*planned, *made], "issues": [], "verdict": ""} | ({} if targets is None else {"targets": targets}))
+    data["rounds"].append({"n": n, "at": qa._now(), "tasks": [*planned, *made], "issues": [], "verdict": ""} | ({"stage": stage} if cfg else {}) | ({} if targets is None else {"targets": targets}))
     _save(ctx, p, data)
     return {"projectId": p.id, "round": n, "sprintId": sprint, "auditTasks": made, "planTasks": planned}
 

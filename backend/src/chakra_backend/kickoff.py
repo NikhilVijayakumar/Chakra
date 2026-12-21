@@ -289,18 +289,22 @@ def close_finished(p) -> None:
 def next_sprint(ctx, req: dict, p, sprint: dict) -> dict | None:
     """Called when nothing is ready in the running sprint. A finished one is closed and the next started with the same
     harness choice; after the last, the audit starts. None when there is nothing to move on to."""
-    if not any(s["name"] == "Planning" for s in p.rows("Sprints")) or sprint["name"].startswith("Audit"):
-        return None
-    if any(t["status"] != "done" for t in p.rows("Backlog") if t.get("sprint_id") == sprint["id"]):
-        return None
-    close_finished(p)
-    new = next((s for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]) if s["status"] == "planned"), None)
-    if new:
-        studioprojects._via(projects.sprint_start)(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id, "sprintId": new["id"]})
-    elif not any(s["name"].startswith("Audit") for s in p.rows("Sprints")) and any(s["name"].startswith("Sprint ") for s in p.rows("Sprints")):
-        from . import audit  # here: audit builds on planning, which builds on this
-        started = audit.start(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id})
-        new = next(s for s in p.rows("Sprints") if s["id"] == started["sprintId"])
+    from . import plotaudit  # an agile plot project audits each stage when its sprint is done
+
+    handled, new = plotaudit.after(ctx, req, p, sprint)
+    if not handled:
+        if not any(s["name"] == "Planning" for s in p.rows("Sprints")) or sprint["name"].startswith("Audit"):
+            return None
+        if any(t["status"] != "done" for t in p.rows("Backlog") if t.get("sprint_id") == sprint["id"]):
+            return None
+        close_finished(p)
+        new = next((s for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]) if s["status"] == "planned"), None)
+        if new:
+            studioprojects._via(projects.sprint_start)(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id, "sprintId": new["id"]})
+        elif not any(s["name"].startswith("Audit") for s in p.rows("Sprints")) and any(s["name"].startswith("Sprint ") for s in p.rows("Sprints")):
+            from . import audit  # here: audit builds on planning, which builds on this
+            started = audit.start(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id})
+            new = next(s for s in p.rows("Sprints") if s["id"] == started["sprintId"])
     if not new:
         return None
     settings = f"projects/{p.id}/delivery.json"  # delivery._settings: the choice per sprint
