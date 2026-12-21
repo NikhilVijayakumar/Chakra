@@ -70,7 +70,8 @@ def seed_workflows(sctx) -> int:
     for product in PRODUCTS:
         if product == insight.PLOT:
             continue
-        market = next((w for w in flows if w["section"] == product and "market research" in w["name"]), None)
+        # M?1 of a product is switched off (the genre page runs one M1 for all products) but its steps stay: a project can use only the roles of its own product's team
+        market = next((w for w in studio._rows(sctx, "workflows") if w["app"] == "naradasutra" and w["section"] == product and "market research" in w["name"] and w["status"] != "retired"), None)
         creative = next((w for w in flows if w["section"] == product and "creative direction" in w["name"]), None)
         if not market or not creative:
             continue

@@ -20,6 +20,7 @@ DIRECTORS = (("Production Head", "Coordinate delivery across all products with t
 WEB = {"Research audience and comparable works", "Collect each channel's current rules", "Choose the support services", "Research the protagonist the audience wants", "Research the antagonist and the crime or pressure", "Research action, tone and endings", "Research looks, period and setting", "Research the target audience and where it lives"}
 GENRES = ("Action-crime thriller", "Psychological thriller", "Romantic drama", "Romantic thriller")
 HUMAN, QA = True, "Quality assurance"
+LEAD_REVIEW = False  # ponytail: the stage lead's review is off (the aspect QA review and the QA sign-off cover it); True brings it back, one more model call per stage
 DROPPED = ("D1", "D4", "W1")  # plan and creative-direction creation is not a workflow: that data is already set (W1 became R1, research only)
 OFF = ("W11",)  # defined, switched off until a budget exists (paid advertising)
 OWNER_NOTE = ("No person takes part in this workflow: you decide, as the owner of this work, from the evidence and the QA verdict, and give the reason. Where the step is an action outside the studio "
@@ -265,7 +266,7 @@ def seed(ctx) -> dict:
             leads = [r for r in SECTIONS[section][2] if r[1] == "lead"]
             lead = next((r[0] for r in leads if r[2] == dept_of[next(m[0] for m in makers if m[0] in dept_of)]), leads[0][0])
             work = [m for m in makers if not m[4]]
-            review = add(task(ids[section, lead], f"Review the {stage.lower()} work ({fid})", sid,
+            review = LEAD_REVIEW and add(task(ids[section, lead], f"Review the {stage.lower()} work ({fid})", sid,
                               f"Review the outputs of the {stage.lower()} stage of {name.lower()}: {'; '.join(m[3] for m in work) or 'the work'}. Say for each whether it does what its task asked, "
                               "what is missing, what is unsourced or unverified, and exactly what the person who made it must fix.", REVIEW_OUT, kind="", inp="The outputs of the stage."), prev)
             # each maker's aspect has its own QA specialist: plain-code measures, a genre benchmark and an in-depth review; checks and people are not reviewed again
@@ -285,13 +286,11 @@ def seed(ctx) -> dict:
                 qa_keys += [
                     add(task(qrole, f"Measure the {base} outputs ({where})", sid, f"Run the deterministic checks on the outputs of: {names}. Is each whole, valid, varied, free of placeholders, not cut off, right the first time.",
                              "JSON report: one score and a list of measures for each output, with the start of the output.", "qa_check", ["deterministic"], aimed, aqa), deps),
-                    add(task(qrole, f"Benchmark the {base} work against the genre ({where})", sid, f"Score the outputs of: {names}, from 0 to 10 for genre fit, originality, specificity and pressure, against the genre's rules and the "
-                             f"project memory. What this work is for: {what} Name the task each problem belongs to and give one concrete fix. List strengths too.", REVIEW_OUT, "qa_review", (), aimed, aqa), deps),
-                    add(task(qrole, f"Review the {base} work in depth ({where})", sid, f"Check that the outputs of: {names}, agree with each other and with the project memory: names, facts, sources, dates, plausibility. "
+                    add(task(qrole, f"Review the {base} work in depth ({where})", sid, f"Score the outputs of: {names}, from 0 to 10 for genre fit, originality, specificity and pressure against the genre's rules, and check that they agree with each other and with the project memory: names, facts, sources, dates, plausibility. "
                              f"What this work is for: {what} List every contradiction, unsourced claim and weak point, naming the task and one concrete fix. If nothing is wrong, say so.", REVIEW_OUT, "qa_review", (), aimed, aqa), deps)]
-            signed = add(task(qa[section], f"Sign off the {stage.lower()} stage ({fid})", sid, "Read the stage's measures and QA reviews and the lead's review and give a verdict, pass or rework, with a score and a list of problems "
-                              "each naming the task it belongs to. Fail any claim without a source and any spoiler.", SIGNOFF, "qa_signoff", inp="The QA measures report, the benchmark and in-depth reviews and the lead's review of the stage."),
-                         qa_keys + [review])
+            signed = add(task(qa[section], f"Sign off the {stage.lower()} stage ({fid})", sid, "Read the stage's measures and QA reviews and give a verdict, pass or rework, with a score and a list of problems "
+                              "each naming the task it belongs to. Fail any claim without a source and any spoiler.", SIGNOFF, "qa_signoff", inp="The QA measures report, the benchmark and in-depth reviews and the QA reviews of the stage."),
+                         qa_keys + ([review] if review else []))
             gate = [signed]
         full = f"{fid} {name}"
         req = {"name": full, "app": APP, "section": section, "kind": kind, "steps": out_steps, "inputSpec": inp, "description": f"{name}. Each stage: the specialists, the lead's review, the QA specialist of each aspect "

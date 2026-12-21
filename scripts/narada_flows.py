@@ -114,26 +114,38 @@ TEMPLATES = {
 }
 
 
+TEMPLATES["refresh"] = [("What changed", ["Each section kept, changed or dropped, with the source and date that decided it", "What the sources no longer support"]),
+                        ("The updated document", ["The whole document, every unchanged section kept as it was", "Changed passages cite their sources"]),
+                        ("Still unverified", ["Claims no source could confirm", "What to check next time"])]
+PER_STEP = 4  # headings one writing step covers
 UPDATE = "If an earlier version of this report exists, update it: keep what its sources still support, change what changed, and say what changed and when."
 CHECKING_STEP = lambda role, what: (role, "Evidence", f"Check what exists: {what}", f"List the earlier versions of the {what} held for this genre with their dates. Mark what is older than 180 days, what a source has changed since, and what is missing. " + UNK, "List with dates, what to keep and what to refresh.", "Evidence audit")  # noqa: E731
 
 
 def report(name, key, role, aspect, stage="Evidence", about="", machine="", sourced=True):
-    """The steps that write one report: an outline of the main headings, one step per heading (never the whole report at once), a citation check and the assembly."""
+    """The steps that write one report: collect and read its sources (code), the writing in steps of PER_STEP headings (one step when it fits), the assembly, and the citation check (code)."""
     heads = TEMPLATES[key]
     outline = ("; ".join(f"{h} ({', '.join(s)})" for h, s in heads))
     question = f"What do reliable, current sources establish for the {name} report of the genre in the project input? {about}".strip()
     steps = [] if not sourced else [("Source Verifier", stage, f"Collect sources: {name}", f"Research question: {question}\nSearch: {about[:80]}", "The sources kept for this report.", "Source check"),
              ("Source Verifier", stage, f"Read sources: {name}", f"Research question: {question}\nTopics: {'; '.join(h for h, _ in heads)}", "The notes: facts with their source and exact words, by topic.", "Source check"),
              ]
-    steps += [(role, stage, f"Outline: {name}", f"List the main headings of the {name} report and, under each, its subsections: write headings and subsections only, no content. Template (the headings stay; "
-              f"change subsections only where the genre of the project input needs it): {outline}. {FOCUS} {about}", "Outline in Markdown: headings and subheadings only.", aspect)]
-    for h, subs in heads:
-        steps.append((role, stage, f"Section: {name} - {h}", f"Write only the section '{h}' of the {name} report, following the outline, with the subsections: {'; '.join(subs)}. "
-                      f"Stay inside this section; the other sections are written by other steps. {CITE_NOTES if sourced else CITE} {UNK} {UPDATE} {about}", f"Markdown: '## {h}' with its subsections and the sources cited.", aspect))
-    steps.append(("Report Editor", stage, f"Assemble: {name}", "Join the sections in the template's order into one Markdown report: one title, a short summary first, then the sections unchanged, then one numbered source list. "
-                  "Mark any claim that has no source id, or whose source is not in the source list, 'unverified' and list it under 'Open points'. Check every heading of the template is present. Do not rewrite the sections." + (f" End with one fenced json block, the same data in this shape for the tools that read it: {machine}" if machine else ""),
-                  f"The {name} report in Markdown: summary, sections, source list, open points.", "Report assembly"))
+    # ponytail: one writing step per PER_STEP headings, no outline step (the template headings are in the objective); a report that fits one step is written and assembled in one call.
+    #           Raise PER_STEP for stronger models, lower it if a small local model cuts the report off.
+    parts = [heads[i:i + PER_STEP] for i in range(0, len(heads), PER_STEP)]
+    rules = f"{CITE_NOTES if sourced else CITE} {UNK} {UPDATE} {about}"
+    outline = "; ".join(f"{h} ({', '.join(s)})" for h, s in heads)
+    fmt = f" End with one fenced json block, the same data in this shape for the tools that read it: {machine}" if machine else ""
+    join = "one title, a short summary first, then the sections in the template's order, then one numbered source list; mark any claim with no source id 'unverified' and list it under 'Open points'."
+    if len(parts) == 1:
+        steps.append((role, stage, f"Assemble: {name}", f"Write the whole {name} report as one Markdown document: {join} Template (the headings stay; change subsections only where the genre of the project input needs it): {outline}. {FOCUS} {rules}" + fmt,
+                      f"The {name} report in Markdown: summary, sections, source list, open points.", aspect))
+    else:
+        for n, part in enumerate(parts, 1):
+            steps.append((role, stage, f"Section: {name} - part {n}", f"Write only these sections of the {name} report, in this order, each with its subsections: " + "; ".join(f"'{h}' ({', '.join(s)})" for h, s in part)
+                          + f". Stay inside them; other steps write the rest. {FOCUS} {rules}", f"Markdown: the sections {', '.join(h for h, _ in part)} with the sources cited.", aspect))
+        steps.append(("Report Editor", stage, f"Assemble: {name}", f"Join the parts in the template's order into one Markdown report: {join} Check every heading of the template is present. Do not rewrite the sections." + fmt,
+                      f"The {name} report in Markdown: summary, sections, source list, open points.", "Report assembly"))
     if sourced:
         steps.append(("Source Verifier", stage, f"Check sources: {name}", "Code checks the assembled report against the kept sources: every cited source opened, every quote in its page, every heading and table present.", "The errors and warnings found.", "Source check"))
     return steps
@@ -147,7 +159,7 @@ PLAN = [("Project Manager", "Plan", "Plan the epics and stories", "From the proj
 
 
 # which workflow's reports the next one reads: the order the research runs in. The seed writes it into each workflow's description as "After: R1, R2."
-STANDALONE = {"P1", "U1"}  # not part of a genre's order: the seed writes "Standalone." into its description
+STANDALONE = {"P1", "U1", "U2"}  # not part of a genre's order: the seed writes "Standalone." into its description
 AFTER = {
     "A1": ["R1"], "F1": ["R1"], "R2": ["R1", "K1"], "R3": ["R2", "A1", "F1"],
     "W2": ["R3"], "D2": ["R3"], "D3": ["W2", "D2"], "W12": ["W2", "D2", "A1"],
@@ -184,8 +196,11 @@ FLOWS = [
     ("U1", "Direction", "audit", "Knowledge audit and renewal plan", "The section (target audience, content rules, product knowledge or genre knowledge), the genre or product, and the list of its documents with their dates, in the project input. Nothing is rewritten here: the audit finds what is stale, unsourced, missing or contradictory and plans the renewal; the research workflows then renew it.", [
         ("Knowledge Auditor", "Evidence", "Check what exists: the documents in scope", "From the list in the project input and the knowledge store, list every document in scope with its date and author. Mark what is older than 180 days and what is missing against what the section needs. " + UNK, "Document list with dates, age and gaps.", "Knowledge audit"),
         *report("Knowledge audit", "audit", "Knowledge Auditor", "Knowledge audit", about="Audit the documents of the scope in the project input. Do not rewrite or repair any of them; say what is wrong and where. " + NOSPOIL,
-                sourced=False, machine='{"issues":[{"document":"document name, or the gap","kind":"stale | unsourced | missing | conflict","severity":"high | medium | low","what":"the problem in one sentence","action":"update | replace | retire | add","workflow":"A1 | F1 | K1 | P1, the research that fixes it"}]}. One row for every issue found, none left out, none merged; severity high when a decision or a release rests on it'),
+                sourced=False, machine='{"issues":[{"document":"document name, or the gap","kind":"stale | unsourced | missing | conflict","severity":"high | medium | low","what":"the problem in one sentence","action":"update | replace | retire | add","workflow":"U2 to update or replace one existing document (cheap: one short run per document); A1 | F1 | K1 | P1 only to add what is missing (a whole new report)"}]}. One row for every issue found, none left out, none merged; severity high when a decision or a release rests on it'),
         ("Direction Product Owner", "Approval", "Approve the renewal plan", "A person reads the audit and the QA verdict and approves which documents are renewed, in what order, or sends the plan back.", "Approved or reasons.", H)]),
+    ("U2", "Direction", "generate", "Knowledge refresh", "One stored knowledge document (its name, genre or product, section and full text) and what is wrong with it, in the project input. Refresh only that document: re-check its claims against current sources, keep what still holds, change what changed. Use this instead of the whole research workflow (K1, A1, F1, P1) to renew a document; those add what is missing.", [
+        *report("Document", "refresh", "Knowledge Auditor", "Refresh", about="Take the document and its problems from the project input. Re-check every claim that is older than 180 days or was flagged; keep a section whose sources still support it word for word. " + NOSPOIL),
+        ("Direction Product Owner", "Approval", "Approve the refreshed document", "A person reads the changes and the QA verdict and accepts the document or sends it back.", "Approved or reasons.", H)]),
     ("F1", "Direction", "generate", "Forbidden topics and words research", "The genre, the genre research (R1) and the audience regions. This is the content-rule data the writing and the marketing of every product are filtered by: what the audience, the platforms, the advertising code and the law do not allow, and what the genre may keep in the story but not in marketing. Every genre of the studio is for adults and mature audiences: strong language, violence, crime and adult themes are allowed, so this is not a children's-content list. The rules exist to stop extremism, to stop a story blaming a religion, gender, ethnicity, nationality, caste, sexuality, disability or profession, to protect real people, and to meet platform and law. Describe slurs by category and never list them.", [
         CHECKING_STEP("Content Rules Researcher", "forbidden topics and words"),
         *report("Forbidden topics", "topics", "Content Rules Researcher", "Forbidden topics"),

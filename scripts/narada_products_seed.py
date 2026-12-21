@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import narada_studio_seed as studio_seed  # noqa: E402  the shared team-and-workflow builder
 from narada_studio_seed import CHANNELS, DOS, GENRE_DIRECTION, HUMAN  # noqa: E402
+from narada_flows import AFTER  # noqa: E402
 
 if len(sys.argv) < 2:
     raise SystemExit("usage: python scripts/narada_products_seed.py <Naradasutra folder>")
@@ -59,44 +60,58 @@ def flows(n: int, product: str) -> list[tuple]:
         (f"M{n}1", t, "generate", f"{t}: market research before development",
          f"The {product} idea or pitch, the owner's limits (money, time, tools) and, only if wanted, a genre. Research the product and its formats and platforms in general; a genre only narrows the audience.", [
             (lead, "Market research", "Scope the research", "List the decisions this research must support, the questions, the evidence that will count, what we already hold (read it first, with dates) and what is missing.", "Questions, evidence standard, existing research and gaps."),
-            (audience, "Market research", f"Research the {product} audience", f"{RESEARCH} {LEDGER} Who they are, where they are, what they read, watch or play and pay for, and what they are tired of.", "Audience findings in the ledger."),
-            (comps, "Market research", f"Find comparable {product} works and their results", f"{RESEARCH} {LEDGER} Recent comparables, how each did, what was different about the ones that worked.", "Comparables in the ledger."),
-            (revenue, "Market research", "Work out prices, fees and realistic income", f"{RESEARCH} {LEDGER} Typical price, platform fee, payout rules for an Indian account, and a low, middle and high income range with the assumption behind each.", "Money findings in the ledger."),
-            (fmt, "Market research", f"Compare the formats of a {product}", f"{RESEARCH} {LEDGER} Each format: what it takes to make, how long, how it earns, and the cheapest way to test demand.", "Format table in the ledger."),
-            (rights, "Market research", "Find the rights and AI-content limits", f"{RESEARCH} {LEDGER} Per format and platform: AI disclosure and ban rules, rights and licence limits, content rules, each from the official page.", "Rules in the ledger."),
-            (verifier, "Market research", "Verify every source", f"{RESEARCH} {VERIFY}", "The ledger with a verdict on every claim."),
-            (critic, "Market research", "Challenge the findings", CHALLENGE, "Weak claims, contrary evidence, gaps, and what would change the conclusion."),
+            (comps, "Market research", f"Find comparable {product} works and their results", f"{RESEARCH} {LEDGER} Recent comparables, how each did, what was different about the ones that worked. The genre's audience is already researched (R1, A1): read it, do not repeat it.", "Comparables in the ledger."),
+            (revenue, "Market research", f"Work out prices, fees, formats and rights for a {product}", f"{RESEARCH} {LEDGER} Typical price, platform fee, payout rules for an Indian account and a low, middle and high income range with the assumption behind each; then each format (what it takes to make, how long, how it earns, the cheapest way to test demand) and, per format and platform, the AI disclosure and ban rules, rights and licence limits from the official page.", "Money, format and rights findings in the ledger."),
+            (verifier, "Market research", "Verify every source and challenge the findings", f"{RESEARCH} {VERIFY} Then: {CHALLENGE}", "The ledger with a verdict on every claim, weak claims, contrary evidence, gaps, and what would change the conclusion."),
             (lead, "Market research", "Review and conclude", "Reconcile the findings with the verification and the challenge. Drop or label what failed. Rank the formats and platforms, give the cheap test for the top two, and state how sure we are and why.", "Ranked formats and platforms, the cheap test, confidence, open gaps."),
             go("Decide whether to develop")]),
         (f"M{n}2", t, "generate", f"{t}: product definition and creative direction", "The approved research and the chosen format.", [
-            (planner, "Product definition", "Write the creative direction", "Audience, promise, hook, tone, what to include, what to leave out, content warnings, and the marketing angle. Tie every choice to a ledger row.", "Direction with do and don't, each tied to evidence."),
-            (planner, "Product definition", "Write the marketing angle", "Say how this product is introduced to its audience: the one-line angle, the first thing shown, what is held back and why. Tie it to a verified ledger row or mark it a hypothesis.", "Marketing angle."),
-            (planner, "Product definition", "Say what to include and what to leave out", "List what a product of this genre must include to satisfy its audience and what to leave out, each tied to a ledger row or marked a hypothesis.", "Include and leave-out list."),
-            (f"{t} Product Lead", "Product definition", "Choose the variant and the scope", "Choose the variant and the scope (length, size, number of parts) that the research supports and the studio can make. Say what it costs in time and tools and what the cheapest test is.", "Variant and scope with cost."),
-            (f"{t} Product Lead", "Product definition", "Define the product and its areas of work", "Length or scope, deliverables, each area of work with who does it, tools, order, risks and marketing moments during development.", "Product definition."),
-            (critic, "Product definition", "Challenge the definition against the research", "Which choices have no evidence behind them, which contradict the research, and what is missing for the team to start.", "List of unsupported or conflicting choices."),
-            (lead, "Product definition", "Check the definition", "Every choice in the definition points to a verified ledger row or is marked a hypothesis. Send back what does not.", "Pass or the list to fix."),
+            (planner, "Product definition", "Write the creative direction", "Audience, promise, hook, tone, what to include, what to leave out, content warnings, and the marketing angle (the one-line angle, the first thing shown, what is held back and why). Tie every choice to a ledger row or mark it a hypothesis.", "Direction with do and don't, the marketing angle, each tied to evidence."),
+            (f"{t} Product Lead", "Product definition", "Define the product and its areas of work", "Choose the variant and the scope (length, size, number of parts) that the research supports and the studio can make; say what it costs in time and tools and the cheapest test. Then: deliverables, each area of work with who does it, tools, order, risks and marketing moments during development.", "Product definition with variant, scope and cost."),
+            (critic, "Product definition", "Challenge and check the definition against the research", "Which choices have no evidence behind them, which contradict the research, and what is missing for the team to start. Every choice must point to a verified ledger row or be marked a hypothesis; send back what does not.", "Pass, or the list to fix."),
             go("Approve the definition")]),
         (f"M{n}3", t, "audit", f"{t}: platform requirements and guidelines", "The chosen format and the platforms to consider (empty: all that fit).", [
-            (platform, "Platform rules", "List platforms with requirements and guidelines", f"{RESEARCH} {LEDGER} Per platform: files and limits, content and AI rules, exclusivity, fees and payout, review time, from its official page.", "One entry per platform."),
-            (platform, "Platform rules", "Check publishing and analytics APIs", f"{RESEARCH} {LEDGER} Per platform: can an app create a draft, publish or schedule, and read analytics; access approval, quota and cost; else manual or CSV.", "API table."),
-            (rights, "Platform rules", "Check each platform against rights and AI rules", f"{RESEARCH} {LEDGER} Which platforms allow this product as made, with its AI use and rights, and which do not.", "Allowed, conditional or blocked, per platform."),
-            (revenue, "Platform rules", "Compare what each platform pays", f"{RESEARCH} {LEDGER} Fees, payout threshold, payout route to India, and a realistic first-year income per platform.", "Money per platform."),
-            (verifier, "Platform rules", "Verify every source", f"{RESEARCH} {VERIFY}", "The entries with a verdict on every claim."),
-            (critic, "Platform rules", "Challenge the platform entries", CHALLENGE, "Weak entries, rules that may have changed, gaps."),
+            (platform, "Platform rules", "List platforms with requirements, guidelines and APIs", f"{RESEARCH} {LEDGER} Per platform: files and limits, content and AI rules, exclusivity, fees and payout, review time, from its official page; and whether an app can create a draft, publish or schedule and read analytics (access approval, quota and cost; else manual or CSV).", "One entry per platform, with an API table."),
+            (rights, "Platform rules", "Check each platform against rights and AI rules, and compare what each pays", f"{RESEARCH} {LEDGER} Which platforms allow this product as made, with its AI use and rights (allowed, conditional or blocked); and per platform: fees, payout threshold, payout route to India and a realistic first-year income.", "Rules and money per platform."),
+            (verifier, "Platform rules", "Verify every source and challenge the platform entries", f"{RESEARCH} {VERIFY} Then: {CHALLENGE}", "The entries with a verdict on every claim, weak entries, rules that may have changed, gaps."),
             (planner, "Platform rules", "Write the marketing tips per platform", "What works on each for this product; label tips without evidence as hypotheses.", "Tips per platform."),
             go("Approve the platform entries")]),
     ]
 
 
+SHARED = "Product"  # the one team that researches every product at once, per genre
+
+
+def shared_flow() -> tuple:
+    """M1: one market research for all products of a genre. Each step covers every product (a section per product), so the sources are read once and the products are compared side by side."""
+    t, every = SHARED, ", ".join(PRODUCTS)
+    owner, lead, comps, revenue, verifier = (f"{t} {x}" for x in ("Market Owner", "Research Lead", "Comparables Analyst", "Revenue Analyst", "Source Verifier"))
+    LEDGER = "Every claim is one row: claim, source address, date read, and 'evidence', 'owner constraint' or 'hypothesis'."
+    ALL = f"Cover every product in this order, one section each: {every}. Share what is common to several products once and say which products it holds for."
+    return ("M1", SHARED, "generate", "Product market research (all products)",
+            f"The genre and the owner's limits (money, time, tools). One pass for all products ({every}); the genre's audience is already researched (R1, A1): read it, do not repeat it.", [
+        (lead, "Market research", "Scope the research", f"For each product ({every}) list the decisions this research must support, the questions, the evidence that will count, what we already hold (read it first, with dates) and what is missing.", "Questions, evidence standard, existing research and gaps."),
+        (comps, "Market research", "Find comparable works and their results", f"{RESEARCH} {LEDGER} {ALL} Recent comparables, how each did, what was different about the ones that worked.", "Comparables in the ledger, a section per product."),
+        (revenue, "Market research", "Work out prices, fees, formats and rights", f"{RESEARCH} {LEDGER} {ALL} Typical price, platform fee, payout rules for an Indian account and a low, middle and high income range with the assumption behind each; each format (what it takes to make, how long, how it earns, the cheapest way to test demand); and per format and platform the AI disclosure and ban rules, rights and licence limits from the official page.", "Money, format and rights findings in the ledger, a section per product."),
+        (verifier, "Market research", "Verify every source and challenge the findings", f"{RESEARCH} Open every source address in the earlier steps. For each claim say supported, partly supported, not supported or source unreachable, and quote the line that decides it; mark what you cannot confirm unverified and do not repair it. Then attack the findings: which claims rest on one source, on press or on memory; what points the other way; what is missing; what would change the conclusion.", "The ledger with a verdict on every claim, weak claims, gaps."),
+        (lead, "Market research", "Review and conclude", f"Reconcile the findings with the verification and challenge. Drop or label what failed. For each product ({every}) rank its formats and platforms, give the cheap test for the top two, and state how sure we are and why. Name what the products share.", "Per product: ranked formats and platforms, the cheap test, confidence, open gaps."),
+        (owner, "Go or no-go", "Decide which products to develop", "A person decides, per product: go, change or stop, with the reason.", "Decision per product.", HUMAN)])
+
+
 studio_seed.APP, studio_seed.SOURCE, studio_seed.NAME = "naradasutra", "narada-products", "Naradasutra"
 studio_seed.SKILL = ("Research before building", "Rules for every Naradasutra product team.", RESEARCH + " You recommend; a person decides, spends and publishes.")
-studio_seed.SECTIONS = {p.title(): section(p) for p in PRODUCTS}
-studio_seed.FLOWS = [f for n, p in enumerate(PRODUCTS, 1) for f in flows(n, p)]
+studio_seed.SECTIONS = {SHARED: section("product"), **{p.title(): section(p) for p in PRODUCTS}}
+studio_seed.FLOWS = [shared_flow()] + [f for n, p in enumerate(PRODUCTS, 1) for f in flows(n, p)]
+# ponytail: M?1 (per-product market research) stays defined but OFF: only the project research (product_research_seed.py) reuses its steps, because a project can use only roles of its own product's team. The genre page runs M1 once for all products.
+MARKET_OFF = tuple(f"M{n}1" for n in range(1, len(PRODUCTS) + 1))
+studio_seed.OFF = (*studio_seed.OFF, *MARKET_OFF)
+AFTER.update({"M1": ["R3"], **{f"M{n}{k}": [f"M{n}2" if k == 3 else "M1"] + (["W2"] if k == 3 else []) for n in range(1, len(PRODUCTS) + 1) for k in (2, 3)}})
 
 
 def direction(sec: str, stage: str, genre: str) -> str:
     hook, do, dont = GENRE_DIRECTION[genre]
+    if sec == SHARED:
+        return f"# {sec}: {stage} - {genre}\n\nStarting hypotheses, to confirm by research.\nHook: {hook}\nDo: {do}\nDon't: {dont}\n{DOS}\n\nProducts: {', '.join(PRODUCTS)}\n\n{RESEARCH}\n"
     p = PRODUCTS[sec.lower()]
     return (f"# {sec}: {stage} - {genre}\n\nStarting hypotheses, to confirm by research.\nHook: {hook}\nDo: {do}\nDon't: {dont}\n{DOS}\n\n"
             f"Variants: {', '.join(p['variants'])}\nAreas of work: {', '.join(p['areas'])}\n" + (f"Owner's starting preferences (confirm or challenge by research): {'; '.join(p['preferences'])}\n" if p.get("preferences") else "") + f"\n{RESEARCH}\n" + ("\n## Channels\n" + CHANNELS + "\n" if stage == "Platform rules" else ""))
