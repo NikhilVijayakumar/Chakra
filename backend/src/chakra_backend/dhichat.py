@@ -10,7 +10,7 @@ import time
 import re
 import sys
 
-from . import dhi, dhipeople, dhiwatch, harness, studio
+from . import dhi, dhipeople, dhiwatch, harness, harnessdefaults, studio
 from .agents import DEFAULT_HARNESS
 from .errors import ChakraError
 
@@ -230,9 +230,10 @@ def send(ctx, req: dict) -> dict:
     to_id = str(req.get("toId") or "")
     if to_id not in (_ceo(s)["id"], "publishing") and not to_id.startswith("review:"):
         raise ChakraError("validation_failed", "you talk with the CEO; the CEO brings the others in")
-    runtime = dhipeople._runtime({**req, "harness": req.get("harness") or DEFAULT_HARNESS}, {})
+    own = harnessdefaults.get(s)["chat"]
+    runtime = dhipeople._runtime({**req, "harness": req.get("harness") or own["harness"] or DEFAULT_HARNESS}, {})  # the person's choice, else the app-wide chat choice, else the old default
     mine = _say(ctx, actor, to_id, "person", text, harness=runtime)
-    return {"message": mine, "replies": _answer(ctx, s, to_id, runtime, str(req.get("model") or ""), text)}
+    return {"message": mine, "replies": _answer(ctx, s, to_id, runtime, str(req.get("model") or (own["model"] if not req.get("harness") else "")), text)}
 
 
 def decide(ctx, req: dict) -> dict:
