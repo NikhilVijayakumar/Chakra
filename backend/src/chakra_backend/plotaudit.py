@@ -10,7 +10,7 @@ For a project with plot settings (`auditPerStage`), the audit is not one round a
 """
 from __future__ import annotations
 
-from . import audit, kickoff, planning, plotsettings, projects, studio, studioprojects, vfs
+from . import audit, kickoff, planning, plotbuild, plotsettings, projects, studio, studioprojects, vfs
 
 CREATIVE, MARKETING = ("Direction",), ("Audience", "Publishing")
 FOCUS = {"creative": "You audit as the creative direction of this genre: does the stage's work hold up as story craft and as a direction the next stages can build on? Name what is weak and where.",
@@ -66,10 +66,12 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
     if name.startswith("Sprint "):  # a stage is built: audit it
         stage = name.split("·", 1)[1].strip() if "·" in name else name
         kickoff.close_finished(p)
+        plotbuild.refresh(ctx, p, next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), ""), "implementation")  # the stage's version of the stores
         started = audit.start(ctx, base | {"stageName": stage})
         return True, next(s for s in p.rows("Sprints") if s["id"] == started["sprintId"]) | {"status": "active"}
     if name.startswith("Audit round"):
         audit.apply_fixes(ctx, p, req)
+        plotbuild.refresh(ctx, p, next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == (audit._load(ctx, p)["rounds"][-1].get("stage") or "")), ""), f"audit-{audit._load(ctx, p)['rounds'][-1]['n']}")
         data = audit._load(ctx, p)
         rnd = data["rounds"][-1]
         stage = rnd.get("stage", "")

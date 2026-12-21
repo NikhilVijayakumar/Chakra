@@ -303,7 +303,7 @@ def analytics(ctx, req: dict) -> dict:
     versions = _read_versions(folder)
     vals = combined(_ratings(folder), settings)["values"]
     return {"settings": settings, "versions": [{k: v[k] for k in ("n", "stage", "phase", "by", "at", "quality", "changes", "settings")} for v in versions], "ratings": vals,
-            "drops": drops(versions, vals, settings), "checks": checks(folder) if versions else None}
+            "drops": drops(versions, vals, settings), "checks": checks(folder) if versions else None} | (extras(folder, versions, vals) if versions else {})
 
 
 def compare_cmd(ctx, req: dict) -> dict:
@@ -319,3 +319,74 @@ def rate_cmd(ctx, req: dict) -> dict:
 
 
 COMMANDS = {("studio", "plot-store-build"): build, ("studio", "plot-store-analytics"): analytics, ("studio", "plot-store-compare"): compare_cmd, ("studio", "plot-store-rate"): rate_cmd}
+
+
+# ---- reading, for the screens
+def _links_of(text: str) -> list[tuple[str, str]]:
+    last = next((ln for ln in reversed(text.splitlines()) if ln.startswith("links:")), "")
+    return [tuple(x.strip().split(">", 1)) for x in last[6:].split(";") if ">" in x]  # type: ignore[misc]
+
+
+def nodes_cmd(ctx, req: dict) -> dict:
+    """`{projectId, store?}`: the nodes of the project's stores with their text and links in and out."""
+    project = records.text(req, "projectId", required=True)
+    folder = Path(req["into"]) if req.get("into") else folder_of(ctx, project)
+    db = knowgraph.sync(folder)
+    store = str(req.get("store") or "")
+    rows = [dict(r) for r in db.execute("SELECT id, title, kind, summary, tags, sources, updated, by FROM node WHERE kind != 'index'" + (" AND tags = ?" if store else "") + " ORDER BY id", (store,) if store else ())]
+    body = {r["id"]: r["body"] for r in db.execute("SELECT id, body FROM fts")}
+    out_, in_ = {}, {}
+    for r in db.execute("SELECT src, rel, dst FROM link"):
+        out_.setdefault(r["src"], []).append({"rel": r["rel"], "id": r["dst"]})
+        in_.setdefault(r["dst"], []).append({"rel": r["rel"], "id": r["src"]})
+    return {"stores": list(STORES), "nodes": [{**r, "store": r["tags"], "stage": str(r["sources"]).removeprefix("stage:"), "body": body.get(r["id"], ""), "out": out_.get(r["id"], []), "in": in_.get(r["id"], [])} for r in rows]}
+
+
+def graph(folder: Path, version: int | None = None, against: int | None = None) -> dict:
+    """The nodes and links at a version, from its manifest and the kept texts. With `against`, each node says whether it was added or changed since that version; ids that were there and are gone are listed."""
+    versions = {v["n"]: v for v in _read_versions(folder)}
+    if not versions:
+        return {"version": 0, "stores": list(STORES), "nodes": [], "edges": [], "removed": [], "versions": []}
+    n = version if version in versions else max(versions)
+    base = versions[against]["manifest"] if against in versions else None
+    manifest = versions[n]["manifest"]
+    nodes, edges = [], []
+    for nid, h in manifest.items():
+        f = folder / "history" / nid / f"{h}.md"
+        text = f.read_text(encoding="utf-8") if f.is_file() else ""
+        status = "same" if base is None else "added" if nid not in base else "changed" if base[nid] != h else "same"
+        nodes.append({"id": nid, "store": nid.split(".", 1)[0], "title": (text.splitlines() or [nid])[0][:80], "status": status})
+        edges += [{"from": nid, "to": d, "rel": r, "dead": d not in manifest} for r, d in _links_of(text)]
+    return {"version": n, "against": against if base is not None else None, "stores": list(STORES), "nodes": nodes, "edges": edges, "removed": sorted(set(base or {}) - set(manifest)),
+            "versions": [{"n": v["n"], "stage": v["stage"], "phase": v["phase"]} for v in versions.values()]}
+
+
+def graph_cmd(ctx, req: dict) -> dict:
+    project = records.text(req, "projectId", required=True)
+    return graph(Path(req["into"]) if req.get("into") else folder_of(ctx, project), int(req["version"]) if req.get("version") else None, int(req["against"]) if req.get("against") else None)
+
+
+def extras(folder: Path, versions: list[dict], values: list[dict]) -> dict:
+    """More for the Analytics tab: nodes per store at each version (and how many changed), the change per stage, and the latest rating of every rater."""
+    per_store, prev = [], {}
+    for v in versions:
+        m = v["manifest"]
+        per_store.append({"n": v["n"], "stores": {s: sum(1 for i in m if i.startswith(s + ".")) for s in STORES},
+                          "changed": {s: sum(1 for i, h in m.items() if i.startswith(s + ".") and prev.get(i) != h) for s in STORES}})
+        prev = m
+    stages: dict[str, dict] = {}
+    for v in versions:
+        s = stages.setdefault(v["stage"], {"stage": v["stage"], "first": v["n"], "quality0": sum(v["quality"].values()), "ratings0": None})
+        s.update({"last": v["n"], "quality1": sum(v["quality"].values())})
+    for s in stages.values():
+        got = {d: [x["mean"] for x in values if x["scope"] == "whole" and x["dimension"] == d and s["first"] <= x["version"] <= s["last"] and x["enough"]] for d in DIMENSIONS}
+        s["ratings"] = {d: round(xs[-1] - xs[0], 2) for d, xs in got.items() if len(xs) > 1}
+        s["problemsChange"] = s["quality1"] - s["quality0"]
+        s.pop("ratings0")
+    last: dict[tuple, dict] = {}
+    for r in _ratings(folder):
+        last[(r["version"], r["scope"], r["dimension"], r["rater"])] = r
+    return {"perStore": per_store, "stageChange": sorted(stages.values(), key=lambda s: (-s["problemsChange"], s["stage"])), "rawRatings": list(last.values())}
+
+
+COMMANDS |= {("studio", "plot-store-nodes"): nodes_cmd, ("studio", "plot-store-graph"): graph_cmd}
