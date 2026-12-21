@@ -108,18 +108,18 @@ def _graph(ckpt: str, prompt: str, seed: int, face: str = "") -> dict:
         "3": {"class_type": "CLIPTextEncode", "inputs": {"text": NEGATIVE, "clip": ["1", 1]}},
         "4": {"class_type": "EmptyLatentImage", "inputs": {"width": 832, "height": 1216, "batch_size": 1}},
         "5": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0], "seed": seed,
-                                                     "steps": 35, "cfg": 6, "sampler_name": "dpmpp_2m", "scheduler": "karras", "denoise": 1}},
+                                                     "steps": 20, "cfg": 6, "sampler_name": "dpmpp_2m", "scheduler": "karras", "denoise": 1}},
         "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
         "7": {"class_type": "ImageScale", "inputs": {"image": ["6", 0], "upscale_method": "lanczos", "width": 416, "height": 608, "crop": "disabled"}},  # a small file: it is a profile picture
         "8": {"class_type": "SaveImage", "inputs": {"images": ["7", 0], "filename_prefix": "chakra_portrait"}},
     }
-    if face:  # image to image: the reference only seeds the picture (pose, light, framing); high denoise makes a new face, so there is no consistent identity
+    if face:  # image to image: the reference seeds pose, light and likeness; low denoise keeps that face while the prompt changes hair, eyes and attire
         g |= {
             "10": {"class_type": "LoadImage", "inputs": {"image": face}},
             "11": {"class_type": "ImageScale", "inputs": {"image": ["10", 0], "upscale_method": "lanczos", "width": 832, "height": 1216, "crop": "center"}},
             "12": {"class_type": "VAEEncode", "inputs": {"pixels": ["11", 0], "vae": ["1", 2]}},
         }
-        g["5"]["inputs"] |= {"latent_image": ["12", 0], "denoise": 0.92}
+        g["5"]["inputs"] |= {"latent_image": ["12", 0], "denoise": 0.5}
     return g
 
 
@@ -172,7 +172,7 @@ def generate(ctx, req: dict) -> dict:
     if f and f.is_file() and not req.get("force") and not req.get("prompt"):
         return {"employeeId": emp["id"], "cached": True, "path": emp["portrait_path"]}
     base = _base(ctx, req)
-    seed = int(emp["portrait_seed"]) + (int(req["variation"]) if req.get("variation") else 0)
+    seed = random.randint(0, 2**32 - 1) + (int(req["variation"]) if req.get("variation") else 0)  # a fresh seed each picture
     faces = _faces(ctx, req)
     face = _upload(base, random.choice(faces)) if faces else ""  # a random face picture each time, so pictures differ
     graph = _graph(_checkpoint(ctx, base, req), emp["portrait_prompt"], seed, face)
@@ -188,7 +188,7 @@ def generate(ctx, req: dict) -> dict:
             dest = studio.images_root(ctx) / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(_call(base, f"/view?{q}", timeout=60))
-            studio._save(ctx, "virtual_employees", dict(emp) | {"portrait_path": rel})
+            studio._save(ctx, "virtual_employees", dict(emp) | {"portrait_path": rel, "portrait_seed": str(seed)})
             return {"employeeId": emp["id"], "cached": False, "path": rel, "reference": face, "workflow": "workflows/portrait-img2img.json"}
         if hist and hist.get("status", {}).get("status_str") == "error":
             raise ChakraError("runtime_error", "ComfyUI could not make the picture (see its console)")
