@@ -72,7 +72,7 @@ def seed_workflows(sctx) -> int:
             continue
         # M?1 of a product is switched off (the genre page runs one M1 for all products) but its steps stay: a project can use only the roles of its own product's team
         market = next((w for w in studio._rows(sctx, "workflows") if w["app"] == "naradasutra" and w["section"] == product and "market research" in w["name"] and w["status"] != "retired"), None)
-        creative = next((w for w in flows if w["section"] == product and "creative direction" in w["name"]), None)
+        creative = next((w for w in flows if w["section"] == product and "creative direction" in w["name"]), None)  # M?2: compares the locked direction, never writes it
         if not market or not creative:
             continue
         first, then = part(market, "m-"), part(creative, "c-")
@@ -82,20 +82,13 @@ def seed_workflows(sctx) -> int:
         put({"name": f"{insight.WORKFLOW} - {product}", "app": "naradasutra", "section": product, "kind": "other", "steps": first + then,
              "inputSpec": "The core idea: story name, setting and premise.",
              "description": "Market research and creative direction for one project before it is built: the division's research workflow, run inside the project."})
-        put({"name": f"{insight.ADVICE} - {product}", "app": "naradasutra", "section": product, "kind": "other",
-             "steps": [take(market, "Find comparable", "market"), take(creative, "Write the creative direction", "creative")],
-             "inputSpec": "The options of a brainstorming.", "description": "Marketing and creative advice before an option is chosen."})
     direction = next((w for w in flows if w["section"] == insight.TEAM_SECTION[insight.PLOT] and "audience research" in w["name"]), None)
     if direction:
         put({"name": f"{insight.WORKFLOW} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": json.loads(direction["steps"]),
              "inputSpec": "The core idea, or the options of a brainstorming.", "description": "Market and creative research for the plot."})
-        try:  # ponytail: R1 no longer has these two steps (it is audience research only), so the plot advice workflow is left as it is until it has a source
-            advice = [take(direction, "Research who the audience is", "audience"), take(direction, "Find comparable works", "comparables")]
-        except StopIteration:
-            advice = []
-        if advice:
-            put({"name": f"{insight.ADVICE} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": advice,
-                 "inputSpec": "The options of a brainstorming.", "description": "Market and creative research for the plot."})
+    for w in flows:  # ponytail: market research gives guidance, it does not brainstorm ideas: the advice workflows are off (the plot team's brainstorm reads the stored reports)
+        if w["name"].startswith(insight.ADVICE) and w["status"] == "active":
+            workflows.workflow_update(sctx, {"workflowId": w["id"], "status": "inactive"})
     sctx.db.commit()
     return made
 
