@@ -67,4 +67,16 @@ def build(ctx, req: dict) -> dict:
     return plotdocs.build(ctx, {"company": APP, "store": GENRE_STORE if which == "genre" else PRODUCT_STORE, "title": title, "sources": sources, "actor": "plotknowledge"})
 
 
-COMMANDS = {("studio", "plot-knowledge-status"): status, ("studio", "plot-knowledge-build"): build}
+def link(ctx, req: dict) -> dict:
+    """`{which: genre|product, runtime?, model?, limit?, dryRun?}`: a model proposes stage and role links for the parts of a common store; code accepts what it can check (`plotlink`).
+    `dryRun` (the default for the app's first run) saves nothing. The team and workflow store has nothing to link."""
+    from . import plotlink
+
+    which = str(req.get("which") or "")
+    if which not in ("genre", "product"):
+        raise ChakraError("validation_failed", "which must be genre or product")
+    return plotlink.link(ctx, {"company": APP, "store": GENRE_STORE if which == "genre" else PRODUCT_STORE, "runtime": req.get("runtime") or "lmstudio", "model": req.get("model") or "",
+                               "limit": req.get("limit") or 30, "dryRun": bool(req.get("dryRun")), "actor": "plotknowledge"})
+
+
+COMMANDS = {("studio", "plot-knowledge-status"): status, ("studio", "plot-knowledge-build"): build, ("studio", "plot-knowledge-link"): link}
