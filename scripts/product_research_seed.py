@@ -89,9 +89,13 @@ def seed_workflows(sctx) -> int:
     if direction:
         put({"name": f"{insight.WORKFLOW} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": json.loads(direction["steps"]),
              "inputSpec": "The core idea, or the options of a brainstorming.", "description": "Market and creative research for the plot."})
-        put({"name": f"{insight.ADVICE} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other",
-             "steps": [take(direction, "Research who the audience is", "audience"), take(direction, "Find comparable works", "comparables")],
-             "inputSpec": "The options of a brainstorming.", "description": "Market and creative research for the plot."})
+        try:  # ponytail: R1 no longer has these two steps (it is audience research only), so the plot advice workflow is left as it is until it has a source
+            advice = [take(direction, "Research who the audience is", "audience"), take(direction, "Find comparable works", "comparables")]
+        except StopIteration:
+            advice = []
+        if advice:
+            put({"name": f"{insight.ADVICE} - {insight.PLOT}", "app": "naradasutra", "section": direction["section"], "kind": "other", "steps": advice,
+                 "inputSpec": "The options of a brainstorming.", "description": "Market and creative research for the plot."})
     sctx.db.commit()
     return made
 
