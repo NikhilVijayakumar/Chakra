@@ -11,7 +11,7 @@ import re
 
 from pathlib import Path
 
-from . import knowchunks, messages, planframe, qa, studio, studiodocs, studioprojects, toolsets, vfs
+from . import knowchunks, messages, planframe, plotsettings, qa, studio, studiodocs, studioprojects, toolsets, vfs
 from .errors import ChakraError
 
 CONTEXT_TOKENS = 40000  # what the local models are run with
@@ -246,7 +246,7 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
     if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:
         rs = toolsets.resolve(ctx, task, role)
         lookup = (f"You can look things up about this project by running `chakra ask <what>` (project {p.id}, task {task['id']}; set CHAKRA_PROJECT and CHAKRA_TASK or pass --project and --task). "
-                  f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
+                  f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output" + (", plot, genre, product, team" if plotsettings.get(ctx, p.id) else "") + "." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
 
     if emp["app"] == "vyasa":
         lookup += (f"\n\nTo create or record something in Yojana (project {p.id}, task {task['id']}), end your answer with a block that Chakra carries out as you, "
