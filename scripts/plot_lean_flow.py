@@ -4,8 +4,8 @@ The long flow gives every specialist task its own step, then a lead's review, th
 agree) when the stage starts (`plotflow.stage_plan`), the department's lead does its part in one step with its specialists' skills, plain code measures the outputs, and the QA lead signs the
 stage off. Fixes and audits are made on demand. Templates are new rows; the long workflow is kept (inactive) and its templates are not changed.
 
-python scripts/plot_lean_flow.py            show what would be built
-python scripts/plot_lean_flow.py --apply    back up the database, then build it (running it again changes nothing)
+python scripts/plot_lean_flow.py [genre ...]            show what would be built (default: all four genres)
+python scripts/plot_lean_flow.py [genre ...] --apply    back up the database, then build them (running it again changes nothing)
 """
 from __future__ import annotations
 
@@ -21,8 +21,12 @@ from chakra_backend import studio, workflows  # noqa: E402
 from chakra_backend.cli import default_context  # noqa: E402
 from chakra_backend.studio import studio_ctx, studio_root  # noqa: E402
 
+FLOWS = {"Psychological thriller": "WF011", "Action-crime thriller": "WF010", "Romantic drama": "WF012", "Romantic thriller": "WF013"}  # the long flow of each genre
 SOURCE_FLOW = "WF011"
-NAME = "Plot (lean): pitch to events · Psychological thriller"  # ends with the genre, as the app looks for it
+
+
+def name_of(genre: str) -> str:
+    return f"Plot (lean): pitch to events · {genre}"  # ends with the genre, as the app looks for it
 MARK = "lean:"  # the `source` of the templates made here
 LEVELS = ("lead", "specialist", "head", "owner", "director")
 
@@ -31,8 +35,8 @@ def _slug(x: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", x.lower()).strip("-")
 
 
-def plan(ctx) -> dict:
-    wf = next(w for w in studio._rows(ctx, "workflows") if w["id"] == SOURCE_FLOW)
+def plan(ctx, genre: str = "Psychological thriller") -> dict:
+    wf = next(w for w in studio._rows(ctx, "workflows") if w["id"] == FLOWS[genre])
     steps = json.loads(wf["steps"])
     tpls = {t["id"]: t for t in studio._rows(ctx, "task_templates")}
     roles = {r["id"]: r for r in studio._rows(ctx, "role_templates")}
@@ -59,7 +63,7 @@ def plan(ctx) -> dict:
         signoff = next((tpls[s["taskTemplateId"]] for s in steps if s["stage"] == sid and kind(s) == "qa_signoff"), None)
         check = next((tpls[s["taskTemplateId"]] for s in steps if s["stage"] == sid and kind(s) == "qa_check"), None)
         out.append({"stage": sid, "name": stages[sid]["name"], "groups": mine, "signoff": signoff, "check": check})
-    return {"wf": wf, "steps": steps, "tpls": tpls, "roles": roles, "out": out, "up": up, "by": by}
+    return {"genre": genre, "wf": wf, "steps": steps, "tpls": tpls, "roles": roles, "out": out, "up": up, "by": by}
 
 
 def show(p: dict) -> None:
@@ -84,7 +88,7 @@ def build(ctx, p: dict) -> dict:
     keymap: dict[str, str] = {}
 
     def template(title: str, fields: dict) -> dict:
-        req = {"actor": "plotlean", "title": title, "source": f"{MARK}{SOURCE_FLOW}", **fields}
+        req = {"actor": "plotlean", "title": title, "source": f"{MARK}{p['wf']['id']}", **fields}
         if title in have:
             return update_t(ctx, {"id": have[title]["id"], **req})["task_template"]
         made["templates"] += 1
@@ -101,7 +105,7 @@ def build(ctx, p: dict) -> dict:
             skills += [i for t in ts for i in studio._split(t["skill_ids"]) if i not in skills]
             parts = "\n".join(f"{n}. {t['title']}: {t['objective']}" for n, t in enumerate(ts, 1))
             outs = "\n".join(f"- ## {t['title']}: {t['output_schema'] or 'text'}" for t in ts)
-            title = f"{st['name']}: {dept} (one piece)"[:110]
+            title = f"{st['name']}: {dept} (one piece)" + ("" if p["genre"] == "Psychological thriller" else f" [{p['genre']}]")
             tpl = template(title, {
                 "roleTemplateId": lead["id"], "stage": [st["stage"]], "genres": studio._split(ts[0]["genres"]), "skillIds": skills[:40], "tools": list(dict.fromkeys(i for t in ts for i in studio._split(t["tools"]))),
                 "objective": (("Begin your answer with one line `Title: <a working title for the story>`: it names the project. If the owner gave an idea, build on it; if not, invent an original one. " if st is p["out"][0] else "")
@@ -128,7 +132,7 @@ def build(ctx, p: dict) -> dict:
         measure = None
         if st["check"]:
             c = st["check"]
-            tpl = template(f"Measure the {st['name']} outputs"[:110], {"roleTemplateId": c["role_template_id"], "stage": [st["stage"]], "runtimes": ["deterministic"], "kind": "qa_check", "inputSpec": c["input_spec"],
+            tpl = template(f"Measure the {st['name']} outputs" + ("" if p["genre"] == "Psychological thriller" else f" [{p['genre']}]"), {"roleTemplateId": c["role_template_id"], "stage": [st["stage"]], "runtimes": ["deterministic"], "kind": "qa_check", "inputSpec": c["input_spec"],
                                                                     "outputSchema": c["output_schema"], "reviews": [new_steps[i]["taskTemplateId"] for i in range(len(new_steps) - len(mine), len(new_steps))],
                                                                     "objective": c["objective"], "genres": studio._split(c["genres"])})
             measure = f"{_slug(st['name'])}-measure"
@@ -143,32 +147,36 @@ def build(ctx, p: dict) -> dict:
         else:
             gate = mine[-1:]
     made["steps"] = len(new_steps)
-    req = {"name": NAME, "app": p["wf"]["app"], "section": p["wf"]["section"], "steps": new_steps, "inputSpec": p["wf"]["input_spec"], "kind": p["wf"].get("kind") or "",
+    req = {"name": name_of(p["genre"]), "app": p["wf"]["app"], "section": p["wf"]["section"], "steps": new_steps, "inputSpec": p["wf"]["input_spec"], "kind": p["wf"].get("kind") or "",
            "description": ("Plot from pitch to events, planned and checked stage by stage: each stage's plan is agreed by the people involved, each department does its part in one step, plain code measures "
                            "the outputs and the QA lead signs the stage off. QA and audit raise problems that are fixed on demand.")}
-    existing = next((w for w in studio._rows(ctx, "workflows") if w["name"] == NAME), None)
+    existing = next((w for w in studio._rows(ctx, "workflows") if w["name"] == name_of(p["genre"])), None)
     if existing:
         workflows.workflow_update(ctx, {"workflowId": existing["id"], **req})
         made["workflow"] = existing["id"]
     else:
         made["workflow"] = workflows.workflow_add(ctx, req)["workflow"]["id"]
-    workflows.workflow_update(ctx, {"workflowId": SOURCE_FLOW, "status": "inactive"})  # the long flow stays, but the app starts the lean one
+    workflows.workflow_update(ctx, {"workflowId": p["wf"]["id"], "status": "inactive"})  # the long flow stays, but the app starts the lean one
     return made
 
 
 def main() -> int:
     ctx = studio_ctx(default_context())
+    wanted = [a for a in sys.argv[1:] if not a.startswith("--")] or list(FLOWS)
     try:
-        p = plan(ctx)
+        plans = [plan(ctx, g) for g in wanted]
         if "--apply" not in sys.argv:
-            show(p)
+            for p in plans:
+                print(f"\n#### {p['genre']}")
+                show(p)
             return 0
         db = studio_root(ctx) / "riddhi.sqlite"
         import sqlite3
-        src, dst = sqlite3.connect(db), sqlite3.connect(str(db) + ".before-lean-plot.bak")
+        src, dst = sqlite3.connect(db), sqlite3.connect(str(db) + f".before-lean-plot-{__import__('time').strftime('%Y%m%d-%H%M%S')}.bak")
         src.backup(dst)
         dst.close(); src.close()
-        print(build(ctx, p))
+        for p in plans:
+            print(p["genre"], build(ctx, p))
         ctx.db.commit()
     finally:
         ctx.db.close()

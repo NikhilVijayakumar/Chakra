@@ -105,7 +105,7 @@ def _common(ctx, p, stage: str, words: list[str], limit: int) -> tuple[list[str]
     tag = f"stage:{_slug(stage)}"
     q = " OR ".join(f'"{w}"' for w in words[:20]) or '"story"'
     out = []
-    for key, label in (("store.plot-genre", "genre"), ("store.plot-product", "product")):
+    for key, label in ((f"store.{plotknowledge.genre_store(plotknowledge.genre_of(div['name']))}", "genre"), ("store.plot-product", "product")):  # this plot's genre only
         found = {}
         for r in db.execute("SELECT n.id, n.title, n.summary, n.tags, f.body FROM fts f JOIN node n ON f.id = n.id WHERE fts MATCH ? AND n.id LIKE ? AND n.kind = 'chunk' ORDER BY rank LIMIT 60", (q, key + "%")):
             score = (6 if tag in r["tags"].split(",") else 0) + sum(3 * (w in r["title"].lower()) + (w in r["body"].lower()) for w in words)
@@ -142,9 +142,10 @@ def _map(ctx, p, task: dict, stage: str, pull: bool) -> str:
     """What exists and how big it is, so a model knows which kinds of knowledge it can use; for a model that can run commands, the commands and the first one to try."""
     lines = []
     try:
-        st = plotknowledge.status(ctx, {})
+        genre = plotknowledge.genre_of(studio._get(ctx, "divisions", p.row["division_id"], "division")["name"])
+        st = plotknowledge.status(ctx, {"genre": genre})
         lines += [f"- Team and workflow ({st['team']['division']}): {st['team']['nodes']} nodes: who does and accepts each step, who hands over to whom.",
-                  f"- Genre craft ({plotknowledge.GENRE}): {st['genre']['chunks']} parts from {st['genre']['documents']} documents.", f"- Product craft (Plot): {st['product']['chunks']} parts from {st['product']['documents']} documents."]
+                  f"- Genre craft ({genre}): {st['genre']['chunks']} parts from {st['genre']['documents']} documents.", f"- Product craft (Plot): {st['product']['chunks']} parts from {st['product']['documents']} documents."]
     except Exception:
         pass
     folder = plotstores.folder_of(ctx, p.id)

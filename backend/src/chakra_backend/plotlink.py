@@ -29,13 +29,13 @@ def _slug(x: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", str(x).lower()).strip("-")
 
 
-def lists(ctx, division_section: str = "Plot") -> tuple[dict[str, str], dict[str, str]]:
+def lists(ctx, division_section: str = "Plot", genre: str = "") -> tuple[dict[str, str], dict[str, str]]:
     """(stage id -> name, role id -> name) offered to the model."""
     s = studio.studio_ctx(ctx)
     stages = {f"stage.{_slug(r['name'])}": r["name"] for r in studio._rows(s, "stages") if len(r["name"]) > 4 and r.get("section", division_section).lower() in ("", division_section.lower())}
     from . import plotknowledge  # the roles of the team this knowledge is for, not every plot role of every genre
 
-    team = {e["role_template_id"] for e in studio.team_of(s, plotknowledge._division(ctx))}
+    team = {e["role_template_id"] for e in studio.team_of(s, plotknowledge._division(ctx, genre or plotknowledge.GENRE))}
     roles = {f"role.{_slug(r['id'])}": r["name"] for r in studio._rows(s, "role_templates") if r["id"] in team and r.get("level") in ("director", "head", "owner", "lead")}  # the roles that decide; a list of every specialist is too long for a small model
     return stages, roles
 
@@ -98,7 +98,7 @@ def link(ctx, req: dict) -> dict:
     folder = Path(req["into"]) if req.get("into") else knowgraph._folder(ctx, records.text(req, "company", required=True))
     runtime, model = str(req.get("runtime") or lmstudio.RUNTIME), str(req.get("model") or "")
     limit = max(1, min(int(req.get("limit") or 30), 200))
-    stages, roles = lists(ctx)
+    stages, roles = lists(ctx, genre=str(req.get("genre") or ""))
     if not stages or not roles:
         raise ChakraError("not_found", "no stages or roles to link to")
     db = knowgraph.sync(folder)

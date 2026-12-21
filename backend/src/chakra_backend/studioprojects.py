@@ -118,6 +118,9 @@ def discard(ctx, pid: str) -> None:
                        ("c_studio_project_members", "project_id"), ("c_studio_projects", "id")):
         ctx.db.execute(f"DELETE FROM {table} WHERE {col}=?", (pid,))
     ctx.db.commit()
+    import shutil  # the stores of a plot are kept in a folder of the project's id, which a later project gets again
+
+    shutil.rmtree(studio.studio_root(ctx) / "plotstores" / pid.lower(), ignore_errors=True)
 
 
 def project_create(ctx, req: dict) -> dict:
