@@ -16,7 +16,7 @@ import json
 import re
 import time
 
-from . import employeework, planning, plotsettings, projects, studio, studioprojects, vfs
+from . import employeework, planning, plotsettings, projects, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 LINKED_APP = "naradasutra"
@@ -148,6 +148,35 @@ def begin(ctx, base: dict, genre: str, brief: str) -> None:
     p = studioprojects._p(ctx, base)
     setup_epic(ctx, p, base)
     scored_brainstorm(ctx, studioprojects._p(ctx, base), base, genre, brief)
+
+
+# ---- the name
+AUTO_NAME = "New plot"
+
+
+def idea_title(answer: str) -> str:
+    """The title of the selected idea in the product owner's final answer: a `Title:` line, else the first heading. Empty when none is found."""
+    for pattern in (r"(?im)^[\s>*#_-]*(?:selected idea|selected|title)\b[\s*_]*[:\-–][\s*_]*(.+)$", r"(?m)^#{1,3}\s+(.+)$"):
+        for m in re.finditer(pattern, answer):
+            t = re.sub(r"^(?:selected idea|title)\s*[:\-–]\s*", "", m.group(1).strip().strip("*_\"'“”# ").strip(), flags=re.I).strip("*_\"'“” ")
+            if 2 < len(t) and not re.match(r"(?i)(selected|why|ranking|options|the idea|final|decision|choice|summary|brainstorm|premise)\b", t):
+                return t[:80]
+    return ""
+
+
+def name_project(ctx, p, answer: str) -> str:
+    """The project made without a name is named for the plot once the brainstorm is agreed. A project the owner named is left alone. Returns the new name, or ''."""
+    if not p.row["name"].startswith(AUTO_NAME):
+        return ""
+    title = idea_title(answer)
+    if not title:
+        return ""
+    taken = {r["name"].strip().lower() for r in studio._rows(ctx, "studio_projects") if r["id"] != p.id}
+    name, n = title, 2
+    while name.lower() in taken:
+        name, n = f"{title[:74]} ({n})", n + 1
+    writes.store(ctx, ctx.registry.get("studio_projects"), {**p.row, "name": name})
+    return name
 
 
 # ---- the finish
