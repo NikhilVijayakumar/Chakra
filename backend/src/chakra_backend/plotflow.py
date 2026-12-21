@@ -34,6 +34,36 @@ SETUP_STORIES = (
 )
 
 
+# The skills of the steps of the agile plot workflow. A step is found by its plan (`kickoff:<plan>:<project>`) and the word before the colon in its title; `briefs` adds the text to the prompt of
+# that step, and `skills/<plan>.<step>.md` in the studio replaces one. Only projects with plot settings get them.
+SKILLS = {
+    "brainstorm.draft": ("Brief the brainstorm", """- You are the product owner. State what the product must give its audience and the criteria an idea must meet: genre promise, tone, what is out of bounds.
+- Do not propose ideas. Your brief is what every idea is judged against."""),
+    "brainstorm.ideas": ("Propose story ideas", """- Propose at least two ideas that differ in premise, not in wording. Draw on your own speciality: what would make this story work for the reader, the screen, the market or the craft.
+- Each idea: title, premise in two sentences, protagonist, the central pressure on them, the hook that makes someone want to read on.
+- Use the same titles each time you mention an idea; the scoring is by title.
+- Do not judge other people's ideas here."""),
+    "brainstorm.record": ("Record the brainstorm", """- You are the project manager. Write the record in Markdown: one section per idea with its title, who proposed it, its premise, and the points the team made about it.
+- Merge ideas that are the same under one title and name everyone who proposed it. Do not drop or rank an idea, and add none of your own.
+- `ideas` lists every idea title exactly once, as written in the record. These titles are what everyone scores."""),
+    "brainstorm.score": ("Score the ideas", """- Score every idea in the record, using its exact title as the key. Whole numbers 1 to 5 against the product owner's brief:
+  1 does not meet the brief; 2 weak, with a serious flaw; 3 workable, unremarkable; 4 strong; 5 the one you would back.
+- Score the idea, not the person. Do not give every idea the same score; if you must choose, the scores must show it.
+- One short reason for your scores overall. Plain code adds the scores up, so a missing idea counts against nobody but is reported."""),
+    "brainstorm.discuss": ("Discuss the shortlist", """- You see the ranking. Argue from your speciality for or against each idea on the shortlist: what makes it work, what could break it, what it needs from the next stages.
+- Say which one you would choose and why. Do not repeat the scores; add what they cannot show."""),
+    "brainstorm.final": ("Select the idea", """- You are the product owner. Choose exactly one idea from the shortlist. If the ranking shows a tie, your choice settles it and stands; say that you did.
+- Give the chosen idea in full: title, premise, protagonist, central pressure, stakes, hook, and why it won. Every later stage starts from this text."""),
+    "brainstorm.agree": ("Agree the selection", """- Agree if you can start your part from the chosen idea today. Otherwise say exactly what is missing or wrong, not what you would have preferred."""),
+    "rating": ("Rate emotion, pacing and suspense", """- Rate one dimension of one scope (beginning, middle, end, an event, or the whole) as a whole number 1 to 5, using the rubric in the project settings. Quote the anchor you used.
+- Give one line of reason that names what you saw in the text. A rating with no reason is not recorded.
+- Rate what is on the page, not what the stage intended. Rate emotion by what the reader would feel, pacing by rhythm and release, suspense by the open question and its stakes.
+- If you are the lead of the stage, the same rubric applies: do not rate your own team's work higher for being yours."""),
+    "gaps": ("Name the gaps left after the last round", """- List each gap still open: where it is, what is wrong, why it matters to the next stage, and a fix if you know one.
+- These are written into the stage's output and handed on; the next stage's leads may fix them. Do not hide a gap to make the stage look finished."""),
+}
+
+
 def add_linked(ctx, p, base: dict) -> list[str]:
     """The owners and leads of NaradaSutra's Direction, Audience and Publishing teams of the project's genre become members. Returns their names."""
     div = next(d for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"])

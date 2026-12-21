@@ -233,6 +233,14 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
     if kind in PLAN_SKILLS:
         title, text = PLAN_SKILLS[kind]
         skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, kind)) or text).strip(), kind])
+    plan_for = str(task.get("plan_for", ""))
+    if plan_for.startswith("kickoff:"):  # the steps of an agile plot project have skills of their own
+        from . import plotflow, plotsettings
+
+        key = f"{plan_for.split(':')[1]}.{str(task.get('title', '')).split(':')[0].strip().lower()}"
+        if key in plotflow.SKILLS and plotsettings.get(ctx, p.id):
+            title, text = plotflow.SKILLS[key]
+            skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, key)) or text).strip(), key])
 
     lookup = ""  # a harness that can run commands is told how to look things up; the local model cannot call anything
     if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:
