@@ -28,6 +28,7 @@ def _enum(values: list[str]) -> dict:
 
 
 def _people(team: list[dict]) -> dict:
+    team = [e for e in team if e["app"] != "naradasutra"] or team  # the linked Narada people join a plot as advisers: they never take the owner's, manager's or leads' places
     owner = planning._find(team, ("product owner", "owner", "lead"))
     manager = planning._find(team, (planning.MANAGER, "lead", "owner"))
     seniors = [e for e in team if e["level"] in ("head", "director") and e["id"] not in (owner["id"], manager["id"])]
@@ -208,7 +209,14 @@ def advance(ctx, base: dict, plan_for: str) -> None:
     key = plan_for[len(PREFIX):].rsplit(":", 1)[0]
     owner = base | {"actorId": p.row["creator_id"]}
     p.put("Backlog", p.find("Backlog", final["id"]) | {"review_status": "approved"})  # agreed by the team; also stops a second advance
+    if key.startswith("stage:"):  # a stage's plan is agreed: its work waits for it and nothing else follows from it
+        return
     _apply(ctx, p, owner, key, planning._read(ctx, owner, final))
+    from . import plotflow, plotsettings
+
+    if key == "brainstorm" and plotsettings.get(ctx, p.id):  # the agile projects make the backlog by code and plan each stage when it starts
+        plotflow.after_brainstorm(ctx, studioprojects._p(ctx, base), owner)
+        return
     _make(ctx, studioprojects._p(ctx, base), owner, key if key in ("brainstorm", "milestones") else "stories")
 
 
@@ -268,6 +276,16 @@ def _sprints(ctx, p, base: dict) -> None:
             ids = {t["id"] for t in mine}
             planned: list[str] = []
             departments = list(dict.fromkeys(people[t["assignee_id"]]["department"] for t in mine if t["assignee_id"] in people))
+            from . import plotflow, plotsettings
+
+            if plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
+                added, gate = plotflow.stage_plan(ctx, p, base, sid, stage, mine, previous, brief)
+                for t in mine:
+                    row = p.find("Backlog", t["id"])
+                    inside = [d for d in _after(row) if d in ids]
+                    if not inside or row.get("kind") == "qa_signoff":
+                        p.put("Backlog", row | {"depends_on": ";".join(dict.fromkeys([*_after(row), *gate]))})
+                planned, departments = added, []
             for dept in departments:
                 group = [t for t in mine if people.get(t["assignee_id"], {}).get("department") == dept]
                 steps = [(templates.get(t.get("task_template_id"), {}) | {"title": t["title"], "objective": t["objective"], "output_schema": t.get("output_schema", "")}, people[t["assignee_id"]]) for t in group]

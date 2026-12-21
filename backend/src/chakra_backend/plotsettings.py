@@ -24,7 +24,7 @@ DEFAULTS = {
     "thresholds": {"ratingDrop": 0.5, "majorRatingDrop": 1.0, "ratersDisagree": 2, "minRaters": 3, "countDrop": 1, "majorCountDrop": 3, "flatStretch": 6},
     # role names of the raters; `always` rate every stage, `perStage` are added for the stage (its lead is resolved from the stage)
     "raters": {"always": ["Plot Section Head", "Plot Product Owner"], "perStage": ["stage lead", "Narada creative lead", "Narada marketing leads", "QA Lead", "Audit Lead"]},
-    "limits": {"qaRounds": 3, "auditRounds": 3},
+    "limits": {"qaRounds": 2, "auditRounds": 1},
     "carryLeftovers": True,  # after the last round the open gaps go into the stage output and the work goes on
     "auditPerStage": True,
 }
