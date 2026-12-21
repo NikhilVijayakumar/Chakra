@@ -82,6 +82,10 @@ def _gate(p) -> list[str]:
 
 
 def begin(ctx, base: dict, genre: str, brief: str) -> None:
+    from . import plotflow, plotsettings  # the agile genres start with their own setup and a scored brainstorm
+
+    if plotsettings.uses_agile(genre):
+        return plotflow.begin(ctx, base, genre, brief)
     p = studioprojects._p(ctx, base)
     gate = _gate(p)
     who = _people(planning._team(ctx, p))
@@ -107,8 +111,9 @@ def _make(ctx, p, base: dict, key: str) -> None:
                      "Resolve the section leads' comments and give all the milestones in order. `plan` says what you decided and why; `milestones` lists each with name, goal and stage.",
                      _list_schema("milestones", {"name": _TEXT, "goal": _TEXT, "stage": _enum([n for _, n in stages])}))
     elif key == "milestones":
-        names = [m["name"] for m in p.rows("Milestones")]
-        about = f"Project: {p.row['name']}.\nThe agreed milestones:\n" + "\n".join(f"- {m['name']}: {m['goal']}" for m in p.rows("Milestones"))
+        mine = [m for m in p.rows("Milestones") if not m["name"].startswith("Setup:")]
+        names = [m["name"] for m in mine]
+        about = f"Project: {p.row['name']}.\nThe agreed milestones:\n" + "\n".join(f"- {m['name']}: {m['goal']}" for m in mine)
         ids = _round(ctx, base, "epics", "Epics of the backlog", about, who["manager"], who["leads"], [who["owner"]],
                      "Draft the epics of the backlog: for every milestone one or more epics, each with a title, a goal and its milestone.",
                      "Resolve the team leads' comments and give the agreed epics. `plan` says what you decided and why; `epics` lists each with title, goal and milestone.",
@@ -165,7 +170,7 @@ def _apply(ctx, p, base: dict, key: str, answer: str) -> None:
                 studioprojects.milestone_save(sctx, base | {"name": f"{name}: {e.get('name') or name}"[:200], "goal": str(e.get("goal") or "")[:4000]})
     elif key == "epics":
         entries = _entries(answer, "epics")
-        for m in p.rows("Milestones"):
+        for m in [m for m in p.rows("Milestones") if not m["name"].startswith("Setup:")]:  # the setup epic of an agile project is made at the start
             for e in [e for e in entries if e.get("milestone") == m["name"]] or [{"title": m["name"], "goal": m["goal"]}]:
                 studioprojects.epic_save(sctx, base | {"title": str(e.get("title") or m["name"])[:200], "goal": str(e.get("goal") or "")[:4000], "milestoneId": m["id"]})
     elif key.startswith("stories:"):

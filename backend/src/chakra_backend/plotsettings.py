@@ -59,3 +59,17 @@ def update(ctx, project_id: str, changes: dict) -> dict:
         new[key] = {**now.get(key, {}), **value} if isinstance(value, dict) and isinstance(now.get(key), dict) else value
     vfs.write_json(ctx, FILE.format(id=project_id), new)
     return new
+
+
+LEFTOVERS = "projects/{id}/plot-leftovers.json"
+
+
+def add_leftovers(ctx, project_id: str, stage: str, source: str, round_: int, problems: list) -> None:
+    """Gaps still open after the last round of QA or audit: kept with the project, written into the stage's output, shown to the product owner at sign-off."""
+    rows = vfs.read_json(ctx, LEFTOVERS.format(id=project_id), [])
+    rows.append({"stage": stage, "source": source, "round": round_, "problems": problems})
+    vfs.write_json(ctx, LEFTOVERS.format(id=project_id), rows)
+
+
+def leftovers(ctx, project_id: str) -> list:
+    return vfs.read_json(ctx, LEFTOVERS.format(id=project_id), [])
