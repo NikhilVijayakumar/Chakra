@@ -10,7 +10,8 @@ For a project with plot settings (`auditPerStage`), the audit is not one round a
 """
 from __future__ import annotations
 
-from . import audit, kickoff, planning, plotbuild, plotsettings, projects, studio, studioprojects, vfs
+from .errors import ChakraError
+from . import audit, kickoff, planning, plotbuild, plotflow, plotsettings, projects, studio, studioprojects, vfs
 
 CREATIVE, MARKETING = ("Direction",), ("Audience", "Publishing")
 FOCUS = {"creative": "You audit as the creative direction of this genre: does the stage's work hold up as story craft and as a direction the next stages can build on? Name what is weak and where.",
@@ -66,6 +67,14 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
     if name.startswith("Sprint "):  # a stage is built: audit it
         stage = name.split("·", 1)[1].strip() if "·" in name else name
         kickoff.close_finished(p)
+        if p.row["name"].startswith(plotflow.AUTO_NAME):  # the plot's working title, from the Pitch stage's own `Title:` line
+            for t in p.rows("Backlog"):
+                if t.get("sprint_id") == sprint["id"] and not t.get("kind") and t.get("output_ref"):
+                    try:
+                        if plotflow.name_project(ctx, p, planning._read(ctx, base | {"actorId": p.row["creator_id"]}, t), strict=True):
+                            break
+                    except ChakraError:
+                        continue
         plotbuild.refresh(ctx, p, next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), ""), "implementation")  # the stage's version of the stores
         started = audit.start(ctx, base | {"stageName": stage})
         return True, next(s for s in p.rows("Sprints") if s["id"] == started["sprintId"]) | {"status": "active"}

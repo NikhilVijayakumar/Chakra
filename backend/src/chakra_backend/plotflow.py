@@ -125,12 +125,15 @@ def scored_brainstorm(ctx, p, base: dict, genre: str, brief: str) -> None:
         return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
 
     brief_id = add("Draft", "plan", owner, "You are the product owner. Say what you need from this product and the criteria an idea must meet. Do not propose ideas yourself yet.", [])
+    narada = [e for e in team if e["app"] == LINKED_APP and e["level"] in LINKED_LEVELS][:4]
+    voices = list({e["id"]: e for e in [*who["heads"], *who["leads"], *narada]}.values())  # the heads, the leads and the linked leads speak; not every member
+    scorers = list({e["id"]: e for e in [*who["heads"], *narada]}.values())[:6]
     ideas = [add("Ideas", "consult", e, "Propose at least two clearly different story ideas from your own speciality, each with a title, premise, protagonist, central pressure and hook.", [brief_id])
-             for e in team]
+             for e in voices]
     record_id = add("Record", "consult", manager, "You are the project manager. Write the record of the brainstorm in markdown: every idea with who proposed it and the notes of the discussion. `ideas` lists every idea title once.",
                     ideas, output_schema=RECORD_SCHEMA)
     scores = [add("Score", "consult", e, "Score every idea in the record from 1 to 5 for how well it serves the audience and the genre (1 weak, 5 strong). Give one whole number per idea title and one line of reason.",
-                  [record_id], output_schema=SCORE_SCHEMA) for e in team]
+                  [record_id], output_schema=SCORE_SCHEMA) for e in scorers]
     rank = add("Rank", "brainstorm_rank", manager, "Rank the ideas from the scores. Plain code adds the scores; this step uses no model.", [record_id, *scores], runtimes="deterministic")
     discuss = [add("Discuss", "consult", e, "Discuss the shortlist with the project manager, the heads and the Narada leads: strengths, risks, and which one you would choose and why.", [rank]) for e in _selectors(team, who)]
     final = add("Final", "plan_final", owner, "You are the product owner. Read the ranking and the discussion. Select exactly one idea from the shortlist and give it in full (title, premise, protagonist, central "
@@ -147,16 +150,81 @@ def begin(ctx, base: dict, genre: str, brief: str) -> None:
     add_linked(ctx, p, base)
     p = studioprojects._p(ctx, base)
     setup_epic(ctx, p, base)
-    scored_brainstorm(ctx, studioprojects._p(ctx, base), base, genre, brief)
+    p = studioprojects._p(ctx, base)
+    try:  # the app sends the input as {"story": "..."}
+        data = json.loads(brief)
+        brief = "\n".join(str(v) for v in data.values()) if isinstance(data, dict) else brief
+    except ValueError:
+        pass
+    if brief.strip():
+        plotsettings.update(ctx, p.id, {"brief": brief.strip()[:6000]})  # the owner's own idea, if one was given: the Pitch stage starts from it
+    if (plotsettings.get(ctx, p.id) or {}).get("brainstorm"):
+        scored_brainstorm(ctx, p, base, genre, brief)
+    else:  # the Pitch stage makes the idea: the backlog and the sprints are made now, and each stage is planned when it starts
+        after_brainstorm(ctx, p, base | {"actorId": p.row["creator_id"]})
+
+
+# ---- the stage plan and the backlog
+STAGE_DRAFT = ("Plan this stage before it is done. Say: what the stage must deliver (name each deliverable and what makes it good); what earlier stages already settled that this stage must keep; "
+               "which ideas of the knowledge pack apply (name the genre and product craft you rely on, by id); who does what and in what order; how QA will verify it (the checks it will use) and what the "
+               "audit will look for; the risks. Be specific to this story. Stay under 600 words.")
+STAGE_CHALLENGE = ("Challenge the draft plan from your side: what you could not verify or judge from it, what is missing, wrong or risky, and what acceptance check you would add. Do not simply agree.")
+STAGE_FINAL = ("Answer every challenge: accept it (and change the plan) or reject it with a reason. Give the final plan with the same headings. QA and the audit will hold the work to this plan.")
+
+
+def stage_plan(ctx, p, base: dict, sid: str, stage: str, tasks: list[dict], previous: list[str], brief: str) -> tuple[list[str], list[str]]:
+    """One plan round for a stage, made when its sprint is made: the stage lead drafts, the QA lead and a linked audit lead challenge, the lead finalises, the product owner agrees.
+    Returns (all ids, the ids the work waits for)."""
+    from . import kickoff
+
+    team = planning._team(ctx, p)
+    people = {e["id"]: e for e in team}
+    who = kickoff._people(team)
+    doers = [people[t["assignee_id"]] for t in tasks if t.get("assignee_id") in people and not str(t.get("kind", "")).startswith("qa")]
+    depts = {e["department"] for e in doers}
+    lead = next((e for e in doers if e["level"] == "lead"), None) or next((e for e in team if e["level"] == "lead" and e["app"] != LINKED_APP and e["department"] in depts), None) \
+        or (doers[0] if doers else who["manager"])
+    qa = next((people[t["assignee_id"]] for t in tasks if t.get("kind") == "qa_signoff" and t.get("assignee_id") in people), None)
+    linked = [e for e in team if e["app"] == LINKED_APP and e["level"] in LINKED_LEVELS]
+    audit = next((e for e in linked if "qa lead" in e["project_role"].lower() and "direction" in e["project_role"].lower()), None) or next((e for e in linked if "qa lead" in e["project_role"].lower()), None)
+    idea = (plotsettings.get(ctx, p.id) or {}).get("brief", "") if not previous else ""  # the owner's own idea reaches the first stage's plan
+    about = "\n".join([f"Project: {p.row['name']}. Stage: {stage}.", *([f"The owner's idea: {idea}"] if idea else []), brief, "The work of the stage:", *(f"- {t['title']}" for t in tasks if not str(t.get("kind", "")).startswith("qa"))])[:studioprojects.MAX_FIELD]
+    key = f"{kickoff.PREFIX}stage:{sid}:{p.id}"
+
+    def add(title: str, kind: str, who_: dict, objective: str, after: list[str], schema: str = "") -> str:
+        record = {"title": f"{title}: {stage}"[:200], "kind": kind, "plan_for": key, "stage": sid, "assignee_id": who_["id"], "role_id": who_["project_role_id"], "objective": objective, "inputs": about,
+                  "depends_on": after, "retry_max": "2", **({"output_schema": schema} if schema else {})}
+        return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
+
+    draft = add("Plan", "plan", lead, STAGE_DRAFT, previous)
+    others = list({e["id"]: e for e in (qa, audit) if e and e["id"] != lead["id"]}.values())
+    challenges = [add("Challenge", "consult", e, STAGE_CHALLENGE, [draft]) for e in others]
+    final = add("Final plan", "plan_final", lead, STAGE_FINAL, [draft, *challenges])
+    agreed = [add("Agree", "plan_approval", who["owner"], planning.AGREE, [final], planning.VERDICT_SCHEMA)]
+    return [draft, *challenges, final, *agreed], [final, *agreed]
+
+
+def after_brainstorm(ctx, p, base: dict) -> None:
+    """The idea is agreed. The backlog is made by code, one milestone, epic and story to a stage, and the sprints follow; each stage is planned by its own round when its sprint is made."""
+    from . import kickoff
+
+    for key in ("milestones", "epics"):
+        kickoff._apply(ctx, studioprojects._p(ctx, base), base, key, "")
+    p = studioprojects._p(ctx, base)
+    names = {n for _, n in kickoff._stages(ctx, p)}
+    for epic in p.rows("Epics"):
+        if kickoff._stage_of(p, epic) in names:
+            kickoff._apply(ctx, studioprojects._p(ctx, base), base, f"stories:{epic['id']}", "")
+    kickoff._sprints(ctx, studioprojects._p(ctx, base), base)
 
 
 # ---- the name
 AUTO_NAME = "New plot"
 
 
-def idea_title(answer: str) -> str:
+def idea_title(answer: str, strict: bool = False) -> str:
     """The title of the selected idea in the product owner's final answer: a `Title:` line, else the first heading. Empty when none is found."""
-    for pattern in (r"(?im)^[\s>*#_-]*(?:selected idea|selected|title)\b[\s*_]*[:\-–][\s*_]*(.+)$", r"(?m)^#{1,3}\s+(.+)$"):
+    for pattern in (r"(?im)^[\s>*#_-]*(?:selected idea|selected|title)\b[\s*_]*[:\-–][\s*_]*(.+)$", *(() if strict else (r"(?m)^#{1,3}\s+(.+)$",))):
         for m in re.finditer(pattern, answer):
             t = re.sub(r"^(?:selected idea|title)\s*[:\-–]\s*", "", m.group(1).strip().strip("*_\"'“”# ").strip(), flags=re.I).strip("*_\"'“” ")
             if 2 < len(t) and not re.match(r"(?i)(selected|why|ranking|options|the idea|final|decision|choice|summary|brainstorm|premise)\b", t):
@@ -164,11 +232,11 @@ def idea_title(answer: str) -> str:
     return ""
 
 
-def name_project(ctx, p, answer: str) -> str:
+def name_project(ctx, p, answer: str, strict: bool = False) -> str:
     """The project made without a name is named for the plot once the brainstorm is agreed. A project the owner named is left alone. Returns the new name, or ''."""
     if not p.row["name"].startswith(AUTO_NAME):
         return ""
-    title = idea_title(answer)
+    title = idea_title(answer, strict)
     if not title:
         return ""
     taken = {r["name"].strip().lower() for r in studio._rows(ctx, "studio_projects") if r["id"] != p.id}

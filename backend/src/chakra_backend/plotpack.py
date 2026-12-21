@@ -32,6 +32,8 @@ STAGE_LINES = (("pitch", "Check the genre promise and the audience chunks; do no
 
 
 def stage_line(stage: str, kind: str) -> str:
+    if kind in ("plan", "plan_final", "plan_approval") or kind == "consult":
+        return "Name the knowledge you rely on, by node id: the genre and product craft that applies and what the project stores already hold. QA and the audit will hold the stage to this plan."
     if kind.startswith("qa"):
         return "Start from the problems the checks found, verify each in the text, then look for what code cannot see."
     if kind.startswith("audit"):
