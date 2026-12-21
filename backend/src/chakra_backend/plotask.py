@@ -126,7 +126,7 @@ def _common(ctx, p, verb: str, args: list[str]) -> str:
     rows = db.execute("SELECT n.id, n.title, n.summary, f.body FROM fts f JOIN node n ON f.id = n.id WHERE fts MATCH ? AND n.id LIKE ? AND n.kind != 'index' ORDER BY rank LIMIT 8", (q, like)).fetchall()
     if verb == "team":
         rows = [r for r in rows if r["id"].split(".")[1].startswith(div["id"].lower())]
-    snip = lambda r: _line(r["summary"]) if r["summary"].strip(" #") != r["title"].strip(" #") else _line(" ".join(r["body"].split())[len(r["title"]):].strip(" #-"), 160)  # noqa: E731
+    snip = lambda r: _line(r["summary"]) if r["summary"].strip(" #") != r["title"].strip(" #") else _line(" ".join(ln for ln in r["body"].splitlines() if ln.strip(" #") != r["title"].strip(" #")).strip(" #-"), 160)  # noqa: E731
     return ("\n".join(f"- {r['id']} | {_line(r['title'], 60)} | {snip(r)}" for r in rows) + f"\n\n`chakra ask {verb} read <id>` gives one in full.") if rows else "nothing found"
 
 
