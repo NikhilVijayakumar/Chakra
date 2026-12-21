@@ -166,6 +166,10 @@ def record_signoff(ctx, p, task: dict, answer: str, run: dict) -> dict:
     from . import plotsettings  # a project of the agile workflow carries the gaps left after the last round and goes on, where others wait for a person
 
     cfg = plotsettings.get(ctx, p.id)
+    if cfg and verdict != "pass":  # the state the QA lead judged, as a version of the stores
+        from . import plotbuild
+
+        plotbuild.refresh(ctx, p, task.get("stage", ""), f"qa-{rounds}")
     if cfg and cfg.get("carryLeftovers") and verdict != "pass" and rounds >= int((cfg.get("limits") or {}).get("qaRounds", MAX_QA_ROUNDS)):
         plotsettings.add_leftovers(ctx, p.id, task.get("stage", ""), "qa", rounds, problems)
         row.update({"verdict": "pass", "carried": problems, "summary": ("Gaps carried after the last round: " + row["summary"])[:1200]})
