@@ -30,7 +30,7 @@ DEFAULTS = {
     "auditPerStage": True,
     "semanticStages": ["Plot structure", "Events"],  # v2: where a model reads the candidate against the graph (and craft knowledge) at the checkpoint; its findings never decide a gate alone
     "semanticCompare": "graph",  # graph, common or both
-    "v2": False,  # the v2 workflow (plotv2.py): corrections in their own sprint, no forced pass, no model stage plan; off keeps the legacy flow exactly
+    "v2": True,  # the v2 workflow (plotv2.py) is the plot workflow: starts at Core idea, code-made stage structure, corrections in their own sprint, no forced pass. A project already made keeps what its file says.
 }
 
 
