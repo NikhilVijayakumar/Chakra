@@ -38,8 +38,10 @@ def narada_tasks(ctx, p, base: dict, tpl: dict, stage: str, n: int, mapped: str,
 
 
 def _start_next(ctx, req: dict, p) -> dict | None:
-    close = kickoff.close_finished
-    close(p)
+    for s in p.rows("Sprints"):  # close_finished leaves an audit round open (a repeat round reuses it); moving on closes it, or the next sprint cannot start
+        if s["status"] == "active" and s["name"].startswith("Audit") and all(t["status"] == "done" for t in p.rows("Backlog") if t.get("sprint_id") == s["id"]):
+            p.put("Sprints", s | {"status": "closed"})
+    kickoff.close_finished(p)
     new = next((s for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]) if s["status"] == "planned"), None)
     if new:
         studioprojects._via(projects.sprint_start)(ctx, {k: req[k] for k in ("appId", "actorId") if k in req} | {"projectId": p.id, "sprintId": new["id"]})
