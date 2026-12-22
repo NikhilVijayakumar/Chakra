@@ -11,9 +11,9 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import planning, plotsettings, projects, studio, studioprojects, vfs
+from . import planning, plotgraph, plotpatch, plotsettings, projects, studio, studioprojects, vfs
 
-PENDING = "projects/{id}/plot-v2-pending.json"
+AUDIT, PATCH = "plot_audit", "plot_patch_apply"
 CORRECTION = "Correction"  # the name of a correction sprint: "Correction 1 · <stage>"
 MAX_ROSTER = 40  # most entries one roster may list; more is cut, and said
 
@@ -76,27 +76,18 @@ def tracking_story(ctx, p, base: dict) -> dict:
 
 
 # ---- findings and the correction sprint
-def _pending(ctx, project_id: str) -> list[dict]:
-    return vfs.read_json(ctx, PENDING.format(id=project_id), [])
-
-
 def note_findings(ctx, p, stage: str, source: str, problems: list[dict]) -> int:
-    """QA or audit found something while a sprint runs: it is kept for the correction sprint, and nothing is added to the running one. Returns how many were kept."""
-    rows = _pending(ctx, p.id)
-    for x in problems:
-        if isinstance(x, dict):
-            rows.append({"stage": stage, "source": source, "taskId": str(x.get("taskId", "")), "what": str(x.get("what", ""))[:700], "fix": str(x.get("fix", ""))[:700],
-                         "severity": str(x.get("severity", "")).lower()})
-    vfs.write_json(ctx, PENDING.format(id=p.id), rows)
-    return len(problems)
+    """QA or audit found something while a sprint runs: it goes to the issue registry, and nothing is added to the running sprint. Returns how many were kept."""
+    from . import plotissues
+
+    return plotissues.from_review(ctx, p, stage, source, problems)
 
 
 def pending_for(ctx, p, stage: str) -> list[dict]:
-    return [x for x in _pending(ctx, p.id) if x["stage"] == stage]
+    """The open issues of a stage that a correction sprint should work (see `plotissues.to_correct`)."""
+    from . import plotissues
 
-
-def clear(ctx, p, stage: str) -> None:
-    vfs.write_json(ctx, PENDING.format(id=p.id), [x for x in _pending(ctx, p.id) if x["stage"] != stage])
+    return plotissues.pending(ctx, p, stage)
 
 
 def _start(ctx, req: dict, p, name: str, goal: str) -> dict:
@@ -107,34 +98,61 @@ def _start(ctx, req: dict, p, name: str, goal: str) -> dict:
     return s
 
 
+def _workable(ctx, p, x: dict, tasks: dict) -> bool:
+    return bool(x["scope"] and plotpatch._task_of(p, x["scope"].get("artifact", ""))) or x["taskId"] in tasks
+
+
 def open_correction(ctx, req: dict, p, stage: str) -> dict | None:
-    """One correction sprint for the stage: a fix task for each task that has findings (all its findings in one) and a check of each fix. None when nothing is pending."""
-    rows = pending_for(ctx, p, stage)
+    """One correction sprint for the stage. An issue that names a section is corrected by a section patch: a model gives the replacement (only for what code cannot fix), a code step applies it, and a
+    QA check follows. An issue that names only a task is corrected the old way, by a fix task that rewrites the output. All issues of one artifact or task go in one round. None when nothing can be worked."""
+    from . import plotissues
+
+    tasks = {t["id"]: t for t in planning._tasks(p)}
+    rows = [x for x in pending_for(ctx, p, stage) if _workable(ctx, p, x, tasks)]
     if not rows:
         return None
-    tasks = {t["id"]: t for t in planning._tasks(p)}
+    db = plotissues.db_of(plotgraph.folder_of(ctx, p.id))
     rounds = sum(1 for s in p.rows("Sprints") if s["name"].startswith(f"{CORRECTION} ") and s["name"].endswith(f"· {stage}"))
     sprint = _start(ctx, req, p, f"{CORRECTION} {rounds + 1} · {stage}", f"Fix what the checks found in {stage}.")
     base = {"projectId": p.id}
-    by_task: dict[str, list[dict]] = {}
+    groups: dict[tuple[str, str], list[dict]] = {}
     for x in rows:
-        by_task.setdefault(x["taskId"], []).append(x)
+        groups.setdefault(("section", x["scope"]["artifact"]) if x["scope"] and plotpatch._task_of(p, x["scope"].get("artifact", "")) else ("task", x["taskId"]), []).append(x)
     made: list[str] = []
-    for tid, xs in by_task.items():
-        t = tasks.get(tid)
-        if not t or not t.get("assignee_id"):
-            continue
-        why = "\n".join(f"- ({x['severity'] or '?'}) {x['what']}" + (f" Fix: {x['fix']}" if x["fix"] else "") for x in xs)
-        rec = {"assignee_id": t["assignee_id"], "title": f"Fix {tid}: {len(xs)} finding{'s' if len(xs) > 1 else ''}"[:200], "depends_on": [tid], "kind": "fix", "stage": t.get("stage", ""),
-               "inputs": f"Fixes: {tid}\nWhat is wrong:\n{why}\nRewrite the whole output in the same format; keep what is right.",
-               "objective": f"{t.get('objective', '')}\n\nThis is a correction found by the checks: remove the problems named in the inputs, change nothing else."}
-        fix = (studioprojects.task_add(ctx, base | {"fromTemplateId": t["task_template_id"], "record": rec}) if t.get("task_template_id") else studioprojects.task_add(ctx, base | {"record": rec}))["task"]["id"]
-        made += [fix, *_verify(ctx, p, base, t, fix, why)]
-    if not made:  # findings that name no task of this project cannot be worked: they go to the owner as they are
-        clear(ctx, p, stage)
-        return None
+    manager = planning._team(ctx, p) and next((e for e in planning._team(ctx, p) if e["level"] == "owner" and e["app"] != "naradasutra"), None)
+    for (kind, key), xs in groups.items():
+        why = "\n".join(f"- {x['id']} ({x['severity']}) {x['what']}" + (f" Fix: {x['fix']}" if x["fix"] else "") for x in xs)
+        if kind == "task":
+            t = tasks[key]
+            rec = {"assignee_id": t["assignee_id"], "title": f"Fix {key}: {len(xs)} finding{'s' if len(xs) > 1 else ''}"[:200], "depends_on": [key], "kind": "fix", "stage": t.get("stage", ""),
+                   "inputs": f"Fixes: {key}\nWhat is wrong:\n{why}\nRewrite the whole output in the same format; keep what is right.",
+                   "objective": f"{t.get('objective', '')}\n\nThis is a correction found by the checks: remove the problems named in the inputs, change nothing else."}
+            fix = (studioprojects.task_add(ctx, base | {"fromTemplateId": t["task_template_id"], "record": rec}) if t.get("task_template_id") else studioprojects.task_add(ctx, base | {"record": rec}))["task"]["id"]
+            made += [fix, *_verify(ctx, p, base, t, fix, why)]
+            last = fix
+        else:
+            author = plotpatch._task_of(p, key)
+            need_model = [x for x in xs if not plotpatch.deterministic(ctx, p, x)]
+            fix = ""
+            if need_model:
+                parts = []
+                for x in need_model:
+                    text, _ = plotpatch._read(ctx, p, key)
+                    a, b = plotpatch._span(text, x["scope"]["section"])
+                    parts.append(f"Issue {x['id']} ({x['severity']}): {x['what']}" + (f"\nWhat to do: {x['fix']}" if x["fix"] else "") + f"\nSection {x['scope']['section']} now:\n{text[a:b][:2500]}")
+                rec = {"assignee_id": author["assignee_id"], "title": f"Patch {key.rsplit('/', 1)[-1]}: {len(need_model)} section{'s' if len(need_model) > 1 else ''}"[:200], "depends_on": [author["id"]], "kind": "fix",
+                       "stage": author.get("stage", ""), "output_schema": plotpatch.PATCH_SCHEMA, "objective": f"{author.get('objective', '')}\n\nCorrect only the sections below. Give, for each issue, the whole corrected section "
+                       "(its heading line first, then its fields, in the same format). Change nothing that is not named.", "inputs": "\n\n".join(parts)}
+                fix = studioprojects.task_add(ctx, base | {"record": rec})["task"]["id"]
+                made.append(fix)
+            ids = " ".join(x["id"] for x in xs)
+            apply_ = studioprojects.task_add(ctx, base | {"record": {
+                "title": f"Apply the patches of {key.rsplit('/', 1)[-1]}"[:200], "kind": PATCH, "stage": author.get("stage", ""), "assignee_id": (manager or {}).get("id", author["assignee_id"]), "runtimes": "deterministic",
+                "depends_on": [fix] if fix else [], "inputs": f"Stage: {stage}\nIssues: {ids}", "objective": "Apply the patches. Plain code; no model."}})["task"]["id"]
+            made += [apply_, *_verify(ctx, p, base, author, apply_, why)]
+        for x in xs:
+            plotpatch._mark(db, x["id"], "assigned", f"correction sprint {rounds + 1}")
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": made})
-    clear(ctx, p, stage)
     return sprint
 
 
@@ -149,7 +167,95 @@ def _verify(ctx, p, base: dict, target: dict, fix: str, why: str) -> list[str]:
         return []
     return [studioprojects.task_add(ctx, base | {"fromTemplateId": tpl["id"], "record": {
         "assignee_id": who["id"], "depends_on": [fix], "title": f"Verify the fix of {target['id']}", "stage": target.get("stage", ""),
-        "inputs": f"Verify the fix of {target['id']}. The findings were:\n{why}\nSay whether each problem is gone and whether the fix broke anything. Name {fix} as the task of every problem you find."}})["task"]["id"]]
+        "inputs": f"Verify the fix of {target['id']}. The findings were:\n{why}\nSay whether each problem is gone and whether the fix broke anything. Name {target['id']} as the task of every problem you find."}})["task"]["id"]]
+
+
+# ---- the predefined review work of a stage: graph check first, then QA, then the audit at the checkpoints
+AUDIT_STAGES = ("Plot structure", "Events")  # independent audit by default; settings `auditStages` overrides, and an owner request or a risk trigger adds one
+
+
+def checkpoint_tasks(ctx, p, base: dict, sid: str, stage: str, mine: list[dict]) -> list[str]:
+    """Tasks made with the stage's last work sprint: (1) a code step that builds a candidate from the stage's outputs and runs the analyzers, which every QA task then waits for (deterministic analysis
+    before any semantic review); (2) at an audit stage, one consolidated audit by someone who wrote none of the stage's work. Returns the new ids for the sprint."""
+    from . import kickoff, plotflow, plotissues
+
+    team = planning._team(ctx, p)
+    who = kickoff._people(team)
+    story = tracking_story(ctx, p, base)
+    writers = {t["assignee_id"] for t in mine if not str(t.get("kind", "")).startswith("qa")}
+    writing = [t["id"] for t in mine if not str(t.get("kind", "")).startswith("qa")]
+    qa = [t for t in mine if str(t.get("kind", "")).startswith("qa")]
+
+    def add(rec: dict) -> str:
+        return studioprojects.task_add(ctx, base | {"record": {"stage": sid, "item_id": story["id"], "retry_max": "2", **rec}})["task"]["id"]
+
+    check = add({"title": f"Graph check: {stage}", "kind": ANALYSE, "assignee_id": who["manager"]["id"], "role_id": who["manager"]["project_role_id"], "runtimes": "deterministic", "depends_on": writing,
+                 "objective": "Build a candidate graph from the stage's outputs and run the analyzers. Plain code; no model.", "inputs": f"Stage: {stage}\nMode: candidate"})
+    for t in qa:
+        row = p.find("Backlog", t["id"])
+        p.put("Backlog", row | {"depends_on": ";".join(dict.fromkeys([*[d for d in row.get("depends_on", "").split(";") if d], check]))})
+    out = [check]
+    if stage in ((plotsettings.get(ctx, p.id) or {}).get("auditStages", AUDIT_STAGES)):
+        linked = [e for e in team if e["app"] == plotflow.LINKED_APP and e["level"] in plotflow.LINKED_LEVELS and e["id"] not in writers]
+        auditor = next((e for e in linked if "qa lead" in e["project_role"].lower() and "direction" in e["project_role"].lower()), None) or next((e for e in linked if "qa lead" in e["project_role"].lower()), None)
+        if auditor:
+            signoff = [t["id"] for t in qa if t.get("kind") == "qa_signoff"]
+            out.append(add({"title": f"Audit: {stage}", "kind": AUDIT, "assignee_id": auditor["id"], "role_id": auditor["project_role_id"], "depends_on": [check, *signoff],
+                            "objective": f"Audit {stage} as an independent reader of the pinned candidate. Give one consolidated report; each finding names its entities, evidence, rationale, action and the check that will show it fixed.",
+                            "inputs": f"Stage: {stage}", "output_schema": plotissues.FINDING_SCHEMA}))
+    return out
+
+
+def ingest_audits(ctx, p, sprint: dict) -> int:
+    """The consolidated audit reports of a sprint become issues, once each."""
+    from . import plotgraph, plotissues
+
+    db = plotissues.db_of(plotgraph.folder_of(ctx, p.id))
+    n = 0
+    for t in p.rows("Backlog"):
+        if t.get("sprint_id") != sprint["id"] or t.get("kind") != AUDIT or t["status"] != "done" or not t.get("output_ref"):
+            continue
+        key = f"audit:{t['id']}"
+        if db.execute("SELECT 1 FROM pointer WHERE key=?", (key,)).fetchone():
+            continue
+        try:
+            report = json.loads(studioprojects.artifact_read(ctx, {"projectId": p.id, "actorId": t["assignee_id"], "path": t["output_ref"]})["content"])
+        except (ValueError, KeyError):
+            continue
+        n += plotissues.from_report(ctx, p, _stage_name(ctx, t), report, t["id"])
+        with db:
+            db.execute("INSERT OR REPLACE INTO pointer (key, value) VALUES (?, '1')", (key,))
+    return n
+
+
+def _stage_name(ctx, task: dict) -> str:
+    return next((s["name"] for s in studio._rows(ctx, "stages") if s["id"] == task.get("stage")), "")
+
+
+def settle(ctx, p, stage: str) -> None:
+    """After a correction sprint: rebuild the candidate and run the analyzers (a rule issue they no longer report is resolved); an issue checked by QA that was not found again is resolved."""
+    from . import plotanalysis, plotgraph, plotissues
+
+    folder = plotgraph.folder_of(ctx, p.id)
+    plotpatch.rebuild(ctx, p, stage)
+    db = plotissues.db_of(folder)
+    n = db.execute("SELECT MAX(n) FROM version").fetchone()[0]
+    res = plotanalysis.analyse(ctx, {"projectId": p.id, "stage": stage, "version": n, "full": stage in tuple((plotsettings.get(ctx, p.id) or {}).get("fullAnalysisStages", FULL_STAGES))})
+    plotissues.from_analysis(ctx, p, stage, n, res["findings"])
+    with db:
+        db.execute("UPDATE issue SET status='resolved', resolved_in=?, result='checked by QA; not found again', updated=? WHERE stage=? AND rule='' AND status='verification_pending'", (n, plotissues._now(), stage))
+
+
+def finish_stage(ctx, p, stage: str) -> dict:
+    """A stage with nothing left to correct: its candidate becomes the accepted version unless the gate is blocked. Returns the gate."""
+    from . import plotgraph, plotissues
+
+    g = plotissues.gate(ctx, p, stage)
+    if g["state"] != "blocked":
+        db = plotissues.db_of(plotgraph.folder_of(ctx, p.id))
+        if db.execute("SELECT 1 FROM version WHERE state='candidate'").fetchone():
+            plotgraph.accept(ctx, {"projectId": p.id})
+    return g
 
 
 def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
@@ -166,12 +272,20 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
         for s in p.rows("Sprints"):
             if s["id"] == sprint["id"]:
                 p.put("Sprints", s | {"status": "closed"})
+        try:
+            ingest_audits(ctx, p, sprint)
+            if name.startswith(CORRECTION + " "):
+                settle(ctx, p, stage)
+        except Exception as e:  # a failed rebuild or read leaves the issues open: the gate stays blocked and the owner sees why
+            plotissues_note(ctx, p, stage, f"settling the sprint failed: {str(e)[:300]}")
         if pending_for(ctx, p, stage):
             limit = int((cfg.get("limits") or {}).get("correctionRounds", 2))
             used = sum(1 for s in p.rows("Sprints") if s["name"].startswith(f"{CORRECTION} ") and s["name"].endswith(f"· {stage}"))
             if used >= limit:
-                return True, None  # stays open for the owner: the gaps are in the pending list and the stage is not accepted
+                return True, None  # stays open for the owner: the issues are in the registry and the stage gate is blocked
             return True, open_correction(ctx, req, p, stage)
+        if finish_stage(ctx, p, stage)["state"] == "blocked":
+            return True, None  # something blocking is open that no correction can work: the owner decides
         up = _next_planned(p)
         opened = analysis_sprint(ctx, req, p, up) if up else None
         if opened:  # the next stage starts with its analysis; its work sprint waits, planned
@@ -263,35 +377,44 @@ def analysis_sprint(ctx, req: dict, p, work: dict) -> dict | None:
 
 
 def _analyse(ctx, p, task: dict, me: dict) -> dict:
-    """Code step: the v2 graph of a stage's accepted outputs is built, accepted when nothing blocks, and checked. A source that cannot be read fails the task, so the run stops where it can be seen."""
+    """Code step. `Mode: candidate` (the graph check inside a stage's work sprint): a candidate version is built from the stage's outputs by its pinned template, the analyzers run on it, and what they find
+    becomes issues; a source that cannot be read fails the task so the run stops where it can be seen. Otherwise (the analysis sprint before a stage): the accepted version is analysed and its weakness
+    report saved for the lead's roster."""
     import json
+    import re
 
-    from . import plotbuild, plotgraph
+    from . import plotanalysis, plotbuild, plotissues, plottemplates
     from .errors import ChakraError
 
     stage = _stage_line(task)
-    sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
-    docs = plotbuild.collect(ctx, p, sid) if sid else []
-    from . import plottemplates
-
-    division = next((d["name"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
-    plottemplates.pin(ctx, p.id, genre=division)  # the project works from this bundle revision from now on
-    contract = plottemplates.contract_for(ctx, p.id, stage)
-    docs = [{**d, "contract": contract} for d in docs] if contract else docs
-    if not docs:
-        return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"No finished output of {stage or 'the earlier stages'} to build a graph from yet."}
-    out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2", "accept": True})
-    if out.get("blocked"):
-        raise ChakraError("validation_failed", "The graph was not built, the last accepted version stays: " + "; ".join(out["failures"]))
-    from . import plotanalysis
-
+    candidate = bool(re.search(r"(?m)^Mode:\s*candidate", task.get("inputs", "")))
     full = stage in tuple((plotsettings.get(ctx, p.id) or {}).get("fullAnalysisStages", FULL_STAGES))  # a full, uncached run at the checkpoint stages
-    res = plotanalysis.analyse(ctx, {"projectId": p.id, "stage": stage, "full": full})
-    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}.json", "content": json.dumps({"build": out, "analysis": res}, ensure_ascii=False, indent=1),
-                                            "reason": "graph analysis by code"})
+    out, version, docs = {}, None, []
+    if candidate:
+        sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
+        docs = plotbuild.collect(ctx, p, sid) if sid else []
+        division = next((d["name"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
+        plottemplates.pin(ctx, p.id, genre=division)  # the project works from this bundle revision from now on
+        contract = plottemplates.contract_for(ctx, p.id, stage)
+        docs = [{**d, "contract": contract} for d in docs] if contract else docs
+        if not docs:
+            return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"No finished output of {stage} to build a graph from yet."}
+        out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2"})
+        if out.get("blocked"):
+            raise ChakraError("validation_failed", "The graph was not built, the last accepted version stays: " + "; ".join(out["failures"]))
+        version = plotissues.db_of(plotgraph.folder_of(ctx, p.id)).execute("SELECT MAX(n) FROM version").fetchone()[0]
+    try:
+        res = plotanalysis.analyse(ctx, {"projectId": p.id, "stage": stage, "full": full, **({"version": version} if version else {})})
+    except ChakraError as e:
+        if e.code != "not_found":
+            raise
+        return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"Nothing is accepted yet to analyse before {stage}."}
+    made = plotissues.from_analysis(ctx, p, stage, res["version"], res["findings"]) if candidate else {"new": 0, "resolved": 0}
+    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}{'-candidate' if candidate else ''}.json", "reason": "graph analysis by code",
+                                            "content": json.dumps({"build": out, "analysis": res, "issues": made}, ensure_ascii=False, indent=1)})
     c, w = res["counts"], res["weakness"]
-    return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"Graph version {out.get('version')} of {stage}: {c['error']} errors, {c['warning']} warnings, {c['deferred']} deferred; "
-            f"{w['weak']} weak and {w['deferred']} deferred intent items. {res['cached']} of {res['analyzers']} analyzers reused."}
+    return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"{'Candidate' if candidate else 'Accepted'} graph version {res['version']} of {stage}: {c['error']} errors, {c['warning']} warnings, "
+            f"{c['deferred']} deferred; {w['weak']} weak and {w['deferred']} deferred intent items; {made['new']} new issues, {made['resolved']} resolved. {res['cached']} of {res['analyzers']} analyzers reused."}
 
 
 def _expand(ctx, p, task: dict, me: dict) -> dict:
@@ -337,4 +460,10 @@ def _expand(ctx, p, task: dict, me: dict) -> dict:
     return {"score": 100, "failures": 0, "checked": len(entries), "failed": [], "summary": f"{len(entries)} roster entries made stories; {len(made_tasks)} tasks added to the {stage} sprint." + (f" {warn}" if warn else "")}
 
 
-CODE = {ANALYSE: _analyse, EXPAND: _expand}
+CODE = {ANALYSE: _analyse, EXPAND: _expand, PATCH: lambda ctx, p, task, me: plotpatch.apply_round(ctx, p, task, me)}
+
+
+def plotissues_note(ctx, p, stage: str, text: str) -> None:
+    from . import plotissues
+
+    plotissues.from_review(ctx, p, stage, "system", [{"what": text, "severity": "high", "entity": f"stage:{stage}"}])

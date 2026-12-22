@@ -369,10 +369,12 @@ def accept(ctx, req: dict) -> dict:
         raise ChakraError("not_found", "no such epic")
     if any(i["status"] != "done" for i in p.rows("Items") if i.get("epic_id") == epic["id"]):
         raise ChakraError("validation_failed", "the epic still has stories that are not done")
-    from . import kickoff, plotv2
+    from . import kickoff, plotissues, plotv2
 
-    if plotv2.enabled(ctx, pid) and plotv2.pending_for(ctx, p, kickoff._stage_of(p, epic)):  # v2: no stage is accepted with findings still open
-        raise ChakraError("validation_failed", "the stage still has findings that no correction sprint has settled")
+    if plotv2.enabled(ctx, pid):  # v2: the stage gate is computed from the open issues
+        gate = plotissues.gate(ctx, p, kickoff._stage_of(p, epic))
+        if gate["state"] == "blocked":
+            raise ChakraError("validation_failed", f"the stage gate is blocked by {', '.join(gate['blocking'])}")
     s = _state(ctx, pid)
     s["accepted"] = sorted(set(s["accepted"]) | {epic["id"]})
     vfs.write_json(ctx, FILE.format(id=pid), s)

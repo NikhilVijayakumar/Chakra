@@ -95,8 +95,10 @@ def run(ctx, p, task: dict | None, verb: str, args: list[str], role_name: str = 
     if sub == "versions":
         return "\n".join(f"v{r['n']} · {r['state']} · {r['stage']} · {r['phase']}" + (" · ACCEPTED" if str(r["n"]) == plotgraph._ptr(db, "accepted") else "") for r in db.execute("SELECT * FROM version ORDER BY n"))
     if sub == "issues":
-        pend = plotv2._pending(ctx, p.id)
-        return "\n".join(f"- [{x['stage']}] {x['source']}: {x['text'][:200]}" for x in pend[:LIMIT]) or "no findings are waiting"
+        from . import plotissues
+
+        rows = plotissues.of(plotissues.db_of(folder), "", plotissues.OPEN)
+        return _page([f"- {x['id']} | {x['severity']} | {x['status']} | {x['stage']} | {x['entity'] or '-'} | {x['text'][:160]}" for x in rows], o) if rows else "no open issues"
     g, n = plotgraph.load(folder, o["version"] or None)
     seen: list[str] = []
     out = _dispatch(ctx, p, g, n, sub, rest, o, scope, db, folder, seen)

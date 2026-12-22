@@ -27,7 +27,7 @@ SHARED = ("director", "head")  # not in any division: they take part in every di
 RUNTIMES = ("lmstudio", "claude", "codex", "agy", "opencode", "human", "deterministic")  # deterministic: plain code, no model (the QA checks)
 TASK_KINDS = ("work", "review", "qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "fix", "hr_evidence", "hr_report",
               "vani_dialogue_submit", "vani_dialogue_verify", "vani_evidence", "vani_repair_evidence", "knowledge_write",
-              "knowledge_audit", "knowledge_analyse", "knowledge_fix", "knowledge_close", "knowledge_extract", "knowledge_migrate", "sources_collect", "sources_read", "sources_check", "brainstorm_rank", "plot_analyse", "plot_roster_expand")  # planning tasks (planning.KINDS, consult_up) have no template
+              "knowledge_audit", "knowledge_analyse", "knowledge_fix", "knowledge_close", "knowledge_extract", "knowledge_migrate", "sources_collect", "sources_read", "sources_check", "brainstorm_rank", "plot_analyse", "plot_roster_expand", "plot_audit", "plot_patch_apply")  # planning tasks (planning.KINDS, consult_up) have no template
 REVIEW_STATUSES = ("none", "pending", "approved", "rejected")
 
 
