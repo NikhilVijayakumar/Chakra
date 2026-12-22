@@ -31,6 +31,9 @@ def events(ctx, req: dict) -> dict:
     for r in rows[:CAP]:
         seen[(r["project_id"], r["kind"], r["ref"])] = {"seq": r["seq"], "projectId": r["project_id"], "kind": r["kind"], "ref": r["ref"], "at": r["at"]}
     out = sorted(seen.values(), key=lambda e: e["seq"])
+    names = {r["id"]: r["name"] for r in db.execute(f"SELECT id, name FROM c_studio_projects WHERE id IN ({','.join('?' * len({e['projectId'] for e in out}))})", [*{e["projectId"] for e in out}]).fetchall()} if out else {}
+    for e in out:
+        e["project"] = names.get(e["projectId"], e["projectId"])  # a name for the notification text
     return {"events": out, "last": rows[min(len(rows), CAP) - 1]["seq"] if rows else since, "path": path, "behind": behind}
 
 

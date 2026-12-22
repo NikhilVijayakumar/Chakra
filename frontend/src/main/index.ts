@@ -81,17 +81,18 @@ let win: BrowserWindow | null = null
 ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, registry, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
 
 // Studio changes reach the open pages as events (library/main/eventFeed.ts). The page updates itself; a desktop notification is shown
-// only when the owner is not looking at the app: the window is not focused, or is minimized.
+// only when the owner is not looking at that project: the window is not in front, or another project or screen is showing.
 const wording = (e: FeedEvent): string => (e.kind.includes('waiting_on_human') ? 'A task is waiting for you' : e.kind.includes('review_ready') ? 'A task is ready for your review' : 'A task is blocked')
 const feed = startEventFeed({
   cliPath: chakra.cliPath,
   deliver: (channel, data) => ref.host?.broadcast(channel, data),
   attention: (events) => {
-    if ((win?.isFocused() && !win.isMinimized()) || !Notification.isSupported()) return  // looking at it, or no notifications on this system: the page already shows it
+    if (!Notification.isSupported()) return  // the page still shows it
+    const looking = win?.isFocused() && !win.isMinimized() ? ref.host?.activeContext()?.projectId : undefined  // the project on screen, while the window is in front
     const byProject = new Map<string, FeedEvent[]>()
-    for (const e of events) byProject.set(e.projectId, [...(byProject.get(e.projectId) ?? []), e])
+    for (const e of events.filter((x) => x.projectId !== looking)) byProject.set(e.projectId, [...(byProject.get(e.projectId) ?? []), e])
     for (const [project, list] of byProject) {  // one notification per project and batch
-      const n = new Notification({ title: app.getName(), body: list.length > 1 ? `${list.length} tasks need you in ${project}` : `${wording(list[0])} in ${project}` })
+      const n = new Notification({ title: app.getName(), body: list.length > 1 ? `${list.length} tasks need you in ${list[0].project ?? project}` : `${wording(list[0])} in ${list[0].project ?? project}` })
       n.on('click', () => { win?.show(); win?.focus(); ref.host?.broadcast('plot:open', { projectId: project, ref: list[0].ref }) })
       n.show()
     }

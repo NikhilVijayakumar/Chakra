@@ -564,6 +564,8 @@ export interface ChakraApi {
     invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<Envelope<T>>
     /** An event the app's main module pushed to this page. Returns the unsubscribe function. */
     onEvent(channel: string, cb: (data: unknown) => void): () => void
+    /** What this page shows now (the project open on screen), so the host does not raise a notification about what the owner is looking at. */
+    setContext(context: { projectId: string } | null): void
   }
   /** The launcher: apps this user may open, and opening one in a tab (an app already open is just shown). */
   apps: {
@@ -651,7 +653,7 @@ export const MAX_TABS = 8
 /** Passed to the preload of an app that has a `main` module: its `window.electronAPI.invoke(channel, ...args)` then reaches that module. */
 export const HOSTED_MAIN_FLAG = '--chakra-app-main'
 export const IPC = { call: 'chakra:call', cliGet: 'chakra:cli:get', cliVerify: 'chakra:cli:verify', cliSave: 'chakra:cli:save', cliStatus: 'chakra:cli:status', cliChoose: 'chakra:cli:choose',
-  appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', appInvoke: 'chakra:app:invoke', appEvent: 'chakra:app:event', session: 'chakra:session',
+  appsList: 'chakra:apps:list', appsOpen: 'chakra:apps:open', appCall: 'chakra:app:call', appInvoke: 'chakra:app:invoke', appEvent: 'chakra:app:event', appContext: 'chakra:app:context', session: 'chakra:session',
   tabsState: 'chakra:tabs:state', tabsActivate: 'chakra:tabs:activate', tabsClose: 'chakra:tabs:close', tabsCloseAll: 'chakra:tabs:close-all',
   tabsHome: 'chakra:tabs:home', suiteMembers: 'chakra:suite:members', suiteOpen: 'chakra:suite:open',
   tabsChanged: 'chakra:tabs:changed', prefsChanged: 'chakra:prefs:changed',

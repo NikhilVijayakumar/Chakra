@@ -5,7 +5,7 @@ import { runCli } from './cliClient'
 /** The channel an app page listens on (`window.chakra.app.onEvent`). */
 export const EVENT_CHANNEL = 'plot:event'
 
-export interface FeedEvent { seq: number; projectId: string; kind: string; ref: string; at: number }
+export interface FeedEvent { seq: number; projectId: string; kind: string; ref: string; at: number; project?: string }
 interface Answer { events: FeedEvent[]; last: number; path: string; behind: boolean }
 
 export interface EventFeedOptions {

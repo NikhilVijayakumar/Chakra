@@ -14,7 +14,8 @@ export const chakraApi: ChakraApi = {
   app: {
     call: (group, command, payload) => ipcRenderer.invoke(IPC.appCall, { group, command, payload }),
     invoke: (channel, ...args) => ipcRenderer.invoke(IPC.appInvoke, { channel, args }),
-    onEvent: (channel, cb) => hostedMainApi.receive(channel, cb as (d: unknown) => void)
+    onEvent: (channel, cb) => hostedMainApi.receive(channel, cb as (d: unknown) => void),
+    setContext: (context) => { void ipcRenderer.invoke(IPC.appContext, context) }
   },
   apps: {
     list: (userId) => ipcRenderer.invoke(IPC.appsList, userId),
