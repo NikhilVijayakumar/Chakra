@@ -1,7 +1,7 @@
 """Versioned stage templates for the v2 plot workflow (spec `plot-v2-templates-and-domains`).
 
-A template bundle is a folder outside any project: `<studio root>/plottemplates/<bundle>/<revision>/bundle.json`, one contract per stage. A contract says which sections a stage's output has, which
-fields each section needs, the shape of a reference, and what a status may be. A project pins one bundle revision when its v2 work starts, so editing a template later changes new projects only.
+A template bundle is a folder outside any project: `<studio root>/plottemplates/<bundle>.json`, one contract per stage. A contract says which sections a stage's output has, which
+fields each section needs, the shape of a reference, and what a status may be. There are no versions: the build makes the default bundle, the owner can view, change or upload bundles, and what was saved last is the latest. A project names one bundle when its v2 work starts and uses the latest of it.
 The parser reads a stage's output by its contract with plain code (no model) and reports every problem as `{section, entity, field, value, message}`; only those parts are asked for again.
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ def _f(state="optional", type_="text", **kw) -> dict:
 
 ROLE = _f("required", "enum", values=["protagonist", "villain", "other"])
 WOUND = _f("conditional", "text", when="role=protagonist|villain")
-# the bundle that ships: revision 1 of "default"; the owner edits it as new revisions
+# the bundle the build makes the first time it is needed; the owner may change it or replace it with an upload
 DEFAULT_BUNDLE = {
     "bundle": "default", "profile": "*", "refSyntax": {"event": r"^E\d+$", "chapter": r"^(CH|Ch)\d+$", "character": r"^[A-Za-z][\w .'-]{1,60}$", "setting": r"^[A-Za-z][\w .'-]{1,60}$", "intent": r"^[A-Za-z][\w .'-]{1,80}$"},
     "statusValues": list(FACT_STATUS), "notApplicable": [],
@@ -191,85 +191,82 @@ def _hash(bundle: dict) -> str:
     return sha256(json.dumps(bundle, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
-def _revisions(ctx, name: str) -> list[int]:
-    d = _root(ctx) / name
-    return sorted(int(x.name) for x in d.iterdir() if x.is_dir() and x.name.isdigit()) if d.is_dir() else []
+def _file(ctx, name: str) -> Path:
+    return _root(ctx) / f"{name}.json"
 
 
 def ensure_default(ctx) -> None:
-    if not _revisions(ctx, "default"):
-        save(ctx, {**DEFAULT_BUNDLE}, by="system", note="shipped")
+    """The default bundle is made the first time anything reads templates; after that it is the owner's to change or replace."""
+    if not _file(ctx, "default").is_file():
+        save(ctx, {**DEFAULT_BUNDLE}, by="system", note="made by the build")
 
 
 def save(ctx, bundle: dict, by: str = "cli", note: str = "") -> dict:
-    """A new revision of a bundle. It is checked first; a bundle with problems is refused with each problem's place."""
+    """Store a bundle as the latest of its name (there are no versions: what is uploaded replaces what was there). It is checked first; a bundle with problems is refused with each problem's place."""
     errs = validate_contract(bundle)
     if errs:
         raise ChakraError("validation_failed", "the bundle is not valid: " + "; ".join(f"{e['path']}: {e['message']}" for e in errs[:8]))
     name = re.sub(r"[^A-Za-z0-9_-]+", "-", str(bundle.get("bundle") or "")).strip("-")
     if not name:
         raise ChakraError("validation_failed", "a bundle needs a `bundle` name")
-    rev = (_revisions(ctx, name) or [0])[-1] + 1
-    folder = _root(ctx) / name / str(rev)
-    folder.mkdir(parents=True, exist_ok=True)
-    body = {**bundle, "bundle": name, "revision": rev, "savedBy": by, "savedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "note": note[:300]}
-    tmp = folder / "bundle.json.tmp"
+    body = {**{k: v for k, v in bundle.items() if k not in ("revision", "savedBy", "savedAt", "note")}, "bundle": name, "savedBy": by, "savedAt": time.strftime("%Y-%m-%d %H:%M:%S"), "note": note[:300]}
+    f = _file(ctx, name)
+    tmp = f.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(body, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(folder / "bundle.json")
-    return {"bundle": name, "revision": rev, "hash": _hash(bundle)}
+    tmp.replace(f)
+    return {"bundle": name, "hash": _hash(bundle)}
 
 
-def load(ctx, name: str, revision: int | None = None) -> dict:
+def _content(b: dict) -> dict:
+    return {k: v for k, v in b.items() if k not in ("revision", "savedBy", "savedAt", "note")}
+
+
+def load(ctx, name: str) -> dict:
     ensure_default(ctx)
-    revs = _revisions(ctx, name)
-    if not revs:
-        raise ChakraError("not_found", f"no template bundle '{name}'")
-    rev = revision or revs[-1]
-    f = _root(ctx) / name / str(rev) / "bundle.json"
+    f = _file(ctx, name)
     if not f.is_file():
-        raise ChakraError("not_found", f"no revision {rev} of '{name}'")
-    return json.loads(f.read_text(encoding="utf-8"))
+        raise ChakraError("not_found", f"no template bundle '{name}'")
+    b = json.loads(f.read_text(encoding="utf-8"))
+    return {**b, "hash": _hash(_content(b))}
 
 
-# ---- a project pins one revision
-def pin(ctx, project_id: str, bundle: str = "default", genre: str = "") -> dict:
-    """The bundle revision this project works from, kept with the project. Made once; an explicit `repin` is the only way to change it."""
+# ---- a project names one bundle; the latest of it is what it uses
+def pin(ctx, project_id: str, bundle: str = "default", genre: str = "", repin: bool = False) -> dict:
+    """Which bundle this project works from, kept with the project: the bundle name and the genre (so the domains the genre does not use). The bundle's content is whatever was saved last. Made once; `repin` changes it."""
     got = vfs.read_json(ctx, PIN.format(id=project_id), None)
-    if got:
-        return got
+    if got and not repin:
+        return got | {"hash": load(ctx, got["bundle"])["hash"]}
     b = load(ctx, bundle)
-    row = {"bundle": b["bundle"], "revision": b["revision"], "hash": _hash({k: v for k, v in b.items() if k not in ("revision", "savedBy", "savedAt", "note")}), "genre": genre,
-           "notApplicable": sorted({*b.get("notApplicable", []), *OVERLAYS.get(genre, {}).get("notApplicable", [])}), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    row = {"bundle": b["bundle"], "genre": genre, "notApplicable": sorted({*b.get("notApplicable", []), *OVERLAYS.get(genre, {}).get("notApplicable", [])}), "at": time.strftime("%Y-%m-%d %H:%M:%S")}
     vfs.write_json(ctx, PIN.format(id=project_id), row)
-    return row
+    return row | {"hash": b["hash"]}
 
 
 def pinned(ctx, project_id: str) -> dict | None:
     got = vfs.read_json(ctx, PIN.format(id=project_id), None)
-    return load(ctx, got["bundle"], got["revision"]) | {"pin": got} if got else None
+    return load(ctx, got["bundle"]) | {"pin": got} if got else None
 
 
 def contract_for(ctx, project_id: str, stage: str) -> dict | None:
-    """The pinned template of a stage with the bundle's reference patterns, or None when the project has no pin or the stage has no template."""
+    """The template of a stage in the project's bundle, with the bundle's reference patterns, or None when the project has no bundle or the stage has no template. `revision` is the hash of the content
+    that was read, so a node's ledger says which template text produced it."""
     b = pinned(ctx, project_id)
     t = b["stages"].get(stage) if b else None
-    return {"template": t, "refSyntax": b["refSyntax"], "revision": b["revision"], "bundle": b["bundle"]} if b and t else None
+    return {"template": t, "refSyntax": b["refSyntax"], "revision": b["hash"], "bundle": b["bundle"]} if b and t else None
 
 
 # ---- commands
 def list_cmd(ctx, req: dict) -> dict:
     ensure_default(ctx)
     out = []
-    for d in sorted(p for p in _root(ctx).iterdir() if p.is_dir()):
-        revs = _revisions(ctx, d.name)
-        if revs:
-            b = load(ctx, d.name, revs[-1])
-            out.append({"bundle": d.name, "revisions": revs, "latest": revs[-1], "stages": list(b["stages"]), "savedAt": b.get("savedAt", ""), "note": b.get("note", "")})
+    for f in sorted(_root(ctx).glob("*.json")):
+        b = load(ctx, f.stem)
+        out.append({"bundle": f.stem, "stages": list(b["stages"]), "savedAt": b.get("savedAt", ""), "savedBy": b.get("savedBy", ""), "note": b.get("note", ""), "hash": b["hash"]})
     return {"bundles": out}
 
 
 def get_cmd(ctx, req: dict) -> dict:
-    return {"bundle": load(ctx, records.text(req, "bundle", required=True), int(req["revision"]) if req.get("revision") else None)}
+    return {"bundle": load(ctx, records.text(req, "bundle", required=True))}
 
 
 def save_cmd(ctx, req: dict) -> dict:
@@ -288,8 +285,8 @@ def import_cmd(ctx, req: dict) -> dict:
 
 
 def export_cmd(ctx, req: dict) -> dict:
-    b = load(ctx, records.text(req, "bundle", required=True), int(req["revision"]) if req.get("revision") else None)
-    return {"name": f"{b['bundle']}-r{b['revision']}.json", "text": json.dumps(b, ensure_ascii=False, indent=1)}
+    b = load(ctx, records.text(req, "bundle", required=True))
+    return {"name": f"{b['bundle']}.json", "text": json.dumps(_content(b) | {k: b[k] for k in ("savedAt",) if k in b}, ensure_ascii=False, indent=1)}
 
 
 def validate_cmd(ctx, req: dict) -> dict:
@@ -304,7 +301,7 @@ def validate_cmd(ctx, req: dict) -> dict:
 
 
 def pin_cmd(ctx, req: dict) -> dict:
-    return {"pin": pin(ctx, records.text(req, "projectId", required=True), str(req.get("bundle") or "default"), str(req.get("genre") or ""))}
+    return {"pin": pin(ctx, records.text(req, "projectId", required=True), str(req.get("bundle") or "default"), str(req.get("genre") or ""), bool(req.get("repin")))}
 
 
 COMMANDS = {("studio", "plot-template-list"): list_cmd, ("studio", "plot-template-get"): get_cmd, ("studio", "plot-template-save"): save_cmd, ("studio", "plot-template-import"): import_cmd,

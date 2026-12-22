@@ -326,7 +326,10 @@ export const OPS = {
   'studio.plot2Gate': ['studio', 'plot2-gate'],
   'studio.plot2Counters': ['studio', 'plot2-counters'],
   'studio.plot2Drift': ['studio', 'plot2-drift'],
-  'studio.plot2Compare': ['studio', 'plot2-compare'],
+  'studio.plot2Passage': ['studio', 'plot2-passage'],
+  'studio.plot2PatchPreview': ['studio', 'plot2-patch-preview'],
+  'studio.plot2Lookups': ['studio', 'plot2-lookups'],
+  'studio.plot2SprintCost': ['studio', 'plot2-sprint-cost'],
   'studio.plot2MigrateDryRun': ['studio', 'plot2-migrate-dry-run'],
   'studio.plot2Migrate': ['studio', 'plot2-migrate'],
   'studio.plot2Patch': ['studio', 'plot2-patch'],
@@ -601,7 +604,7 @@ export interface ChakraApi {
     /** An event the app's main module pushed to this page. Returns the unsubscribe function. */
     onEvent(channel: string, cb: (data: unknown) => void): () => void
     /** What this page shows now (the project open on screen), so the host does not raise a notification about what the owner is looking at. */
-    setContext(context: { projectId?: string; notify?: boolean } | null): void
+    setContext(context: { projectId?: string; page?: string; notify?: boolean } | null): void
   }
   /** The launcher: apps this user may open, and opening one in a tab (an app already open is just shown). */
   apps: {

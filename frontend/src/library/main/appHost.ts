@@ -180,7 +180,7 @@ export interface AppHost {
   /** Send one event to the page of every open app tab. */
   broadcast: (channel: string, data: unknown) => void
   /** The project open on the page of the active app tab, as that page reported it; null when none or the shell is showing. */
-  activeContext: () => { projectId: string } | null
+  activeContext: () => { projectId: string; page?: string } | null
   /** Whether desktop notifications are on: the owner's switch, as the app page last reported it (on until a page says otherwise). */
   notifyOn: () => boolean
   /** The data source the page's calls are made against: 'virtual' inside a suite that declares it, else undefined (the company). */
@@ -421,7 +421,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     change()
     return { ok: true, data: { opened: true } }
   })
-  const contexts = new Map<number, { projectId: string }>() // webContents id -> what that page reported
+  const contexts = new Map<number, { projectId: string; page?: string }>() // webContents id -> what that page reported
   let notifyOn = true
   opts.ipc.handle(IPC.appContext, (e, c: unknown) => {
     const id = (e as { sender?: { id?: number } })?.sender?.id ?? -1
@@ -429,7 +429,8 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (typeof (c as { notify?: unknown } | null)?.notify === 'boolean') notifyOn = (c as { notify: boolean }).notify
     const p = (c as { projectId?: unknown } | null)?.projectId
     if (c !== null && typeof c === 'object' && !('projectId' in (c as object))) return { ok: true, data: null }  // a page that only reports its switch leaves its project as it was
-    if (typeof p === 'string' && p.length > 0 && p.length < 200) contexts.set(id, { projectId: p }); else contexts.delete(id)
+    const pg = (c as { page?: unknown } | null)?.page
+    if (typeof p === 'string' && p.length > 0 && p.length < 200) contexts.set(id, { projectId: p, ...(typeof pg === 'string' && pg.length < 40 ? { page: pg } : {}) }); else contexts.delete(id)
     return { ok: true, data: null }
   })
   opts.ipc.handle(IPC.appCall, async (e, req: unknown) => {

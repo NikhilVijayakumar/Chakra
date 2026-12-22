@@ -141,6 +141,37 @@ def _clue_reveal(g, stage):
     return out
 
 
+@analyzer("crime.evidence-chain", 1, ("crime", "suspense"), ("event",), (), due="Events")
+def _evidence_chain(g, stage):
+    """A reveal needs a clue planted earlier, and a clue should be revealed (or at least used) later. Matching is by words, so a clue is `unrevealed` only when no reveal shares its words."""
+    slug = lambda s: set(re.sub(r"[^a-z0-9]+", " ", s.lower()).split()) - {"the", "a", "an", "of", "to", "and", "is", "was"}  # noqa: E731
+    ev = sorted(((_num(a["fields"].get("order")), i, a) for i, a in _events(g) if _num(a["fields"].get("order")) is not None), key=lambda x: x[0])
+    out = []
+    for n, (o, i, a) in enumerate(ev):
+        if a["fields"].get("reveal", "").strip() and not any(b["fields"].get("clue", "").strip() for _, _, b in ev[:n]):
+            out.append(_f("reveal-without-clue", "error", f"{a['title']} reveals something, but no clue is planted before it", [i]))
+        clue = slug(a["fields"].get("clue", ""))
+        if clue and not any(len(clue & slug(b["fields"].get("reveal", ""))) >= (1 if len(clue) <= 3 else 2) for _, _, b in ev[n + 1:]):
+            out.append(_f("clue-unrevealed", "warning", f"the clue in {a['title']} is never revealed or used later", [i]))
+    return out
+
+
+@analyzer("timeline.discovery-order", 1, ("timeline", "suspense"), ("event",), (), due="Events")
+def _discovery_order(g, stage):
+    """The reader cannot discover an event before it is presented, and cannot learn a conclusion before the evidence for it."""
+    out = []
+    for i, a in _events(g):
+        pr, di = _num(a["fields"].get("presented", "")), _num(a["fields"].get("discovered", ""))
+        if pr is not None and di is not None and di < pr:
+            out.append(_f("discovered-before-presented", "error", f"{a['title']} is discovered (step {di}) before it is presented (step {pr})", [i]))
+    clues = [(_num(a["fields"].get("discovered", "")), i) for i, a in _events(g) if a["fields"].get("clue", "").strip() and _num(a["fields"].get("discovered", "")) is not None]
+    for i, a in _events(g):
+        di = _num(a["fields"].get("discovered", ""))
+        if a["fields"].get("reveal", "").strip() and di is not None and clues and all(c > di for c, _ in clues):
+            out.append(_f("reveal-learned-before-clues", "error", f"the reader learns the reveal of {a['title']} before any clue is discovered", [i, *[j for _, j in clues][:3]]))
+    return out
+
+
 # ---- remaining domains: reference and coverage baselines
 def _coverage(domain: str, store: str, due: str, label: str):
     @analyzer(f"{domain}.coverage", 1, (domain,), (), (), due=due)

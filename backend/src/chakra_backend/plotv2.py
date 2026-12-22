@@ -83,6 +83,27 @@ def note_findings(ctx, p, stage: str, source: str, problems: list[dict]) -> int:
     return plotissues.from_review(ctx, p, stage, source, problems)
 
 
+def _risk_audit(ctx, p, base: dict, stage: str, rows: list[dict], made: list[str]) -> list[str]:
+    """A stage that is not an audit stage but has a critical issue, or `auditRisk` (default 3) high ones, gets the consolidated audit in its correction sprint, after the fixes. Once per stage."""
+    from . import plotflow, plotissues
+
+    cfg = plotsettings.get(ctx, p.id) or {}
+    if stage in cfg.get("auditStages", AUDIT_STAGES) or any(t.get("kind") == AUDIT and t["title"] == f"Audit: {stage}" for t in p.rows("Backlog")):
+        return []
+    if not (any(x["severity"] == "critical" for x in rows) or sum(x["severity"] == "high" for x in rows) >= int(cfg.get("auditRisk", 3))):
+        return []
+    team = planning._team(ctx, p)
+    wrote = {t["assignee_id"] for t in planning._tasks(p) if t.get("stage") and not str(t.get("kind", "")).startswith("qa") and _stage_name(ctx, t) == stage}
+    linked = [e for e in team if e["app"] == plotflow.LINKED_APP and e["level"] in plotflow.LINKED_LEVELS and e["id"] not in wrote and "qa lead" in e["project_role"].lower()]
+    auditor = next((e for e in linked if "direction" in e["project_role"].lower()), None) or next(iter(linked), None)
+    if not auditor:
+        return []
+    return [studioprojects.task_add(ctx, base | {"record": {
+        "title": f"Audit: {stage}", "kind": AUDIT, "assignee_id": auditor["id"], "role_id": auditor["project_role_id"], "depends_on": made,
+        "objective": f"Audit {stage} as an independent reader after its corrections (risk trigger: serious findings). Give one consolidated report; each finding names its entities, evidence, rationale, action and the check that will show it fixed.",
+        "inputs": f"Stage: {stage}", "output_schema": plotissues.FINDING_SCHEMA}})["task"]["id"]]
+
+
 def pending_for(ctx, p, stage: str) -> list[dict]:
     """The open issues of a stage that a correction sprint should work (see `plotissues.to_correct`)."""
     from . import plotissues
@@ -152,7 +173,8 @@ def open_correction(ctx, req: dict, p, stage: str) -> dict | None:
             made += [apply_, *_verify(ctx, p, base, author, apply_, why)]
         for x in xs:
             plotpatch._mark(db, x["id"], "assigned", f"correction sprint {rounds + 1}")
-    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": made})
+    risk = _risk_audit(ctx, p, base, stage, rows, made)
+    studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": [*made, *risk]})
     return sprint
 
 
@@ -281,9 +303,24 @@ def finish_stage(ctx, p, stage: str) -> dict:
     return g
 
 
+def auto_accept(ctx, p, stage: str) -> list[str]:
+    """No sign-off: when a stage is finished its epics are accepted by code (the legacy flow had the project manager do it)."""
+    from . import kickoff, plotflow
+
+    state = plotflow._state(ctx, p.id)
+    done = []
+    for e in p.rows("Epics"):
+        if kickoff._stage_of(p, e) == stage and all(i["status"] == "done" for i in p.rows("Items") if i.get("epic_id") == e["id"]) and e["id"] not in state["accepted"]:
+            done.append(e["id"])
+    if done:
+        state["accepted"] = sorted({*state["accepted"], *done})
+        vfs.write_json(ctx, plotflow.FILE.format(id=p.id), state)
+    return done
+
+
 def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
     """The v2 move after a sprint is done (called by `plotaudit.after`): a work sprint with findings opens a correction sprint; a correction sprint is checked, repeated up to the
-    limit when it left findings, and otherwise the next sprint starts. Past the limit the project stops for the owner: no gap is passed on as done."""
+    limit when it left findings, and otherwise the next sprint starts. Past the limit, code carries what is left (nobody signs off) and the next stage starts; carried issues stay in the registry."""
     from . import plotaudit
 
     cfg = plotsettings.get(ctx, p.id) or {}
@@ -301,15 +338,27 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
                 settle(ctx, p, stage)
         except Exception as e:  # a failed rebuild or read leaves the issues open: the gate stays blocked and the owner sees why
             plotissues_note(ctx, p, stage, f"settling the sprint failed: {str(e)[:300]}")
+        from . import plotissues
+
+        try:
+            plotissues.triage(ctx, p, stage)  # a semantic finding that can be checked is confirmed by code
+        except Exception as e:  # noqa: BLE001  no graph to check against: the proposals stay warnings
+            plotissues_note(ctx, p, stage, f"checking the semantic findings failed: {str(e)[:200]}")
         if pending_for(ctx, p, stage):
             limit = int((cfg.get("limits") or {}).get("correctionRounds", 2))
             used = sum(1 for s in p.rows("Sprints") if s["name"].startswith(f"{CORRECTION} ") and s["name"].endswith(f"· {stage}"))
-            if used >= limit:
-                return True, None  # stays open for the owner: the issues are in the registry and the stage gate is blocked
-            return True, open_correction(ctx, req, p, stage)
-        if finish_stage(ctx, p, stage)["state"] == "blocked":
-            return True, None  # something blocking is open that no correction can work: the owner decides
-        up = _next_planned(p)
+            why = f"carried by code after {limit} correction rounds"
+            if used < limit:
+                nxt = open_correction(ctx, req, p, stage)
+                if nxt:
+                    return True, nxt
+                why = "carried by code: no correction sprint can work it"
+            plotissues.carry(ctx, p, stage, why)  # nobody signs off: what is left goes on, in the registry and to the next stage's lead
+        elif finish_stage(ctx, p, stage)["state"] == "blocked":
+            plotissues.carry(ctx, p, stage, "carried by code: no correction sprint can work it")
+        finish_stage(ctx, p, stage)
+        auto_accept(ctx, p, stage)
+        up = _next_planned(p, ctx)
         opened = analysis_sprint(ctx, req, p, up) if up else None
         if opened:  # the next stage starts with its analysis; its work sprint waits, planned
             return True, opened
@@ -360,8 +409,25 @@ def seed_idea(ctx, p, tasks: list[dict]) -> None:
             p.put("Backlog", row | {"inputs": f"{row.get('inputs', '')}\n\nThe owner's idea:\n{idea[:6000]}".strip()})
 
 
-def _next_planned(p) -> dict | None:
-    return next((s for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]) if s["status"] == "planned" and s["name"].startswith("Sprint ")), None)
+def _accepted_stage(ctx, p, stage: str) -> bool:
+    """A stage whose epics code has accepted and whose items are all done: a resumed project never runs it again."""
+    from . import kickoff, plotflow
+
+    state = plotflow._state(ctx, p.id)["accepted"]
+    epics = [e for e in p.rows("Epics") if kickoff._stage_of(p, e) == stage]
+    return bool(epics) and all(e["id"] in state for e in epics)
+
+
+def _next_planned(p, ctx=None) -> dict | None:
+    for s in sorted(p.rows("Sprints"), key=lambda s: s["id"]):
+        if s["status"] != "planned" or not s["name"].startswith("Sprint "):
+            continue
+        stage = s["name"].split("·", 1)[1].strip() if "·" in s["name"] else ""
+        if ctx is not None and stage and _accepted_stage(ctx, p, stage):
+            p.put("Sprints", s | {"status": "closed"})  # resume: this stage is already accepted
+            continue
+        return s
+    return None
 
 
 def analysis_sprint(ctx, req: dict, p, work: dict) -> dict | None:
@@ -417,7 +483,7 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
         sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
         docs = plotbuild.collect(ctx, p, sid) if sid else []
         division = next((d["name"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
-        plottemplates.pin(ctx, p.id, genre=division)  # the project works from this bundle revision from now on
+        plottemplates.pin(ctx, p.id, genre=division)  # the project names its bundle (and genre) from now on
         contract = plottemplates.contract_for(ctx, p.id, stage)
         docs = [{**d, "contract": contract} for d in docs] if contract else docs
         if not docs:
@@ -434,10 +500,33 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
         return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"Nothing is accepted yet to analyse before {stage}."}
     made = plotissues.from_analysis(ctx, p, stage, res["version"], res["findings"]) if candidate else {"new": 0, "resolved": 0}
     studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}{'-candidate' if candidate else ''}.json", "reason": "graph analysis by code",
-                                            "content": json.dumps({"build": out, "analysis": res, "issues": made}, ensure_ascii=False, indent=1)})
+                                            "content": json.dumps({"build": out, "analysis": res, "issues": made, "carried": [{"id": x["id"], "stage": x["stage"], "severity": x["severity"], "text": x["text"][:200]} for x in plotissues.of(plotissues.db_of(plotgraph.folder_of(ctx, p.id)), "", ("carried",))]}, ensure_ascii=False, indent=1)})
     c, w = res["counts"], res["weakness"]
     return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"{'Candidate' if candidate else 'Accepted'} graph version {res['version']} of {stage}: {c['error']} errors, {c['warning']} warnings, "
             f"{c['deferred']} deferred; {w['weak']} weak and {w['deferred']} deferred intent items; {made['new']} new issues, {made['resolved']} resolved. {res['cached']} of {res['analyzers']} analyzers reused."}
+
+
+def _repair_roster(ctx, me, roster_task: dict, kinds: list[str], problems: list[str]) -> tuple[list[dict], list[str]]:
+    """The one repair of an unusable roster: the same lead's runtime and model are asked again with the problems named. Returns what `parse_roster` makes of the new answer."""
+    import tempfile
+    from pathlib import Path
+
+    from . import harness, lmstudio, modellist
+
+    runtime = (str(roster_task.get("runtimes") or lmstudio.RUNTIME).split(";")[0] or lmstudio.RUNTIME)
+    model = str(roster_task.get("model") or "")
+    before = planning._read(ctx, me, roster_task)[:6000]
+    system = "You correct a roster. Answer only with the corrected JSON, no other text."
+    user = (f"Your roster for this stage could not be used.\nProblems: {'; '.join(problems)[:600]}\nAllowed kinds: {', '.join(kinds)}.\n"
+            f"Give the whole roster again as JSON: {{\"plan\": string, \"entries\": [{{\"kind\": one of the kinds, \"name\": string, \"brief\": string}}]}}.\nYour earlier answer:\n{before}")
+    if runtime == lmstudio.RUNTIME:
+        base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
+        model, _ = modellist.local_configuration(base, model)
+        reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0}, 300.0)
+        answer = ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    else:
+        answer = harness.execute(runtime, system + "\n\n" + user, model, Path(tempfile.gettempdir()) / "chakra-harness" / "roster-repair", 300.0)["answer"]
+    return parse_roster(answer, kinds)
 
 
 def _expand(ctx, p, task: dict, me: dict) -> dict:
@@ -450,6 +539,12 @@ def _expand(ctx, p, task: dict, me: dict) -> dict:
     if roster_task and roster_task.get("output_ref"):
         entries, problems = parse_roster(planning._read(ctx, me, roster_task), kinds)
     warn = ""
+    if not entries and roster_task and roster_task.get("output_ref") and problems:
+        try:  # one repair: the model is told exactly what was wrong and asked again, once
+            entries, problems = _repair_roster(ctx, me, roster_task, kinds, problems)
+            warn = "The roster needed one repair round." if entries else ""
+        except Exception as e:  # noqa: BLE001  no server, no answer: plain defaults follow
+            problems = [*problems, f"repair failed: {str(e)[:120]}"]
     if not entries:
         defaults = {**ROSTER_DEFAULTS, **((plotsettings.get(ctx, p.id) or {}).get("rosterDefaults") or {})}
         entries = default_roster({k: int(defaults.get(k, 1)) for k in kinds})
