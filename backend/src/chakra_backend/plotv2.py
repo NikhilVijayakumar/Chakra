@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 from . import planning, plotgraph, plotpatch, plotsettings, projects, studio, studioprojects, vfs
 
-AUDIT, PATCH = "plot_audit", "plot_patch_apply"
+AUDIT, PATCH, SEMANTIC = "plot_audit", "plot_patch_apply", "plot_semantic"
 CORRECTION = "Correction"  # the name of a correction sprint: "Correction 1 · <stage>"
 MAX_ROSTER = 40  # most entries one roster may list; more is cut, and said
 
@@ -203,6 +203,17 @@ def checkpoint_tasks(ctx, p, base: dict, sid: str, stage: str, mine: list[dict])
             out.append(add({"title": f"Audit: {stage}", "kind": AUDIT, "assignee_id": auditor["id"], "role_id": auditor["project_role_id"], "depends_on": [check, *signoff],
                             "objective": f"Audit {stage} as an independent reader of the pinned candidate. Give one consolidated report; each finding names its entities, evidence, rationale, action and the check that will show it fixed.",
                             "inputs": f"Stage: {stage}", "output_schema": plotissues.FINDING_SCHEMA}))
+    cfg = plotsettings.get(ctx, p.id) or {}
+    if stage in cfg.get("semanticStages", AUDIT_STAGES):
+        compare = str(cfg.get("semanticCompare", "graph"))
+        reader = next((e for e in team if e["app"] == plotflow.LINKED_APP and e["level"] in plotflow.LINKED_LEVELS and e["id"] not in writers and "qa lead" in e["project_role"].lower()), None)
+        if reader:
+            what = {"graph": "the project's own graph only", "common": "the common craft knowledge only (label every point drawn from it as craft, never as story fact)",
+                    "both": "the project's graph and the common craft knowledge (label each point by which it came from)"}.get(compare, "the project's own graph only")
+            out.append(add({"title": f"Semantic review: {stage}", "kind": SEMANTIC, "assignee_id": reader["id"], "role_id": reader["project_role_id"], "depends_on": [check],
+                            "objective": f"Read the candidate against {what}. Find contradictions between two passages, claims no passage supports, and weak spots the analyzers cannot see. "
+                                         "Cite the node ids and the passages for each finding; two passages for a contradiction. You do not decide the gate: say what you found and why.",
+                            "inputs": f"Stage: {stage}\nCompare: {compare}", "output_schema": plotissues.FINDING_SCHEMA}))
     return out
 
 
@@ -213,16 +224,28 @@ def ingest_audits(ctx, p, sprint: dict) -> int:
     db = plotissues.db_of(plotgraph.folder_of(ctx, p.id))
     n = 0
     for t in p.rows("Backlog"):
-        if t.get("sprint_id") != sprint["id"] or t.get("kind") != AUDIT or t["status"] != "done" or not t.get("output_ref"):
+        if t.get("sprint_id") != sprint["id"] or t.get("kind") not in (AUDIT, SEMANTIC) or t["status"] != "done" or not t.get("output_ref"):
             continue
-        key = f"audit:{t['id']}"
+        sem = t.get("kind") == SEMANTIC
+        key = f"{'semantic' if sem else 'audit'}:{t['id']}"
         if db.execute("SELECT 1 FROM pointer WHERE key=?", (key,)).fetchone():
             continue
         try:
             report = json.loads(studioprojects.artifact_read(ctx, {"projectId": p.id, "actorId": t["assignee_id"], "path": t["output_ref"]})["content"])
         except (ValueError, KeyError):
             continue
-        n += plotissues.from_report(ctx, p, _stage_name(ctx, t), report, t["id"])
+        stage = _stage_name(ctx, t)
+        if sem:
+            meta = {"compared": (str(t.get("inputs", "")).split("Compare:", 1) + ["graph"])[1].strip().split()[0] if "Compare:" in str(t.get("inputs", "")) else "graph",
+                    "harness": str(t.get("runtimes", "")), "model": str(t.get("model", "")), "task": t["id"]}
+            n += plotissues.from_report(ctx, p, stage, report, t["id"], source="semantic", meta=meta)
+            try:
+                g, _ = plotgraph.load_latest(plotgraph.folder_of(ctx, p.id))
+                plotissues.check_report(db, g, stage, report, t["id"])
+            except (ValueError, KeyError, OSError):  # no graph yet: nothing to check names against
+                pass
+        else:
+            n += plotissues.from_report(ctx, p, stage, report, t["id"])
         with db:
             db.execute("INSERT OR REPLACE INTO pointer (key, value) VALUES (?, '1')", (key,))
     return n

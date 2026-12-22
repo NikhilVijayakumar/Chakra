@@ -4,7 +4,7 @@ from __future__ import annotations
 from . import plotdomains, plotgraph, plotissues, plotsettings, plottemplates, records, studio, studioprojects, vfs
 from .errors import ChakraError
 
-SETTABLE = {"v2": bool, "auditStages": list, "fullAnalysisStages": list, "correctSeverities": list, "lookupRounds": int, "skipStages": list}
+SETTABLE = {"v2": bool, "auditStages": list, "fullAnalysisStages": list, "correctSeverities": list, "lookupRounds": int, "skipStages": list, "semanticStages": list, "semanticCompare": str}
 KIND = (("Analysis · ", "analysis"), ("Correction ", "correction"), ("Sprint ", "work"))
 
 
