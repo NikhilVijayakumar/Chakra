@@ -177,6 +177,8 @@ export interface AppConn {
 export interface AppHost {
   /** Sheet app id for a renderer that sent an IPC call: an embedded app's id, or '' for the host window (identified by name). */
   appIdFor: (sender: unknown) => string
+  /** Send one event to the page of every open app tab. */
+  broadcast: (channel: string, data: unknown) => void
   /** The data source the page's calls are made against: 'virtual' inside a suite that declares it, else undefined (the company). */
   dataSourceFor: (sender: unknown) => 'virtual' | undefined
   sessionFor: (sender: unknown) => AppSession
@@ -500,5 +502,5 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: '', user: null }
   opts.ipc.handle(IPC.session, (e) => sessionFor((e as { sender?: unknown })?.sender))
   const dataSourceFor = (s: unknown): 'virtual' | undefined => tabs.find((t) => t.wc === ((s as { id?: number })?.id ?? -1))?.app.dataSource
-  return { appIdFor: (s) => sessionFor(s).appId, dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
+  return { appIdFor: (s) => sessionFor(s).appId, broadcast: (channel, data) => tabs.forEach((t) => views.send?.(t.wc, channel, data)), dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
 }

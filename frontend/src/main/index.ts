@@ -1,11 +1,11 @@
 // The Chakra shell: signs the user in, lists the installed apps they may open, and runs each in its own window
 // with the Chakra bridge. Apps never touch the CLI directly; their appId is set here, per window.
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { HelperHost, createRegistryClient, importExternalApps, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers, registerRegistry } from '../library/main'
-import type { AppHost } from '../library/main'
+import { HelperHost, createRegistryClient, importExternalApps, prepareAppHost, readHelpers, registerAppHost, registerChakra, registerHelpers, registerRegistry, startEventFeed } from '../library/main'
+import type { AppHost, FeedEvent } from '../library/main'
 import { SHELL_ONLY } from '../library/shared/contract'
 import type { Op } from '../library/shared/contract'
 
@@ -80,6 +80,25 @@ void importExternalApps(registry.external, join(app.getPath('userData'), 'extern
 let win: BrowserWindow | null = null
 ref.host = registerAppHost({ ipc: ipcMain, appsDir, hostAppName, cliPath: chakra.cliPath, preload, window: () => win, registry, dataRoot: process.env.CHAKRA_APP_DATA_ROOT ?? join(app.getPath('userData'), 'app-data') })
 
+// Studio changes reach the open pages as events (library/main/eventFeed.ts). The page updates itself; a desktop notification is shown
+// only when the owner is not looking at the app: the window is not focused, or is minimized.
+const wording = (e: FeedEvent): string => (e.kind.includes('waiting_on_human') ? 'A task is waiting for you' : e.kind.includes('review_ready') ? 'A task is ready for your review' : 'A task is blocked')
+const feed = startEventFeed({
+  cliPath: chakra.cliPath,
+  deliver: (channel, data) => ref.host?.broadcast(channel, data),
+  attention: (events) => {
+    if ((win?.isFocused() && !win.isMinimized()) || !Notification.isSupported()) return  // looking at it, or no notifications on this system: the page already shows it
+    const byProject = new Map<string, FeedEvent[]>()
+    for (const e of events) byProject.set(e.projectId, [...(byProject.get(e.projectId) ?? []), e])
+    for (const [project, list] of byProject) {  // one notification per project and batch
+      const n = new Notification({ title: app.getName(), body: list.length > 1 ? `${list.length} tasks need you in ${project}` : `${wording(list[0])} in ${project}` })
+      n.on('click', () => { win?.show(); win?.focus(); ref.host?.broadcast('plot:open', { projectId: project, ref: list[0].ref }) })
+      n.show()
+    }
+  }
+})
+app.on('will-quit', () => { feed.stop() })
+
 // The suite's background service: any Chakra window starts it, so no app has to be opened for another's work. It does no
 // model work; it ends when this window does (its input closes), and a second window's one waits its turn.
 let service: ChildProcess | null = null
@@ -91,6 +110,7 @@ const startService = async (): Promise<void> => {
 }
 app.on('will-quit', () => { service?.kill() })
 app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId(app.getName())  // Windows shows a toast under the app's name only with an id
   void startService()
   win = new BrowserWindow({
     width: 1280,
