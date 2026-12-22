@@ -102,8 +102,11 @@ def _lines(exe: str) -> list[str]:
     return done.stdout.splitlines() if done.returncode == 0 else []
 
 
+LABELS = {"lmstudio": "Manas", "codex": "Codex", "agy": "Antigravity", "claude": "Claude", "opencode": "OpenCode"}  # what a screen shows; the id stays what is stored
+
+
 def _entry(harness: str, models: list[str], default: str) -> dict:
-    return {"harness": harness, "models": list(dict.fromkeys([*([default] if default else []), *models])), "default": default}
+    return {"harness": harness, "label": LABELS.get(harness, harness), "models": list(dict.fromkeys([*([default] if default else []), *models])), "default": default}
 
 
 def listing(lmstudio_url: str, lmstudio_model: str) -> list[dict]:

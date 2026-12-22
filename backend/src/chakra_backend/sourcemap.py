@@ -139,7 +139,7 @@ def _config(ctx, req: dict) -> dict:
     if name == lmstudio.RUNTIME:
         model, info = modellist.local_configuration(cfg["base"], cfg["model"] or str(ctx.settings.get("lmstudio_model") or ""))
         if not model:
-            raise ChakraError("validation_failed", f"no model: the local server at {cfg['base']} is not answering or holds several (name one)")
+            raise ChakraError("validation_failed", f"no model: Manas at {cfg['base']} is not answering or holds several (name one)")
         cfg |= {"model": model, "context": cfg["context"] or info.get("context")}
     return cfg
 

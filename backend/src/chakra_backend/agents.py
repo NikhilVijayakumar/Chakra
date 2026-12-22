@@ -32,7 +32,7 @@ def model_answer(ctx, runtime: str, model: str, system: str, user: str, web: boo
         base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
         model = modellist.local_model(base, model or str(ctx.settings.get("lmstudio_model") or ""))
         if not model:
-            raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering")
+            raise ChakraError("validation_failed", f"no model: Manas at {base} is not answering")
         reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0.3}, timeout)
         answer = ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
         u = reply.get("usage") or {}
