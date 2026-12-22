@@ -454,6 +454,12 @@ def load(folder: Path, version: int | None = None) -> tuple[nx.MultiDiGraph, int
     return _graph(db, json.loads(v["manifest"])), v["n"]
 
 
+def load_latest(folder: Path) -> tuple[nx.MultiDiGraph, int]:
+    """The newest version, accepted or candidate: what a correction works on."""
+    n = open_db(folder).execute("SELECT MAX(n) FROM version").fetchone()[0]
+    return load(folder, n)
+
+
 def graph(folder: Path, version: int | None = None, rels: list[str] | None = None) -> dict:
     db = open_db(folder)
     v = _version_row(db, version)

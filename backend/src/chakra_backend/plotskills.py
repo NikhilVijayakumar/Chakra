@@ -44,7 +44,7 @@ STAGE_DOMAINS = {"Core idea": (), "Bible": ("character", "setting"), "Plot struc
 QA = ("QA of a stage", """Start from the analysis findings in the Evidence block: each has an id and a message. Check each against the text with `NEED: plot node <id>`; keep the ones that are real, drop the ones that are not, name the id of every problem. Then look for what code cannot see: whether a scene works, whether a motive is believable.
 Verdict is pass or rework; never pass with an open error. A deferred finding is not a problem yet.""")
 AUDIT = ("Audit of a stage", """Judge the whole against the genre promise and the intent: `NEED: plot coverage`, `NEED: plot analyse`. Say what is weak, which stage can fix it, and name the ids. Do not rewrite the work.""")
-FIX = ("Correction of a stage", """You fix named findings only. Read each: `NEED: plot node <id>`, `NEED: plot provenance <id>` (where it came from). Change the section that holds it and nothing else; give the corrected section in the same format as the original. A fix that changes a fact other nodes rest on: say so (`NEED: plot impact <id>`).""")
+FIX = ("Correction of a stage", """You fix named issues only. Each issue gives its id and the section it names, as it is now. Give, for each issue id, the whole corrected section: its heading line first, then its fields, in the same format as the original. Change nothing that is not named; do not add facts the issue does not need. A fix that changes a fact other nodes rest on: say so in `note` (`plot impact <id>` lists them). You cannot ask for more; the section text is in the brief.""")
 
 
 def _stage_name(ctx, task: dict) -> str:
@@ -62,7 +62,7 @@ def for_task(ctx, p, task: dict) -> list[list[str]]:
     picked: list[tuple[str, str, str]] = [(COMMON[0], COMMON[1], "plot2.common")]
     if kind.startswith("qa"):
         picked.append((*QA, "plot2.qa"))
-    elif kind in ("audit", "audit_report"):
+    elif kind in ("audit", "audit_report", "plot_audit"):
         picked.append((*AUDIT, "plot2.audit"))
     elif kind == "fix" or title.startswith("fix ") or "correction" in title:
         picked.append((*FIX, "plot2.fix"))

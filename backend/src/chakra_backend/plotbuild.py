@@ -21,7 +21,10 @@ def collect(ctx, p, stage_id: str) -> list[dict]:
             text = studioprojects.artifact_read(ctx, me | {"path": t["output_ref"]})["content"]
         except Exception:  # an output that cannot be read now is left out of this version
             continue
-        docs.append({"stage": names.get(stage_id, stage_id), "text": text})
+        doc = {"stage": names.get(stage_id, stage_id), "text": text}
+        if (plotsettings.get(ctx, p.id) or {}).get("v2"):  # a v2 ledger names the file a section came from, so a patch can find it
+            doc |= {"artifact": t["output_ref"], "taskId": t["id"]}
+        docs.append(doc)
     return docs
 
 

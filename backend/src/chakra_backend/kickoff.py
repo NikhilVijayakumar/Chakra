@@ -295,6 +295,8 @@ def _sprints(ctx, p, base: dict) -> None:
                 if first:
                     plotv2.seed_idea(ctx, p, mine)
                 first = False
+                if i == max(at.values()):  # the stage's last sprint also holds its graph check, QA ordering and audit
+                    planned += plotv2.checkpoint_tasks(ctx, p, base, sid, stage, mine)
             elif plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
                 added, gate = plotflow.stage_plan(ctx, p, base, sid, stage, mine, previous, brief)
                 for t in mine:

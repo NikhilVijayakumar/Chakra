@@ -43,7 +43,7 @@ def _about(g, task: dict, items: list[dict]) -> str:
 
 
 def _findings(ctx, p, stage: str, folder, n: int) -> str:
-    out = [f"- pending [{x['source']}]: {x['text'][:200]}" for x in plotv2.pending_for(ctx, p, stage)[:8]]
+    out = [f"- {x['id']} ({x['severity']}, {x['source']}): {x['what'][:200]}" for x in plotv2.pending_for(ctx, p, stage)[:8]]
     db = plotgraph.open_db(folder)
     db.executescript(plotanalysis.SCHEMA)
     row = db.execute("SELECT result FROM analysis_run WHERE version=? ORDER BY at DESC LIMIT 1", (n,)).fetchone()
