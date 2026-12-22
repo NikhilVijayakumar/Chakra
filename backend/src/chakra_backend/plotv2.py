@@ -428,12 +428,14 @@ def skipped(ctx, project_id: str) -> tuple[str, ...]:
 def seed_idea(ctx, p, tasks: list[dict]) -> None:
     """The owner's own idea, if one was given, goes into the inputs of the first stage's tasks (no stage plan carries it any more)."""
     idea = (plotsettings.get(ctx, p.id) or {}).get("brief", "")
-    if not idea:
-        return
+    if not idea:  # an empty project: the first stage's writers make the idea itself, from the genre knowledge
+        idea = ""
     for t in tasks:
         row = p.find("Backlog", t["id"])
-        if row and not row.get("kind") and "The owner's idea:" not in row.get("inputs", ""):
-            p.put("Backlog", row | {"inputs": f"{row.get('inputs', '')}\n\nThe owner's idea:\n{idea[:6000]}".strip()})
+        if row and not row.get("kind") and "The owner's idea:" not in row.get("inputs", "") and "No idea was given" not in row.get("inputs", ""):
+            note = f"The owner's idea:\n{idea[:6000]}" if idea else ("No idea was given. This is the first stage: make the idea yourself from the genre knowledge and the product's direction, "
+                                                                   "state it plainly (premise, protagonist, central pressure, stakes, hook) and keep it to what the genre promises.")
+            p.put("Backlog", row | {"inputs": f"{row.get('inputs', '')}\n\n{note}".strip()})
 
 
 def _accepted_stage(ctx, p, stage: str) -> bool:
