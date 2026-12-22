@@ -193,7 +193,7 @@ def background() -> bool:
     return os.environ.get("CHAKRA_NO_LLM") == "1"
 
 
-def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, web: bool = False, env: dict | None = None, look: str = "") -> dict:
+def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, web: bool = False, env: dict | None = None, look: str = "", _again: bool = False) -> dict:
     """One run: the normalised record plus `elapsedMs`, measured by Chakra. The work folder is empty so no project file or setting is picked up.
     `env` (claude only) names the employee at work, who may then run `chakra work` itself."""
     if background():
@@ -227,6 +227,8 @@ def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, w
     except ChakraError as e:
         if done.returncode:
             raise ChakraError("runtime_error", f"{harness} exited {done.returncode}: {(done.stderr or done.stdout)[-300:].strip()}") from None
+        if "no turn completed" in e.message and harness == "codex" and not _again:  # it started a turn and exited cleanly with nothing; that has passed on a second go
+            return execute(harness, prompt, model, work, timeout, web, env, look, _again=True)
         if "no turn completed" in e.message:  # it exited cleanly with no answer: say what it did print, or that it printed nothing
             raise ChakraError("runtime_error", f"{e.message} (it printed {len(done.stdout)} characters; stderr: {done.stderr[-300:].strip() or 'empty'}; stdout end: {done.stdout[-200:].strip() or 'empty'})") from None
         raise
