@@ -294,6 +294,7 @@ export const OPS = {
   'studio.runJobStatus': ['studio', 'run-job-status'],
   'studio.runJobStop': ['studio', 'run-job-stop'],
   'studio.projectDelete': ['studio', 'project-delete'],
+  'studio.projectUpdate': ['studio', 'project-update'],
   'studio.commandList': ['studio', 'command-list'],
   'studio.commandDecide': ['studio', 'command-decide'],
   'studio.commandRevoke': ['studio', 'command-revoke'],
