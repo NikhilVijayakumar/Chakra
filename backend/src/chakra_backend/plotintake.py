@@ -57,6 +57,47 @@ def analyse(text: str) -> dict:
             "stages": stages, "summary": any(_hit(s["label"], SUMMARY) for s in segs if s["label"]), "detail": detail, "finished": detail >= MIN_DETAIL}
 
 
+# a heading naming one of these goes to that store (the word is one plotstores.ROUTES knows); the first that fits wins
+STORE_WORDS = (("locale", "setting"), ("setting", "setting"), ("location", "setting"), ("neighborhood", "setting"), ("place", "setting"), ("character", "character"), ("cast", "character"),
+               ("crime", "crime"), ("psycholog", "psychological"), ("relationship", "relationship"), ("technolog", "technology"),
+               ("logline", "sequence"), ("pitch", "sequence"), ("premise", "sequence"), ("conflict", "sequence"), ("dramatic question", "sequence"), ("theme", "sequence"), ("tone", "sequence"),
+               ("ending", "sequence"), ("plotline", "sequence"), ("timeline", "sequence"), ("timestamp", "sequence"), ("secret", "sequence"), ("reveal", "sequence"), ("stakes", "sequence"),
+               ("summary", "sequence"), ("synopsis", "sequence"), ("outline", "sequence"))
+
+
+def store_text(text: str) -> tuple[str, list[tuple[str, str]], list[str]]:
+    """The owner's text laid out for the store builder: each heading (and each label before the first heading) goes whole, as written, to the store its words name. Returns
+    `(text, [(section, store word)], [sections nothing fits])`: nothing is rewritten, and what does not fit is listed, not guessed."""
+    out: dict[str, list[str]] = {}
+    mapped: list[tuple[str, str]] = []
+    skipped: list[str] = []
+    cur: dict | None = None
+    sections: list[dict] = []
+    for line in text.splitlines():
+        h = HEAD.match(line)
+        m = None if h or sections and sections[-1]["level"] < 7 else LABEL.match(line)  # a label opens a section only before the first heading
+        if h:
+            cur = {"label": h[2].strip().strip("*_ "), "level": len(h[1]), "lines": []}
+            sections.append(cur)
+        elif m and len(line.split(":")[0].split()) <= 5:
+            cur = {"label": m[1].strip(), "level": 7, "lines": [line]}
+            sections.append(cur)
+        elif cur is not None:
+            cur["lines"].append(line)
+    for s in sections:
+        label = re.sub(r"^\d+[.)]\s*", "", s["label"])
+        body = [ln.strip() for ln in s["lines"] if ln.strip() and ln.strip() != "---"]
+        word = next((w for key, w in STORE_WORDS if key in label.lower()), "")
+        if not body:
+            continue
+        if not word:
+            skipped.append(label)
+            continue
+        mapped.append((label, word))
+        out.setdefault(word, []).append(f"### {label}\ntext:\n" + "\n".join(f"- {ln}" for ln in body))
+    return "\n\n".join(f"## {w}\n" + "\n".join(parts) for w, parts in out.items()), mapped, skipped
+
+
 def handover_text(text: str, stage: str) -> str:
     """The owner's own text for each part of a stage, under the part's title (the form the work step writes), or empty when the text has none of them. A part's text is the pieces
     that name it, whole; the same piece is never given to two parts."""
