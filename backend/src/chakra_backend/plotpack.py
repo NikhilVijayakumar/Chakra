@@ -138,7 +138,7 @@ def _flow(ctx, p, task: dict) -> str:
     return "\n".join(dict.fromkeys(lines))[:900]
 
 
-CAN_RUN_COMMANDS = False  # no harness run can run `chakra ask` today: Codex refuses every shell command headless ("blocked by policy"), claude runs with no tools, and none gets the project environment. Telling a model to try only wastes its turns; the cards are pushed instead.
+CAN_RUN_COMMANDS = True  # a model never runs a command: it answers with only `NEED:` lines and Chakra runs them (commandapproval); Codex refuses every shell command headless anyway
 
 
 def _map(ctx, p, task: dict, stage: str, pull: bool) -> str:
@@ -161,7 +161,9 @@ def _map(ctx, p, task: dict, stage: str, pull: bool) -> str:
         lines.append("- This project's stores: none yet; they are made after the first stage is built.")
     if pull:
         first = "plot checks" if str(task.get("kind", "")).startswith(("qa", "audit")) else "plot nodes"
-        lines.append(f"- You can read more with `chakra ask`: plot nodes|node|near|checks|versions|compare|ratings, genre, product, team. Start with `chakra ask {first}`. The skill \"Plot knowledge guide\" says when to use each.")
+        lines.append(f"- To read more, answer with ONLY lines like `NEED: {first}` (nothing else in that answer). Chakra runs them and sends you the answers; then you answer. "
+                     "Asked at once: plot versions|nodes [store]|node <id>|near <id> [hops]|checks|compare <a> <b>|ratings [dimension], genre <words>, product <words>, team <words>. "
+                     "Anything else (search, output, analyse...) waits for the owner's approval and the task pauses. The skill \"Plot knowledge guide\" says when to use each.")
     else:
         lines.append("- The cards below are the knowledge chosen for you; the skill \"Plot knowledge guide\" says what each kind is.")
     return "\n".join(lines)

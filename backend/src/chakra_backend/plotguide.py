@@ -11,17 +11,17 @@ from .errors import ChakraError
 
 NAME = "Plot knowledge guide"
 DESCRIPTION = "The knowledge of a plot project: the common stores of the team, the genre and product craft, the nine stores of the story, and the commands that read them."
-GUIDE = """You work in a plot team that keeps what it knows in graphs. Your brief carries a Knowledge pack (chosen for this task) and, if your harness can run commands, `chakra ask` lets you read more. Use both. This guide says what exists and how to use it.
+GUIDE = """You work in a plot team that keeps what it knows in graphs. Your brief carries a Knowledge pack (chosen for this task) and you may ask for more: answer with ONLY lines like `NEED: plot nodes`; Chakra runs them and sends the answers back, then you answer. Commands off Chakra's allow-list (such as search, output, analyse) wait for the owner's approval and the task pauses. Use both. This guide says what exists and how to use it.
 
 ## The kinds of knowledge
 A. Common to the plot team (the same for every project of this genre)
-- Team and workflow: who is on the team, who reports to whom, which role does and accepts each step, who a step waits for, and the linked NaradaSutra creative (Direction) and marketing (Audience, Publishing) teams. Use it to know who to hand over to and who checks you. Ask: `chakra ask team <words>`.
-- Genre knowledge (the genre of this plot): what the genre promises its audience, its characters, conflict, settings and what drives its tension or feeling. Use it for what this genre needs. Ask: `chakra ask genre <words>`, then `chakra ask genre read <id>`.
-- Product knowledge (Plot): the craft of plot itself: structures (3 act, 5 act, 7 point, hero's journey, story circle), beats, development. Use it for how to build the plot. Ask: `chakra ask product <words>`, then `chakra ask product read <id>`.
+- Team and workflow: who is on the team, who reports to whom, which role does and accepts each step, who a step waits for, and the linked NaradaSutra creative (Direction) and marketing (Audience, Publishing) teams. Use it to know who to hand over to and who checks you. Ask: `NEED: team <words>`.
+- Genre knowledge (the genre of this plot): what the genre promises its audience, its characters, conflict, settings and what drives its tension or feeling. Use it for what this genre needs. Ask: `NEED: genre <words>`, then `NEED: genre read <id>`.
+- Product knowledge (Plot): the craft of plot itself: structures (3 act, 5 act, 7 point, hero's journey, story circle), beats, development. Use it for how to build the plot. Ask: `NEED: product <words>`, then `NEED: product read <id>`.
 B. Specific to this project (the story as it is built, one version per change)
 - Which stores matter depends on the genre: a thriller leans on crime, psychological and pacing; a romance leans on relationship, emotion and pacing. A store that stays empty for your genre is not an error.
 - plot: chapters, sequences, beats and events, in order. character: who they are, want, need, flaw, arc. crime: the crime, evidence, clues, investigation. setting: places and geography. relationship: who stands to whom and how it changes. technology: the technical terms and devices the story relies on. psychological: manipulation and states of mind. emotion: what the reader should feel, by character and event. pacing: how each event moves tension, with order, reveal, clue, hook.
-- Ask: `chakra ask plot nodes` (the stores and their sizes), `plot nodes <store>` (cards), `plot node <id>` (one in full, with what it links to and what links to it), `plot near <id> [hops]` (its neighbours), `plot checks` (the problems the code found), `plot versions`, `plot compare <a> <b>`, `plot ratings [emotion|pacing|suspense]`.
+- Ask: `NEED: plot nodes` (the stores and their sizes), `plot nodes <store>` (cards), `plot node <id>` (one in full, with what it links to and what links to it), `plot near <id> [hops]` (its neighbours), `plot checks` (the problems the code found), `plot versions`, `plot compare <a> <b>`, `plot ratings [emotion|pacing|suspense]`.
 C. The Knowledge pack in your brief
 - It is cards (`id | title | one line`) and a few full texts, chosen by code for this stage and this story. The first block, "What you can read", says what exists and how big it is. A card is a pointer: read the node before you rely on it.
 

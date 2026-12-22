@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from datetime import date, datetime, timedelta
 
-from . import dhi, dhichat, dhiexternal, dhipeople, dhireview, dhiretry, dhiwatch, net, notices, studio
+from . import commandapproval, dhi, dhichat, dhiexternal, dhipeople, dhireview, dhiretry, dhiwatch, net, notices, studio
 from .errors import ChakraError
 
 CODE_TTL = 3600
@@ -218,6 +218,14 @@ def _tap(ctx, token: str, tap: dict) -> None:
             said = f"Not done: {e.message}"
         api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
         return api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
+    if row and verdict in ("xa", "xr"):
+        try:
+            done = commandapproval.decide_by(ctx, row["person"], card_id, "approve" if verdict == "xa" else "reject")
+            said = f"{done['status'].title()}: chakra ask {' '.join(done['command'].split()[2:] if done['command'].startswith('chakra ask') else done['command'].split())}"
+        except ChakraError as e:
+            said = "Already decided." if "nothing is waiting" in e.message else f"Not done: {e.message}"
+        api(token, "answerCallbackQuery", {"callback_query_id": tap.get("id"), "text": said[:190]})
+        return api(token, "editMessageText", {"chat_id": chat_id, "message_id": msg.get("message_id"), "text": f"{msg.get('text', '')}\n\n{said}"})
     if row and verdict in ("sa", "sr"):
         return _start(ctx, token, chat_id, tap, row["person"], card_id, "approve" if verdict == "sa" else "reject")
     if row and verdict in ("r", "h", "m", "g"):
@@ -373,6 +381,9 @@ def _flush(ctx, token: str) -> int:
                 elif str(m["key"] or "").startswith(dhireview.KEY):  # project and task sit between the purpose and the person
                     ref = m["key"][len(dhireview.KEY):].rsplit(":", 1)[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"va:{ref}"}, {"text": "Reject", "callback_data": f"vr:{ref}"}]]}
+                elif str(m["key"] or "").startswith(commandapproval.KEY):  # the request number sits between the purpose and the person
+                    rid = m["key"][len(commandapproval.KEY):].split(":")[0]
+                    body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"xa:{rid}"}, {"text": "Reject", "callback_data": f"xr:{rid}"}]]}
                 elif str(m["key"] or "").startswith(dhireview.START):
                     rid = m["key"][len(dhireview.START):].split(":")[0]
                     body["reply_markup"] = {"inline_keyboard": [[{"text": "Approve", "callback_data": f"sa:{rid}"}, {"text": "Reject", "callback_data": f"sr:{rid}"}]]}
