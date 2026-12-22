@@ -14,8 +14,16 @@ from .errors import ChakraError
 
 APP = "kathasutra"
 GENRE, GENRE_STORE = "Psychological thriller", "plot-genre-psychological-thriller"
-WORK = Path("E:/Workspace/ProductDevelopmentTools")
-# genre -> (slug, the folder of the brainstorming notes). Where the genre has them the Narada kit and the KathaSutra kit folders of the slug are sources too.
+# Where the plot team's genre documents live: the data folder (the app registry's data root, else Chakra's home), `karma/kathasutra/knowledge`. Nothing here names a machine or a repo: the folder is
+# found from the setting the build puts in, so the same code works on every system. `import_genres` copies documents in from wherever they are today.
+PARTS = ("genres", "narada-kit", "kit")  # the brainstorming notes, NaradaSutra's genre kit, KathaSutra's genre kit; the order decides each source's number in the graph, so it stays
+
+
+def data_dir(ctx) -> Path:
+    return studio.studio_root(ctx).parent / "karma" / "kathasutra" / "knowledge"
+
+
+# genre -> (slug, the folder of the brainstorming notes)
 GENRES = {"Psychological thriller": ("psychological-thriller", "psychological-crime-thriller"), "Action-crime thriller": ("action-crime-thriller", "action-crime-thriller"),
           "Romantic drama": ("romantic-drama", "romantic-drama"), "Romantic thriller": ("romantic-thriller", "romantic-thriller")}
 
@@ -28,13 +36,47 @@ def genre_store(genre: str) -> str:
     return f"plot-genre-{GENRES.get(genre, GENRES[GENRE])[0]}"
 
 
-def genre_sources(genre: str) -> list[str]:
+def genre_sources(ctx, genre: str) -> list[str]:
     slug, notes = GENRES.get(genre, GENRES[GENRE])
-    found = [WORK / "KathaSutra/docs/brainstorming/refine" / notes, WORK / "Naradasutra/backend/src/naradasutra/kit/genres" / slug, WORK / "KathaSutra/data/kit/genres" / slug]
-    return [str(f) for f in found if f.exists()]
+    root = data_dir(ctx)
+    return [str(f) for f in (root / "genres" / notes, root / "narada-kit" / slug, root / "kit" / slug) if f.is_dir()]
 
 
-GENRE_SOURCES = genre_sources(GENRE)
+def import_genres(dest: Path, refine: str = "", narada_kit: str = "", kit: str = "", replace: bool = False) -> dict:
+    """Copy genre documents into `dest` (the knowledge folder of the data folder): `refine` is the folder holding one folder of brainstorming notes per genre, `narada_kit` and `kit` hold one folder per
+    genre slug. Files are only added; one that is already there stays unless `replace`. The sources are read, never changed. Returns what was copied per part."""
+    import shutil
+
+    done: dict[str, dict] = {}
+    for part, src, names in (("genres", refine, [n for _, n in GENRES.values()]), ("narada-kit", narada_kit, [s for s, _ in GENRES.values()]), ("kit", kit, [s for s, _ in GENRES.values()])):
+        if not src:
+            continue
+        root = Path(src)
+        if not root.is_dir():
+            raise ChakraError("not_found", f"no such folder '{src}'")
+        got = {"copied": 0, "kept": 0, "folders": []}
+        for name in dict.fromkeys(names):
+            folder = root / name
+            if not folder.is_dir():
+                continue
+            got["folders"].append(name)
+            for f in sorted(x for x in folder.rglob("*") if x.is_file()):
+                to = dest / part / name / f.relative_to(folder)
+                if to.exists() and not replace:
+                    got["kept"] += 1
+                    continue
+                to.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, to)
+                got["copied"] += 1
+        done[part] = got
+    return done
+
+
+def import_cmd(ctx, req: dict) -> dict:
+    """`{refine?, naradaKit?, kit?, replace?}`: copy the plot team's genre documents into the data folder; then `plot-knowledge-refresh` (or the next launch) builds the stores from there."""
+    return {"into": str(data_dir(ctx)), "parts": import_genres(data_dir(ctx), str(req.get("refine") or ""), str(req.get("naradaKit") or ""), str(req.get("kit") or ""), bool(req.get("replace")))}
+
+
 PRODUCT_STORE = "plot-product"
 PRODUCT_TITLE = re.compile(r"(?m)^title:.*\| (Plot|All products) \| Product knowledge")
 
@@ -87,7 +129,7 @@ def build(ctx, req: dict) -> dict:
         return knowteam.build(ctx, {"company": APP, "divisionId": _division(ctx, genre)["id"], "actor": "plotknowledge"})
     if which not in ("genre", "product"):
         raise ChakraError("validation_failed", "which must be team, genre or product")
-    sources = [str(s) for s in req.get("sources") or []] or (genre_sources(genre) if which == "genre" else _product_sources(ctx))
+    sources = [str(s) for s in req.get("sources") or []] or (genre_sources(ctx, genre) if which == "genre" else _product_sources(ctx))
     if not sources:
         raise ChakraError("not_found", f"no sources found for the {which} store")
     title = f"Genre knowledge: {genre}" if which == "genre" else "Product knowledge: Plot"
@@ -106,4 +148,4 @@ def link(ctx, req: dict) -> dict:
                                "limit": req.get("limit") or 30, "dryRun": bool(req.get("dryRun")), "actor": "plotknowledge"})
 
 
-COMMANDS = {("studio", "plot-knowledge-status"): status, ("studio", "plot-knowledge-build"): build, ("studio", "plot-knowledge-link"): link}
+COMMANDS = {("studio", "plot-knowledge-status"): status, ("studio", "plot-knowledge-build"): build, ("studio", "plot-knowledge-link"): link, ("studio", "plot-knowledge-import"): import_cmd}

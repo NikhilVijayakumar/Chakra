@@ -41,7 +41,7 @@ def refresh(ctx, req: dict) -> dict:
     genre = plotknowledge._genre(req)
     store = plotknowledge.genre_store(genre) if which == "genre" else plotknowledge.PRODUCT_STORE
     folder = knowgraph._folder(ctx, plotknowledge.APP)
-    srcs = [str(x) for x in req.get("sources") or []] or (plotknowledge.genre_sources(genre) if which == "genre" else plotknowledge._product_sources(ctx))
+    srcs = [str(x) for x in req.get("sources") or []] or (plotknowledge.genre_sources(ctx, genre) if which == "genre" else plotknowledge._product_sources(ctx))
     digest = _digest(srcs) if srcs else ""
     last = next((e for e in _log(folder) if e.get("store") == store), None)
     if req.get("ifChanged") and digest and last and last.get("digest") == digest:
