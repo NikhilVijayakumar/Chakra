@@ -235,6 +235,11 @@ def _open_issue(ctx, p, n: int, x: dict) -> list[str]:
     written = lambda t: t["status"] == "done" and t.get("output_ref")  # noqa: E731
     if not target or not target.get("assignee_id") or sev not in ("high", "medium") or not written(target):
         return []  # a step not written yet is not a defect to fix: it will be written
+    from . import plotv2
+
+    if plotv2.enabled(ctx, p.id):  # v2: no task is added to a running sprint and no fix cascades; the finding waits for the correction sprint
+        plotv2.note_findings(ctx, p, target.get("stage", ""), "audit", [x])
+        return []
     div = studio._get(ctx, "divisions", p.row["division_id"], "division")
     team = studio.team_of(ctx, div)
     base = {"projectId": p.id}

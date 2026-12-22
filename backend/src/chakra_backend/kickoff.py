@@ -285,6 +285,8 @@ def _sprints(ctx, p, base: dict) -> None:
             if stage in ((plotsettings.get(ctx, p.id) or {}).get("handover") or []):  # the owner's own text stands for the stage's work: no plan, no rewrite, it starts at QA
                 plotflow.hand_over(ctx, p, base, stage, mine)
                 planned, departments = [], []  # no team plan either
+            elif (plotsettings.get(ctx, p.id) or {}).get("v2"):  # v2: the stage's structure is made by code, no model plan
+                planned, departments = [], []
             elif plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
                 added, gate = plotflow.stage_plan(ctx, p, base, sid, stage, mine, previous, brief)
                 for t in mine:
