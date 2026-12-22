@@ -23,20 +23,20 @@ from pathlib import Path
 
 import networkx as nx
 
-from . import knowfiles, plotstores, records, studio
+from . import knowfiles, plotstores, plottemplates, records, studio
 from .errors import ChakraError
 
 # id prefix of each node kind; a kind not listed gets OBJ
 PREFIX = {"character": "CHAR", "place": "PLACE", "event": "EVT", "chapter": "CH", "clue": "CLUE", "term": "TERM", "relationship": "REL", "mind": "PSY", "emotion": "EMO",
-          "pacing": "PACE", "sequence": "SEQ", "beat": "BEAT", "step": "STEP", "crime": "CRIME", "output": "OUT"}
+          "pacing": "PACE", "theme": "THEME", "subgenre": "SUB", "premise": "PREM", "stakes": "STK", "sequence": "SEQ", "beat": "BEAT", "step": "STEP", "crime": "CRIME", "output": "OUT"}
 # relation -> what it means; the vocabulary is data, a template bundle may add to it (change 3)
 RELATIONS = {"MENTIONS": "names or uses", "ABOUT": "describes", "CAUSES": "is the cause of", "PRECEDES": "comes before in story time", "SETS_UP": "plants for a later payoff",
-             "PAYS_OFF": "resolves what was planted", "REVEALS": "makes known", "BELONGS_TO": "is part of", "PARTICIPATES_IN": "takes part in", "LOCATED_AT": "happens at"}
+             "PAYS_OFF": "resolves what was planted", "REVEALS": "makes known", "BELONGS_TO": "is part of", "PARTICIPATES_IN": "takes part in", "LOCATED_AT": "happens at", "DEVELOPS": "carries forward", "EMBODIES": "is a person of"}
 # a field label -> (relation, the node holding the field is the source of the edge, store the named things are looked up in)
 LABELS = {"cause": ("CAUSES", False, "plot"), "causes": ("CAUSES", False, "plot"), "origin": ("CAUSES", False, "plot"), "after": ("CAUSES", False, "plot"),
           "sets up": ("SETS_UP", True, "plot"), "pays off": ("PAYS_OFF", True, "plot"), "reveals": ("REVEALS", True, ""), "before": ("PRECEDES", True, "plot"),
           "chapter": ("BELONGS_TO", True, "plot"), "participants": ("PARTICIPATES_IN", False, "character"), "setting": ("LOCATED_AT", True, "setting"),
-          "location": ("LOCATED_AT", True, "setting")}
+          "location": ("LOCATED_AT", True, "setting"), "develops": ("DEVELOPS", True, "intent"), "embodies": ("EMBODIES", True, "intent"), "events": ("BELONGS_TO", False, "plot")}
 RENAMED = ("formerly", "previously", "aka", "also known as", "renamed from")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS node (id TEXT PRIMARY KEY, store TEXT NOT NULL, kind TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, derived_of TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
@@ -122,6 +122,17 @@ def read_entries(documents: list[dict]) -> tuple[list[dict], list[str]]:
         text = d["text"]
         spans = _sections(text)
         got = 0
+        if d.get("contract"):  # read by the stage's template: its problems are named exactly and block the build
+            parsed = plottemplates.parse_stage(text, d["contract"]["template"], d["contract"]["refSyntax"])
+            for e in parsed["entries"]:
+                span = spans.get(e["heading"]) or (0, len(text), _slug(e["name"]))
+                entries.append({**e, "stage": d["stage"], "artifact": d.get("artifact") or d["stage"], "revision": str(d.get("revision") or d["contract"].get("revision", "")),
+                                "owner": bool(d.get("owner")), "artifact_hash": _hash(text), "span": span, "section_hash": _hash(text[span[0]:span[1]])})
+            if parsed["errors"]:
+                failures.append(f"{d['stage']}: " + plottemplates.correction_request(parsed["errors"]))
+            elif not parsed["entries"] and text.strip():
+                failures.append(f"{d['stage']}: no section of the template could be read")
+            continue
         for e in plotstores.parse(text):
             route = plotstores._route(e["path"]) or plotstores._route([e["name"]])
             if not route:
@@ -433,6 +444,13 @@ def _version_row(db, version: int | None, accepted_only: bool = False) -> sqlite
     if not r:
         raise ChakraError("not_found", "no such version")
     return r
+
+
+def load(folder: Path, version: int | None = None) -> tuple[nx.MultiDiGraph, int]:
+    """The graph of one version (the accepted one by default) and its number."""
+    db = open_db(folder)
+    v = _version_row(db, version)
+    return _graph(db, json.loads(v["manifest"])), v["n"]
 
 
 def graph(folder: Path, version: int | None = None, rels: list[str] | None = None) -> dict:

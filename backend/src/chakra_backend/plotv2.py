@@ -271,6 +271,12 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
     stage = _stage_line(task)
     sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
     docs = plotbuild.collect(ctx, p, sid) if sid else []
+    from . import plottemplates
+
+    division = next((d["name"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
+    plottemplates.pin(ctx, p.id, genre=division)  # the project works from this bundle revision from now on
+    contract = plottemplates.contract_for(ctx, p.id, stage)
+    docs = [{**d, "contract": contract} for d in docs] if contract else docs
     if not docs:
         return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"No finished output of {stage or 'the earlier stages'} to build a graph from yet."}
     out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2", "accept": True})
