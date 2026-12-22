@@ -181,6 +181,8 @@ export interface AppHost {
   broadcast: (channel: string, data: unknown) => void
   /** The project open on the page of the active app tab, as that page reported it; null when none or the shell is showing. */
   activeContext: () => { projectId: string } | null
+  /** Whether desktop notifications are on: the owner's switch, as the app page last reported it (on until a page says otherwise). */
+  notifyOn: () => boolean
   /** The data source the page's calls are made against: 'virtual' inside a suite that declares it, else undefined (the company). */
   dataSourceFor: (sender: unknown) => 'virtual' | undefined
   sessionFor: (sender: unknown) => AppSession
@@ -420,9 +422,11 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     return { ok: true, data: { opened: true } }
   })
   const contexts = new Map<number, { projectId: string }>() // webContents id -> what that page reported
+  let notifyOn = true
   opts.ipc.handle(IPC.appContext, (e, c: unknown) => {
     const id = (e as { sender?: { id?: number } })?.sender?.id ?? -1
     if (!sessions.has(id)) return fail('forbidden', 'Only an app page reports its context.')
+    if (typeof (c as { notify?: unknown } | null)?.notify === 'boolean') notifyOn = (c as { notify: boolean }).notify
     const p = (c as { projectId?: unknown } | null)?.projectId
     if (typeof p === 'string' && p.length > 0 && p.length < 200) contexts.set(id, { projectId: p }); else contexts.delete(id)
     return { ok: true, data: null }
@@ -513,5 +517,5 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: '', user: null }
   opts.ipc.handle(IPC.session, (e) => sessionFor((e as { sender?: unknown })?.sender))
   const dataSourceFor = (s: unknown): 'virtual' | undefined => tabs.find((t) => t.wc === ((s as { id?: number })?.id ?? -1))?.app.dataSource
-  return { appIdFor: (s) => sessionFor(s).appId, broadcast: (channel, data) => tabs.forEach((t) => views.send?.(t.wc, channel, data)), activeContext: () => { const t = tabs.find((x) => x.id === active); return (t && contexts.get(t.wc)) || null }, dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
+  return { appIdFor: (s) => sessionFor(s).appId, broadcast: (channel, data) => tabs.forEach((t) => views.send?.(t.wc, channel, data)), activeContext: () => { const t = tabs.find((x) => x.id === active); return (t && contexts.get(t.wc)) || null }, notifyOn: () => notifyOn, dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
 }

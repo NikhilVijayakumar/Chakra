@@ -594,7 +594,7 @@ export interface ChakraApi {
     /** An event the app's main module pushed to this page. Returns the unsubscribe function. */
     onEvent(channel: string, cb: (data: unknown) => void): () => void
     /** What this page shows now (the project open on screen), so the host does not raise a notification about what the owner is looking at. */
-    setContext(context: { projectId: string } | null): void
+    setContext(context: { projectId?: string; notify?: boolean } | null): void
   }
   /** The launcher: apps this user may open, and opening one in a tab (an app already open is just shown). */
   apps: {
