@@ -197,9 +197,11 @@ def _open_q(g, stage):
 @analyzer("cross.chapter-coverage", 1, ("plot",), ("event", "chapter"), ("BELONGS_TO",), due="Events")
 def _chapter_cover(g, stage):
     chapters = {i for i, a in g.nodes(data=True) if a["kind"] == "chapter"}
-    placed = {s for s, d, a in g.edges(data=True) if a["rel"] == "BELONGS_TO" and d in chapters} | {d for s, d, a in g.edges(data=True) if a["rel"] == "BELONGS_TO" and s in chapters}
+    belongs = [(x, y) for x, y, a in g.edges(data=True) if a["rel"] == "BELONGS_TO"]
+    placed = {x for x, y in belongs if y in chapters} | {y for x, y in belongs if x in chapters}  # an event in a chapter, whichever way the link was written
+    filled = {y for x, y in belongs if y in chapters} | {x for x, y in belongs if x in chapters}
     out = [_f("event-in-no-chapter", "warning", f"{a['title']} is in no chapter", [i]) for i, a in _events(g) if i not in placed]
-    out += [_f("empty-chapter", "warning", f"{g.nodes[c]['title']} holds no event", [c]) for c in chapters if c not in placed]
+    out += [_f("empty-chapter", "warning", f"{g.nodes[c]['title']} holds no event", [c]) for c in chapters if c not in filled]
     return out
 
 
@@ -221,11 +223,198 @@ def _participant_place(g, stage):
     return out
 
 
+# ---- layered knowledge (spec `plot-v2-layered-knowledge`): every rule reads declared fields and links only, never a model. A rule whose input the project does not declare returns nothing:
+# a project on the default bundle has no emotion, pace or emphasis fields, and "not declared" is the template's business (it refuses an output that leaves a required field out), not a finding.
+JUMP = 3    # emotion levels apart between neighbours that is flagged
+FLAT = 4    # chapters in a row with the same intensity that is flagged
+DRIFT = 3   # emphasis apart between an event and its chapter that is flagged
+LAYERS = (("sequence", "Plot structure"), ("chapter", "Chapters"), ("event", "Events"))
+
+
+def _declared(g) -> bool:
+    return any(e["rel"] == "CARRIES" for _, _, e in g.edges(data=True)) or any("intensity" in a["fields"] or "emotion level" in a["fields"] for _, a in g.nodes(data=True))
+
+
+def _ordered(g, *kinds: str) -> list[tuple[str, dict]]:
+    rows = [(_num(a["fields"].get("order")), i, a) for i, a in g.nodes(data=True) if a["kind"] in kinds]
+    return [(i, a) for o, i, a in sorted((r for r in rows if r[0] is not None), key=lambda r: (r[0], r[1]))]
+
+
+def _level(a: dict, key: str) -> int | None:
+    return _num(a["fields"].get(key))
+
+
+def _carries(g, i: str) -> dict[str, int]:
+    return {d: int(e.get("qualifiers", {}).get("weight", 0)) for _, d, e in g.out_edges(i, data=True) if e["rel"] == "CARRIES"}
+
+
+def _intents(g) -> list[tuple[str, dict]]:
+    return [(i, a) for i, a in g.nodes(data=True) if a["store"] == "intent" and a["kind"] in ("genre", "subgenre", "theme")]
+
+
+def _chapter_of(g, ev: str) -> str | None:
+    return next((d for _, d, e in g.out_edges(ev, data=True) if e["rel"] == "BELONGS_TO" and g.nodes[d]["kind"] == "chapter"), None)
+
+
+@analyzer("emotion.jump", 1, ("emotion",), ("chapter", "event"), (), due="Chapters")
+def _emotion_jump(g, stage):
+    out = []
+    for kind in ("chapter", "event"):
+        seq = [(i, a, _level(a, "emotion level")) for i, a in _ordered(g, kind)]
+        seq = [x for x in seq if x[2] is not None]
+        for (i, a, x), (j, b, y) in zip(seq, seq[1:]):
+            if abs(x - y) >= JUMP:
+                out.append(_f("emotion-jump", "warning", f"emotion goes from {x} to {y} between {a['title']} and {b['title']}", [i, j]))
+    return out
+
+
+@analyzer("pacing.variation", 1, ("pacing",), ("chapter",), (), due="Chapters")
+def _pacing_variation(g, stage):
+    seq = [(i, _level(a, "intensity")) for i, a in _ordered(g, "chapter")]
+    seq = [x for x in seq if x[1] is not None]
+    out, run = [], []
+    for i, v in seq + [("", None)]:
+        if run and v == run[-1][1]:
+            run.append((i, v))
+            continue
+        if len(run) >= FLAT:
+            out.append(_f("flat-pace", "warning", f"{len(run)} chapters in a row have the same intensity ({run[0][1]})", [r[0] for r in run]))
+        run = [(i, v)] if v is not None else []
+    if len(seq) >= 5 and max(v for _, v in seq) - min(v for _, v in seq) <= 1:
+        out.append(_f("no-rhythm", "warning", "the intensity hardly changes across the chapters", [i for i, _ in seq]))
+    return out
+
+
+@analyzer("suspense.tension-at-reveal", 1, ("suspense", "pacing"), ("chapter", "event"), ("BELONGS_TO",), due="Chapters")
+def _tension_reveal(g, stage):
+    out = []
+    for i, a in _events(g):
+        ch = _chapter_of(g, i)
+        t = _level(g.nodes[ch], "tension") if ch else None
+        if a["fields"].get("reveal", "").strip() and t is not None and t <= 2:
+            out.append(_f("reveal-at-low-tension", "warning", f"{a['title']} reveals something in a chapter whose tension is {t}", [i, ch]))
+    return out
+
+
+@analyzer("intent.layer-coverage", 1, ("intent",), (), ("CARRIES", "DEVELOPS"), due="Plot structure")
+def _layer_coverage(g, stage):
+    if not _declared(g):
+        return []
+    out = []
+    for kind, due in LAYERS:
+        items = [i for i, a in g.nodes(data=True) if a["kind"] == kind or (kind == "sequence" and a["kind"] == "beat")]
+        if not items:
+            continue
+        late = STAGES.index(stage) < STAGES.index(due)
+        for n, a in _intents(g):
+            if not any(_carries(g, i).get(n, 0) > 0 for i in items):
+                out.append(_f("intent-missing-at-layer", "deferred" if late else "warning", f"{a['title']} is not carried by any {kind}", [n], layer=kind))
+    return out
+
+
+@analyzer("intent.balance", 1, ("intent",), ("chapter",), ("CARRIES",), due="Chapters")
+def _intent_balance(g, stage):
+    chapters = [i for i, _ in _ordered(g, "chapter")]
+    if len(chapters) < 4 or not _declared(g):
+        return []
+    out = []
+    for n, a in _intents(g):
+        w = [_carries(g, c).get(n, 0) for c in chapters]
+        if not any(w):
+            continue
+        if a["kind"] == "genre":
+            run = best = 0
+            for x in w:
+                run = run + 1 if x == 0 else 0
+                best = max(best, run)
+            if best >= 3:
+                out.append(_f("genre-absent-run", "warning", f"{a['title']} does not show for {best} chapters in a row", [n]))
+        elif len(chapters) >= 6:
+            third = len(chapters) // 3
+            parts = [sum(w[:third]), sum(w[third:2 * third]), sum(w[2 * third:])]
+            if sorted(parts)[:2] == [0, 0]:
+                out.append(_f("intent-one-part", "warning", f"{a['title']} shows only in the {('first', 'middle', 'last')[parts.index(max(parts))]} third of the story", [n]))
+    return out
+
+
+@analyzer("intent.drift", 1, ("intent",), ("chapter", "event"), ("CARRIES", "BELONGS_TO"), due="Events")
+def _intent_drift(g, stage):
+    out = []
+    for i, a in _events(g):
+        ch = _chapter_of(g, i)
+        if not ch:
+            continue
+        mine, up = _carries(g, i), _carries(g, ch)
+        for n in {*mine, *up}:
+            if abs(mine.get(n, 0) - up.get(n, 0)) >= DRIFT:
+                out.append(_f("emphasis-drift", "warning", f"{a['title']} shows {g.nodes[n]['title']} at {mine.get(n, 0)} but its chapter at {up.get(n, 0)}", [i, ch, n]))
+    return out
+
+
+@analyzer("character.arc-coverage", 1, ("character",), ("character", "sequence", "beat"), ("ARC_IN",), due="Plot structure")
+def _arc_coverage(g, stage):
+    if not any(e["rel"] == "ARC_IN" for _, _, e in g.edges(data=True)):
+        return []
+    out = []
+    for i, a in g.nodes(data=True):
+        if a["kind"] == "character" and a["fields"].get("role", "").lower() in ("protagonist", "villain"):
+            n = sum(1 for _, d, e in g.out_edges(i, data=True) if e["rel"] == "ARC_IN")
+            if n < 3:
+                out.append(_f("thin-arc", "warning", f"{a['title']} has an arc stage in only {n} sequence(s)", [i]))
+    return out
+
+
+@analyzer("psychology.cause-of-change", 1, ("psychology",), ("event",), ("CHANGES", "CAUSES"), due="Events")
+def _cause_of_change(g, stage):
+    caused = {d for _, d, e in g.edges(data=True) if e["rel"] == "CAUSES"}
+    first = min((o for _, a in _events(g) if (o := _num(a["fields"].get("order"))) is not None), default=None)
+    return [_f("change-without-cause", "warning", f"{a['title']} changes a belief or state but nothing causes it", [i, d]) for i, a in _events(g)
+            for _, d, e in g.out_edges(i, data=True) if e["rel"] == "CHANGES" and g.nodes[d]["store"] == "psychological" and i not in caused and _num(a["fields"].get("order")) != first]
+
+
+def _unused(code: str, store: str, rel: str, label: str, severity: str = "warning"):
+    """A node of `store` that no event links to by `rel` is defined and never plays out."""
+    def run(g, stage):
+        if not any(e["rel"] == rel for _, _, e in g.edges(data=True)):  # the project does not use this link at all
+            return []
+        used = {d for _, d, e in g.edges(data=True) if e["rel"] == rel}
+        return [_f(code, severity, f"{a['title']} is {label}", [i]) for i, a in g.nodes(data=True) if a["store"] == store and i not in used]
+    return run
+
+
+for _id, _dom, _store, _rel, _label in (("technology.unused", "technology", "technology", "USES", "never used by an event"), ("crime.fact-unused", "crime", "crime", "EVIDENCES", "never shown as evidence in an event"),
+                                         ("relationship.unused", "relationship", "relationship", "INVOLVES", "never played out in an event"), ("setting.unused", "setting", "setting", "LOCATED_AT", "the place of no event")):
+    analyzer(_id, 1, (_dom,), (), (_rel,), due="Events")(_unused(_id.split(".")[1], _store, _rel, _label))
+
+
+@analyzer("layer.traces-up", 1, ("plot",), ("event", "sequence", "beat"), ("BELONGS_TO",), due="Events")
+def _traces_up(g, stage):
+    """Each layer realises the one above: an event sits in a sequence or beat of the structure, and a sequence is realised by at least one event. Silent for a project with no structure."""
+    parts = {i for i, a in g.nodes(data=True) if a["kind"] in ("sequence", "beat")}
+    if not parts:
+        return []
+    inside = {s for s, d, e in g.edges(data=True) if e["rel"] == "BELONGS_TO" and d in parts}
+    held = {d for s, d, e in g.edges(data=True) if e["rel"] == "BELONGS_TO" and d in parts}
+    out = [_f("event-outside-structure", "warning", f"{a['title']} is in no sequence or beat of the plot structure", [i]) for i, a in _events(g) if i not in inside]
+    out += [_f("sequence-unrealised", "warning", f"{g.nodes[p]['title']} is realised by no event", [p]) for p in sorted(parts) if p not in held]
+    return out
+
+
+@analyzer("enrich.model-links", 1, ("plot",), (), (), due="Chapters")
+def _model_links(g, stage):
+    """Links only a model proposed (the text does not state them): they count in every analysis, and QA is told to read them. One finding, not one per link."""
+    mine = [(s, d, e) for s, d, e in g.edges(data=True) if e.get("qualifiers", {}).get("source") == "model"]
+    if not mine:
+        return []
+    return [_f("model-only-links", "warning", f"{len(mine)} link(s) come from a model and are not stated in the text: " + "; ".join(f"{g.nodes[s]['title']} {e['rel']} {g.nodes[d]['title']}" for s, d, e in mine[:6]) + (" ..." if len(mine) > 6 else ""),
+               sorted({s for s, _, _ in mine}))]
+
+
 # ---- run: cache, full checkpoints, metrics
 def _inputs(g: nx.MultiDiGraph, a: Analyzer, stage: str) -> str:
     """A hash of exactly what the analyzer reads, so an unrelated change reuses its result."""
     nodes = sorted((i, d["title"], json.dumps(d["fields"], sort_keys=True), d["body"], json.dumps(d["unresolved"])) for i, d in g.nodes(data=True) if not a.kinds or d["kind"] in a.kinds)
-    edges = sorted((s, d, e["rel"]) for s, d, e in g.edges(data=True) if not a.rels or e["rel"] in a.rels) if a.rels else []
+    edges = sorted((s, d, e["rel"], json.dumps(e.get("qualifiers", {}), sort_keys=True)) for s, d, e in g.edges(data=True) if not a.rels or e["rel"] in a.rels) if a.rels else []
     return sha256(json.dumps([nodes, edges, stage if a.due else ""], ensure_ascii=False).encode("utf-8")).hexdigest()[:20]
 
 
@@ -323,8 +512,57 @@ def weakness_cmd(ctx, req: dict) -> dict:
     return {"version": n} | weakness(g, str(req.get("stage") or "Events"), ctx if not req.get("into") else None, records.text(req, "projectId", required=True))
 
 
+def layers(g: nx.MultiDiGraph) -> dict:
+    """Per sequence, chapter and event, in story order: the declared emotion, intensity and tension and how much it carries of each genre, subgenre and theme. Declared values only: nothing here is a rating
+    and nothing is guessed. `declared` says whether the project writes any of them at all, so a screen can tell "not declared" from "zero"."""
+    intents = [{"id": i, "title": a["title"], "kind": a["kind"]} for i, a in _intents(g)]
+    rows = []
+    for kind, layer in (("sequence", "Plot structure"), ("beat", "Plot structure"), ("chapter", "Chapters"), ("event", "Events")):
+        for i, a in _ordered(g, kind):
+            f = a["fields"]
+            rows.append({"id": i, "layer": layer, "kind": kind, "title": a["title"], "order": _num(f.get("order")), "emotion": f.get("emotion", ""), "emotionLevel": _level(a, "emotion level"),
+                         "intensity": _level(a, "intensity"), "tension": _level(a, "tension"), "carries": _carries(g, i), "chapter": _chapter_of(g, i) if kind == "event" else None})
+    return {"declared": _declared(g), "intents": intents, "items": rows}
+
+
+PAIRS = (("emotion", "emotionLevel"), ("pacing", "intensity"), ("suspense", "tension"))  # the rating dimension that judges each declared value
+GAP = 2  # a declared value this far from the raters' mean is shown as a gap
+
+
+def assessed(items: list[dict], rows: list[dict], settings: dict) -> list[dict]:
+    """Add what raters said (scope = the item's id, the newest version rated) beside what the lead declared, and a gap where they are `GAP` or more apart. Kept apart: neither replaces the other."""
+    from . import plotstores
+
+    vals = [v for v in plotstores.combined(rows, settings)["values"] if v["enough"]]
+    for it in items:
+        mine = {}
+        for dim, key in PAIRS:
+            got = [v for v in vals if v["scope"] == it["id"] and v["dimension"] == dim]
+            if got:
+                top = max(got, key=lambda v: v["version"])
+                mine[dim] = {"mean": top["mean"], "raters": top["raters"], "version": top["version"], "disagree": top["disagree"], "declared": it.get(key),
+                             "gap": (abs(top["mean"] - it[key]) if it.get(key) is not None else None)}
+        it["assessed"] = mine
+        it["gaps"] = [d for d, x in mine.items() if x["gap"] is not None and x["gap"] >= GAP]
+    return items
+
+
+def layers_cmd(ctx, req: dict) -> dict:
+    from . import plotsettings, plotstores
+
+    folder = plotgraph._folder(ctx, req)
+    g, n = plotgraph.load(folder, int(req["version"]) if req.get("version") else None)
+    out = {"version": n} | layers(g)
+    try:
+        settings = plotsettings.get(ctx, records.text(req, "projectId", required=True)) or plotsettings.DEFAULTS
+    except Exception:  # a folder run for a trial has no project
+        settings = plotsettings.DEFAULTS
+    assessed(out["items"], plotstores._ratings(folder), settings)
+    return out | {"gaps": sum(len(i["gaps"]) for i in out["items"])}
+
+
 def registry_cmd(ctx, req: dict) -> dict:
     return {"analyzers": [{"id": a.id, "revision": a.revision, "domains": list(a.domains), "dueStage": a.due, "reads": {"kinds": list(a.kinds), "relations": list(a.rels)}} for a in REGISTRY.values()]}
 
 
-COMMANDS = {("studio", "plot2-analyse"): analyse, ("studio", "plot2-findings"): findings_cmd, ("studio", "plot2-weakness"): weakness_cmd, ("studio", "plot2-analyzers"): registry_cmd}
+COMMANDS = {("studio", "plot2-analyse"): analyse, ("studio", "plot2-findings"): findings_cmd, ("studio", "plot2-weakness"): weakness_cmd, ("studio", "plot2-analyzers"): registry_cmd, ("studio", "plot2-layers"): layers_cmd}

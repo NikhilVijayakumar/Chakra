@@ -9,11 +9,14 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, timedelta
 
 from . import planning, plotgraph, plotpatch, plotsettings, projects, studio, studioprojects, vfs
 
 AUDIT, PATCH, SEMANTIC = "plot_audit", "plot_patch_apply", "plot_semantic"
+ENRICH = "plot_enrich"  # a code step that asks a model, one call per item, for the links the text needs a reader for (`plotenrich`)
+ENRICH_STAGES = ("Bible", "Plot structure", "Chapters", "Events")  # on for a project pinned to the `layered` bundle; any other project names them in settings `enrichStages`
 CORRECTION = "Correction"  # the name of a correction sprint: "Correction 1 · <stage>"
 MAX_ROSTER = 40  # most entries one roster may list; more is cut, and said
 
@@ -192,6 +195,15 @@ def _verify(ctx, p, base: dict, target: dict, fix: str, why: str) -> list[str]:
         "inputs": f"Verify the fix of {target['id']}. The findings were:\n{why}\nSay whether each problem is gone and whether the fix broke anything. Name {target['id']} as the task of every problem you find."}})["task"]["id"]]
 
 
+def enrich_stages(ctx, p) -> tuple[str, ...]:
+    from . import plottemplates
+
+    cfg = plotsettings.get(ctx, p.id) or {}
+    if "enrichStages" in cfg:
+        return tuple(cfg["enrichStages"])
+    return ENRICH_STAGES if (plottemplates.pinned(ctx, p.id) or {}).get("bundle") == "layered" else ()
+
+
 # ---- the predefined review work of a stage: graph check first, then QA, then the audit at the checkpoints
 AUDIT_STAGES = ("Plot structure", "Events")  # independent audit by default; settings `auditStages` overrides, and an owner request or a risk trigger adds one
 
@@ -213,16 +225,24 @@ def checkpoint_tasks(ctx, p, base: dict, sid: str, stage: str, mine: list[dict])
 
     check = add({"title": f"Graph check: {stage}", "kind": ANALYSE, "assignee_id": who["manager"]["id"], "role_id": who["manager"]["project_role_id"], "runtimes": "deterministic", "depends_on": writing,
                  "objective": "Build a candidate graph from the stage's outputs and run the analyzers. Plain code; no model.", "inputs": f"Stage: {stage}\nMode: candidate"})
+    out = [check]
+    after = check  # what review waits for: the graph check, and the linking step when there is one
+    if stage in enrich_stages(ctx, p):
+        by = next((t for t in mine if t["id"] in writing), {})
+        link = add({"title": f"Link the graph: {stage}", "kind": ENRICH, "assignee_id": who["manager"]["id"], "role_id": who["manager"]["project_role_id"], "runtimes": "deterministic", "depends_on": [check],
+                    "objective": "Ask a model, one item at a time and apart from the writer, for the links the text needs a reader for; code checks each one. Then analyse again.",
+                    "inputs": f"Stage: {stage}\nHarness: {str(by.get('runtimes') or '').split(';')[0]}\nModel: {by.get('model') or ''}"})
+        out.append(link)
+        after = link
     for t in qa:
         row = p.find("Backlog", t["id"])
-        p.put("Backlog", row | {"depends_on": ";".join(dict.fromkeys([*[d for d in row.get("depends_on", "").split(";") if d], check]))})
-    out = [check]
+        p.put("Backlog", row | {"depends_on": ";".join(dict.fromkeys([*[d for d in row.get("depends_on", "").split(";") if d], check, after]))})
     if stage in ((plotsettings.get(ctx, p.id) or {}).get("auditStages", AUDIT_STAGES)):
         linked = [e for e in team if e["app"] == plotflow.LINKED_APP and e["level"] in plotflow.LINKED_LEVELS and e["id"] not in writers]
         auditor = next((e for e in linked if "qa lead" in e["project_role"].lower() and "direction" in e["project_role"].lower()), None) or next((e for e in linked if "qa lead" in e["project_role"].lower()), None)
         if auditor:
             signoff = [t["id"] for t in qa if t.get("kind") == "qa_signoff"]
-            out.append(add({"title": f"Audit: {stage}", "kind": AUDIT, "assignee_id": auditor["id"], "role_id": auditor["project_role_id"], "depends_on": [check, *signoff],
+            out.append(add({"title": f"Audit: {stage}", "kind": AUDIT, "assignee_id": auditor["id"], "role_id": auditor["project_role_id"], "depends_on": [check, after, *signoff],
                             "objective": f"Audit {stage} as an independent reader of the pinned candidate. Give one consolidated report; each finding names its entities, evidence, rationale, action and the check that will show it fixed.",
                             "inputs": f"Stage: {stage}", "output_schema": plotissues.FINDING_SCHEMA}))
     cfg = plotsettings.get(ctx, p.id) or {}
@@ -232,7 +252,7 @@ def checkpoint_tasks(ctx, p, base: dict, sid: str, stage: str, mine: list[dict])
         if reader:
             what = {"graph": "the project's own graph only", "common": "the common craft knowledge only (label every point drawn from it as craft, never as story fact)",
                     "both": "the project's graph and the common craft knowledge (label each point by which it came from)"}.get(compare, "the project's own graph only")
-            out.append(add({"title": f"Semantic review: {stage}", "kind": SEMANTIC, "assignee_id": reader["id"], "role_id": reader["project_role_id"], "depends_on": [check],
+            out.append(add({"title": f"Semantic review: {stage}", "kind": SEMANTIC, "assignee_id": reader["id"], "role_id": reader["project_role_id"], "depends_on": [check, after],
                             "objective": f"Read the candidate against {what}. Find contradictions between two passages, claims no passage supports, and weak spots the analyzers cannot see. "
                                          "Cite the node ids and the passages for each finding; two passages for a contradiction. You do not decide the gate: say what you found and why.",
                             "inputs": f"Stage: {stage}\nCompare: {compare}", "output_schema": plotissues.FINDING_SCHEMA}))
@@ -375,7 +395,7 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
 
 # ---- the analysis sprint of a stage: analyse, ask the lead for a roster, expand it
 STAGE_KINDS = {"Bible": ["character", "setting"], "Plot structure": ["sequence", "beat"], "Chapters": ["chapter"], "Events": ["event"]}  # what a lead lists, by stage; settings `rosterKinds` overrides
-ROSTER_DEFAULTS = {"character": 3, "setting": 2, "sequence": 3, "beat": 6, "chapter": 8, "event": 16}  # used when a roster cannot be read
+ROSTER_DEFAULTS = {"technology": 1, "crime": 1, "belief": 1, "character": 3, "setting": 2, "sequence": 3, "beat": 6, "chapter": 8, "event": 16}  # used when a roster cannot be read
 SKIP_STAGES = ("Pitch",)  # a v2 project starts at Core idea; settings `skipStages` overrides
 FULL_STAGES = ("Plot structure", "Events")  # unverified guess for "S4 and S6"; settings `fullAnalysisStages` overrides
 ANALYSE, EXPAND = "plot_analyse", "plot_roster_expand"
@@ -389,8 +409,15 @@ def _stage_line(task: dict) -> str:
     return m[1].strip() if m else ""
 
 
+EXTRA_KINDS = ("technology", "crime", "belief")  # Bible sections of the `layered` bundle that are not characters or settings
+
+
 def roster_kinds(ctx, project_id: str, stage: str) -> list[str]:
-    return list(((plotsettings.get(ctx, project_id) or {}).get("rosterKinds") or STAGE_KINDS).get(stage, []))
+    from . import plottemplates
+
+    kinds = list(((plotsettings.get(ctx, project_id) or {}).get("rosterKinds") or STAGE_KINDS).get(stage, []))
+    have = [s["id"] for s in ((plottemplates.contract_for(ctx, project_id, stage) or {}).get("template", {}).get("sections", []))]
+    return kinds + [k for k in EXTRA_KINDS if stage == "Bible" and k in have and k not in kinds]  # only when the pinned template has the section
 
 
 def skipped(ctx, project_id: str) -> tuple[str, ...]:
@@ -529,6 +556,65 @@ def _repair_roster(ctx, me, roster_task: dict, kinds: list[str], problems: list[
     return parse_roster(answer, kinds)
 
 
+def _ask(ctx, runtime: str, model: str, system: str, user: str, tag: str) -> str:
+    """One model call with its own context: the local server or a harness, as the stage's writer used."""
+    import tempfile
+    from pathlib import Path
+
+    from . import harness, lmstudio, modellist
+
+    runtime = runtime or lmstudio.RUNTIME
+    if runtime == lmstudio.RUNTIME:
+        base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
+        model, _ = modellist.local_configuration(base, model)
+        reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0}, 600.0)
+        return ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    return harness.execute(runtime, system + "\n\n" + user, model, Path(tempfile.gettempdir()) / "chakra-harness" / tag, 600.0)["answer"]
+
+
+def _enrich(ctx, p, task: dict, me: dict) -> dict:
+    """Code step: for each item of the stage's candidate graph, one separate model call (never the writer's context) asks for the links its text needs a reader for; `plotenrich` checks every line,
+    one repair call names the rejected ones, and the accepted links are published as a candidate version. Then the analyzers run again so review sees the linked graph. A call that fails is listed, it does
+    not stop the stage."""
+    import json
+
+    from . import plotanalysis, plotenrich, plotgraph, plotissues, plotskills
+
+    stage = _stage_line(task)
+    inp = task.get("inputs", "")
+    runtime = (re.search(r"(?m)^Harness:\s*(.*)$", inp) or [0, ""])[1].strip()
+    model = (re.search(r"(?m)^Model:\s*(.*)$", inp) or [0, ""])[1].strip()
+    folder = plotgraph.folder_of(ctx, p.id)
+    g, _ = plotgraph.load_latest(folder)
+    items = plotenrich.focus_of(g, stage)
+    system = plotskills.skill(ctx, "plot2.enrich", plotskills.ENRICH)
+    added = known = rejected = 0
+    failed: list[str] = []
+    for i in items:
+        g, _ = plotgraph.load_latest(folder)  # the graph as it is now: links already added are seen by the next item
+        if i not in g:
+            continue
+        ask = plotenrich.brief(g, [i])["text"]
+        try:
+            answer = _ask(ctx, runtime, model, system, ask, "enrich")
+            res = plotenrich.apply(folder, stage, [i], answer, model, "plotv2")
+            if res["rejected"]:  # one repair call, only the lines that failed
+                answer = _ask(ctx, runtime, model, system, f"{ask}\n\nYour answer was:\n{answer}\n\n{res['repair']}", "enrich")
+                again = plotenrich.apply(folder, stage, [i], answer, model, "plotv2")
+                res = {**again, "added": res["added"] + again["added"], "alreadyThere": res["alreadyThere"] + again["alreadyThere"]}
+        except Exception as e:  # noqa: BLE001  no server, no answer: the item is listed, the stage goes on
+            failed.append(f"{g.nodes[i]['title']}: {str(e)[:120]}")
+            continue
+        added, known, rejected = added + res["added"], known + res["alreadyThere"], rejected + len(res["rejected"])
+    n = plotissues.db_of(folder).execute("SELECT MAX(n) FROM version").fetchone()[0]
+    res = plotanalysis.analyse(ctx, {"projectId": p.id, "stage": stage, "version": n, "full": stage in tuple((plotsettings.get(ctx, p.id) or {}).get("fullAnalysisStages", FULL_STAGES))})
+    plotissues.from_analysis(ctx, p, stage, n, res["findings"])
+    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}-links.json", "reason": "graph links by a model, checked by code",
+                                            "content": json.dumps({"items": len(items), "added": added, "alreadyThere": known, "rejectedLines": rejected, "failed": failed, "version": n}, ensure_ascii=False)})
+    return {"score": 100, "failures": len(failed), "checked": len(items), "failed": failed,
+            "summary": f"{len(items)} item(s) of {stage} asked about links: {added} added, {known} already there, {rejected} line(s) rejected after the repair call; {len(failed)} item(s) could not be asked. Graph version {n}."}
+
+
 def _expand(ctx, p, task: dict, me: dict) -> dict:
     """Code step: the lead's roster (checked, capped, plain defaults when unusable) becomes one story per entry, and a task for it from the stage's task that fits its kind; both go into the work sprint,
     which is still planned."""
@@ -559,6 +645,8 @@ def _expand(ctx, p, task: dict, me: dict) -> dict:
     swapped: dict[str, list[str]] = {}
     for kind in kinds:
         fits = next((t for t in stage_tasks if kind in (t["title"] + " " + t.get("objective", "")).lower() and t["id"] not in swapped), None)
+        if not fits and kind in EXTRA_KINDS:  # no task template names it: the stage's first writer takes it, as the story is told for them
+            fits = next((t for t in stage_tasks if t["id"] in swapped), None) or (stage_tasks[0] if stage_tasks else None)
         for e in [e for e in entries if e["kind"] == kind]:
             item = studioprojects.item_save(sctx, base | {"title": f"{kind.title()}: {e['name']}"[:200], "description": e["brief"] or f"The {kind} {e['name']}.", "epicId": epic["id"] if epic else ""})["item"]
             if fits:
@@ -578,7 +666,7 @@ def _expand(ctx, p, task: dict, me: dict) -> dict:
     return {"score": 100, "failures": 0, "checked": len(entries), "failed": [], "summary": f"{len(entries)} roster entries made stories; {len(made_tasks)} tasks added to the {stage} sprint." + (f" {warn}" if warn else "")}
 
 
-CODE = {ANALYSE: _analyse, EXPAND: _expand, PATCH: lambda ctx, p, task, me: plotpatch.apply_round(ctx, p, task, me)}
+CODE = {ANALYSE: _analyse, EXPAND: _expand, ENRICH: _enrich, PATCH: lambda ctx, p, task, me: plotpatch.apply_round(ctx, p, task, me)}
 
 
 def plotissues_note(ctx, p, stage: str, text: str) -> None:

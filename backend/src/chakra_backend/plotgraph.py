@@ -28,15 +28,22 @@ from .errors import ChakraError
 
 # id prefix of each node kind; a kind not listed gets OBJ
 PREFIX = {"character": "CHAR", "place": "PLACE", "event": "EVT", "chapter": "CH", "clue": "CLUE", "term": "TERM", "relationship": "REL", "mind": "PSY", "emotion": "EMO",
-          "pacing": "PACE", "theme": "THEME", "subgenre": "SUB", "premise": "PREM", "stakes": "STK", "sequence": "SEQ", "beat": "BEAT", "step": "STEP", "crime": "CRIME", "output": "OUT"}
+          "pacing": "PACE", "theme": "THEME", "subgenre": "SUB", "premise": "PREM", "stakes": "STK", "sequence": "SEQ", "beat": "BEAT", "step": "STEP", "crime": "CRIME", "genre": "GEN", "output": "OUT"}
 # relation -> what it means; the vocabulary is data, a template bundle may add to it (change 3)
 RELATIONS = {"MENTIONS": "names or uses", "ABOUT": "describes", "CAUSES": "is the cause of", "PRECEDES": "comes before in story time", "SETS_UP": "plants for a later payoff",
-             "PAYS_OFF": "resolves what was planted", "REVEALS": "makes known", "BELONGS_TO": "is part of", "PARTICIPATES_IN": "takes part in", "LOCATED_AT": "happens at", "DEVELOPS": "carries forward", "EMBODIES": "is a person of"}
+             "PAYS_OFF": "resolves what was planted", "REVEALS": "makes known", "BELONGS_TO": "is part of", "PARTICIPATES_IN": "takes part in", "LOCATED_AT": "happens at", "DEVELOPS": "carries forward", "EMBODIES": "is a person of",
+             "USES": "makes use of", "EVIDENCES": "is evidence of", "LEARNS": "finds out", "INVOLVES": "involves", "CHANGES": "changes the state of", "ARC_IN": "has an arc stage in",
+             "CARRIES": "shows (emphasis 0-3 in the edge qualifier `weight`)", "KNOWS": "knows (a fact, a secret, a person)"}
 # a field label -> (relation, the node holding the field is the source of the edge, store the named things are looked up in)
 LABELS = {"cause": ("CAUSES", False, "plot"), "causes": ("CAUSES", False, "plot"), "origin": ("CAUSES", False, "plot"), "after": ("CAUSES", False, "plot"),
           "sets up": ("SETS_UP", True, "plot"), "pays off": ("PAYS_OFF", True, "plot"), "reveals": ("REVEALS", True, ""), "before": ("PRECEDES", True, "plot"),
           "chapter": ("BELONGS_TO", True, "plot"), "participants": ("PARTICIPATES_IN", False, "character"), "setting": ("LOCATED_AT", True, "setting"),
           "location": ("LOCATED_AT", True, "setting"), "develops": ("DEVELOPS", True, "intent"), "embodies": ("EMBODIES", True, "intent"), "events": ("BELONGS_TO", False, "plot")}
+# labels of the layered bundle (spec `plot-v2-layered-knowledge`): read only from an entry that a stage template produced, so free text in a legacy output is never turned into links
+LAYERED_LABELS = {"uses": ("USES", True, "technology"), "evidences": ("EVIDENCES", True, "crime"), "learns": ("LEARNS", True, "crime"), "interacts": ("INVOLVES", True, "relationship"),
+                  "changes": ("CHANGES", True, ""), "arc": ("ARC_IN", False, "character"), "knows": ("KNOWS", True, "")}
+WEIGHTED = ("carries", "CARRIES", "intent")  # `carries: Trust 2; Identity 3` -> one edge per name, the value as the qualifier `weight`
+WEIGHT = re.compile(r"^(.+?)\s*[:=]?\s*([0-3])$")
 NO_REF = ("start", "none", "unknown", "n/a", "na", "tbd", "-")
 RENAMED = ("formerly", "previously", "aka", "also known as", "renamed from")
 SCHEMA = """
@@ -48,6 +55,7 @@ CREATE TABLE IF NOT EXISTS edge (id TEXT PRIMARY KEY, src TEXT NOT NULL, rel TEX
 CREATE TABLE IF NOT EXISTS version (n INTEGER PRIMARY KEY, state TEXT NOT NULL, stage TEXT NOT NULL, phase TEXT NOT NULL, author TEXT NOT NULL, at TEXT NOT NULL, manifest TEXT NOT NULL,
     quality TEXT NOT NULL DEFAULT '{}', changes TEXT NOT NULL DEFAULT '{}', warnings TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS pointer (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS link_model (edge_id TEXT PRIMARY KEY, src TEXT NOT NULL, rel TEXT NOT NULL, dst TEXT NOT NULL, reason TEXT NOT NULL, model TEXT NOT NULL, src_hash TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS failure (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, stage TEXT NOT NULL, reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, version INTEGER NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
     artifact TEXT NOT NULL, revision TEXT NOT NULL, artifact_hash TEXT NOT NULL, section_id TEXT NOT NULL, start_off INTEGER NOT NULL, end_off INTEGER NOT NULL, section_hash TEXT NOT NULL,
@@ -188,7 +196,8 @@ def build(ctx, req: dict) -> dict:
         keep = [e for e in base["edges"] if not _edge_of(db, e, set(written) | set(gone)) ]
         for e in edges:
             db.execute("INSERT OR IGNORE INTO edge (id, src, rel, dst, qualifiers, eff_from, eff_to) VALUES (?,?,?,?,?,?,?)", (e["id"], e["src"], e["rel"], e["dst"], json.dumps(e["qualifiers"]), "", ""))
-        manifest["edges"] = sorted({*keep, *(e["id"] for e in edges)})
+        kept = {r["edge_id"] for r in db.execute("SELECT edge_id, src, dst, src_hash FROM link_model") if manifest["nodes"].get(r["src"]) == r["src_hash"] and r["dst"] in manifest["nodes"]}  # a model's link stays while the text it was made from is unchanged
+        manifest["edges"] = sorted({*keep, *kept, *(e["id"] for e in edges)})
         manifest["edges"] = [e for e in manifest["edges"] if _live_edge(db, e, manifest)]
         manifest["removed"] = sorted(set(manifest["removed"]))
         if head and manifest == base:  # nothing changed: no version
@@ -206,6 +215,40 @@ def build(ctx, req: dict) -> dict:
     if req.get("accept"):
         out |= accept(ctx, {"projectId": project, "version": n, "into": str(folder)})
     return out
+
+
+def add_model_links(folder: Path, links: list[dict], stage: str, by: str) -> dict:
+    """Publish links a model proposed and `plotenrich` checked as one new candidate version: `{src, rel, dst, reason, model, weight?}`. They are stored with the model, its reason and the hash of the text they were
+    made from (`link_model`), so a rebuild keeps them only while that text is unchanged, and the ledger says `model_interpretation`. Nothing else in the graph changes."""
+    db = open_db(folder)
+    head = db.execute("SELECT n, manifest FROM version WHERE state IN ('candidate','accepted') ORDER BY n DESC LIMIT 1").fetchone()
+    if not head:
+        raise ChakraError("not_found", "there is no graph to add links to yet")
+    base = json.loads(head["manifest"])
+    edges, new = set(base["edges"]), []
+    with db:
+        for l in links:
+            q = {"source": "model", "reason": l["reason"], **({"weight": l["weight"]} if l.get("weight") is not None else {})}
+            eid = _hash(l["src"], l["rel"], l["dst"], q)
+            if eid in edges or l["src"] not in base["nodes"] or l["dst"] not in base["nodes"]:
+                continue
+            db.execute("INSERT OR IGNORE INTO edge (id, src, rel, dst, qualifiers, eff_from, eff_to) VALUES (?,?,?,?,?,?,?)", (eid, l["src"], l["rel"], l["dst"], json.dumps(q), "", ""))
+            db.execute("INSERT OR REPLACE INTO link_model (edge_id, src, rel, dst, reason, model, src_hash, at) VALUES (?,?,?,?,?,?,?,?)", (eid, l["src"], l["rel"], l["dst"], l["reason"], l.get("model", ""), base["nodes"][l["src"]], _now()))
+            edges.add(eid)
+            new.append((eid, l))
+        if not new:
+            return {"changed": False, "version": head["n"], "added": 0}
+        manifest = {**base, "edges": sorted(edges)}
+        n = (db.execute("SELECT MAX(n) FROM version").fetchone()[0] or 0) + 1
+        changes = {"added": 0, "changed": 0, "removed": 0, "edges": len(manifest["edges"]), "links": len(new)}
+        q = _checks(_graph(db, manifest))
+        db.execute("INSERT INTO version (n, state, stage, phase, author, at, manifest, quality, changes, warnings) VALUES (?,?,?,?,?,?,?,?,?,?)", (n, "candidate", stage, "enrichment", by, _now(), json.dumps(manifest), json.dumps(q["counts"]), json.dumps(changes), "[]"))
+        for eid, l in new:
+            src = db.execute("SELECT * FROM ledger WHERE target_type='node' AND target_id=? ORDER BY id DESC LIMIT 1", (l["src"],)).fetchone()
+            if src:
+                db.execute("INSERT INTO ledger (version, target_type, target_id, path, artifact, revision, artifact_hash, section_id, start_off, end_off, section_hash, evidence, inputs, producer, at, stale) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (n, "edge", eid, l["rel"], src["artifact"], src["revision"], src["artifact_hash"], src["section_id"], src["start_off"], src["end_off"], src["section_hash"], "model_interpretation", json.dumps([l["reason"]], ensure_ascii=False), l.get("model") or "model", _now(), 0))
+    return {"changed": True, "version": n, "added": len(new), "changes": changes, "quality": q["counts"]}
 
 
 def _now() -> str:
@@ -264,13 +307,20 @@ def _nodes(db, entries: list[dict], taken: dict[str, int]) -> tuple[dict[str, di
             db.execute("INSERT OR REPLACE INTO alias (store, key, node_id, title) VALUES (?,?,?,?)", (store, k, nid, name))
         ids[(store, _key(kind, name))] = nid
         for lab in ("emotion", "feels", "mood"):  # derived nodes, as in the legacy stores
-            if e["fields"].get(lab) or (lab == "emotion" and e["items"].get("arc")):
+            if e["fields"].get(lab) or (lab == "emotion" and (e["items"].get("arc") or e["fields"].get("emotion level"))):
                 dk = _slug("emotion of " + name)
                 did = _derived(db, "emotion", "emotion", dk, f"Emotion of {name}"[:160], nid, taken)
-                nodes[did] = {"store": "emotion", "kind": "emotion", "title": f"Emotion of {name}"[:160], "body": e["fields"].get(lab, "") or "\n".join(e["items"].get("arc", [])), "fields": {}, "stage": e["stage"]}
+                declared = {k: e["fields"][k] for k in ("emotion level",) if e["fields"].get(k)}  # a declared value (1-5), kept apart from any later rating
+                nodes[did] = {"store": "emotion", "kind": "emotion", "title": f"Emotion of {name}"[:160], "body": e["fields"].get(lab, "") or "\n".join(e["items"].get("arc", [])) or f"level {declared.get('emotion level', '')}", "fields": declared, "stage": e["stage"]}
                 ids[("emotion", dk)] = did
                 break
-        if kind == "event":
+        if kind in ("event", "chapter") and e["fields"].get("intensity") and e.get("section"):  # a declared pace (1-5) and tension (1-5) on a chapter or event of a template
+            dk = _slug("pace of " + name.split(" - ")[0])
+            did = _derived(db, "pacing", "pacing", dk, f"Pace of {name}"[:160], nid, taken)
+            declared = {k: e["fields"][k] for k in ("intensity", "tension") if e["fields"].get(k)}
+            nodes[did] = {"store": "pacing", "kind": "pacing", "title": f"Pace of {name}"[:160], "fields": declared, "stage": e["stage"], "body": "\n".join(f"{k}: {v}" for k, v in declared.items())}
+            ids[("pacing", dk)] = did
+        elif kind == "event":
             dk = _slug("pace of " + name.split(" - ")[0])
             did = _derived(db, "pacing", "pacing", dk, f"Pace of {name}"[:160], nid, taken)
             nodes[did] = {"store": "pacing", "kind": "pacing", "title": f"Pace of {name}"[:160], "fields": {k: e["fields"].get(k, "") for k in ("order", "reveal", "clue", "hook")}, "stage": e["stage"],
@@ -321,7 +371,17 @@ def _edges(db, entries: list[dict], ids: dict[tuple, str]) -> tuple[list[dict], 
             for name, nid in names.items():
                 if len(name) > 2 and re.search(r"\b" + re.escape(name.replace("-", " ")) + r"\b", low):
                     add(me, "MENTIONS", nid)
-        for label, (rel, me_is_src, store) in LABELS.items():
+        if e.get("section"):  # read by a template: its extra labels count
+            label, rel, store = WEIGHTED
+            for part in [x.strip() for x in re.split(r"[;,]", f.get(label, "")) if x.strip()]:
+                m = WEIGHT.match(part)
+                name, weight = (m[1], int(m[2])) if m else (part, None)
+                hit = _alias_id(db, store, _slug(name)) or next((nid for (s_, k), nid in ids.items() if s_ == store and k == _slug(name)), None)
+                if hit and weight is not None:
+                    add(me, rel, hit, weight=weight)
+                else:
+                    unresolved.setdefault(me, []).append(f"{label}: {part}")
+        for label, (rel, me_is_src, store) in {**LABELS, **(LAYERED_LABELS if e.get("section") else {})}.items():
             value = f.get(label, "")
             for ref in [x.strip() for x in re.split(r"[;,]|\band\b", value) if x.strip() and x.strip().lower() not in NO_REF]:  # "start" or "none" says there is nothing to refer to
                 key = _slug(ref.split(" - ")[0])
@@ -339,7 +399,10 @@ def _edges(db, entries: list[dict], ids: dict[tuple, str]) -> tuple[list[dict], 
 
 def _alias_id(db, store: str, key: str) -> str | None:
     r = db.execute("SELECT node_id FROM alias WHERE key=?" + (" AND store=?" if store else ""), (key, store) if store else (key,)).fetchone()
-    return r[0] if r else None
+    if r:
+        return r[0]
+    more = db.execute("SELECT DISTINCT node_id FROM alias WHERE key LIKE ?" + (" AND store=?" if store else ""), (key + "-%", store) if store else (key + "-%",)).fetchall()  # `Ch1` finds a chapter stored as `Ch1 - Open`, only when it is the one match
+    return more[0][0] if len(more) == 1 else None
 
 
 def _ledger(db, n: int, entries: list[dict], ids: dict[tuple, str], edges: list[dict], by: str) -> None:

@@ -53,6 +53,45 @@ def _stage_name(ctx, task: dict) -> str:
     return next((s["name"] for s in studio._rows(ctx, "stages") if s["id"] == task.get("stage")), "")
 
 
+ENRICH = ("Link the graph", """You are given items of a story that code has already read into a graph, with their text, what each is linked to, and the things they may link to. Your only job is to add the links that need a reader's understanding.
+Answer with link lines only, one per line: `<id> -RELATION-> <id> | reason`, or `<id> -CARRIES 0..3-> <intent id> | reason` for how much an item shows a genre, subgenre or theme (0 absent, 1 present, 2 strong, 3 central).
+Rules:
+1. Use the ids exactly as given. Never invent an id, a relation or a name. Use only the relations listed.
+2. Every link has one of the items you were given at one end, and a reason that points at the text. If the text does not support a link, do not give it.
+3. Give the emphasis (CARRIES) for every genre, subgenre and theme in the list, 0 included. A 0 is an answer; leaving one out is not.
+4. A link the item's links already show is not repeated. Do not rewrite or judge the item; do not add prose.""")
+
+LAYERED = {
+    "weights": "`{f}:` lists every genre, subgenre and theme with how much this {sec} shows it, 0 (absent) to 3 (central), like `{f}: Trust 2; Identity 3; Domestic noir 1`. Get the names with `NEED: plot intent`. Name them all; a 0 is an answer, leaving one out is not.",
+    "scale": "`{f}:` is a whole number {lo} to {hi} that you declare for this {sec}. Raters judge it separately later, so say what you mean, not what sounds good.",
+    "link": "`{f}:` names things from the Bible exactly as they are written there (`NEED: plot nodes`). Leave it out when nothing applies.",
+}
+
+
+def layered(ctx, p, stage: str) -> str:
+    """Extra lines for a stage whose pinned template declares emphasis, emotion, pace or story links (bundle `layered`); nothing for a template without them."""
+    from . import plottemplates
+
+    c = plottemplates.contract_for(ctx, p.id, stage) if ctx is not None and p is not None else None
+    lines = []
+    for sec in (c or {}).get("template", {}).get("sections", []):
+        for f, d in sec.get("fields", {}).items():
+            if d.get("type") == "weights":
+                lines.append(LAYERED["weights"].format(f=f, sec=sec["id"]))
+            elif d.get("type") == "number" and "max" in d:
+                lines.append(LAYERED["scale"].format(f=f, sec=sec["id"], lo=d.get("min", 0), hi=d["max"]))
+            elif d.get("type") in ("ref", "reflist") and f in ("uses", "evidences", "learns", "interacts", "changes"):
+                lines.append(LAYERED["link"].format(f=f))
+    return "\n".join(dict.fromkeys(lines))
+
+
+def skill(ctx, key: str, default: tuple[str, str]) -> str:
+    """One skill's text; a file `skills/<key>.md` in the studio replaces it."""
+    from . import vfs
+
+    return (vfs.read(ctx, f"skills/{key}.md") or default[1]).strip()
+
+
 def for_task(ctx, p, task: dict) -> list[list[str]]:
     """The skills this step needs, as `[title, text, key]`. A file in the studio's `skills/` folder replaces a text."""
     from . import vfs
@@ -70,6 +109,9 @@ def for_task(ctx, p, task: dict) -> list[list[str]]:
         picked.append((*ROSTER, "plot2.roster"))
     elif stage in STAGE:
         picked.append((*STAGE[stage], f"plot2.stage.{stage.lower().replace(' ', '-')}"))
+    extra = layered(ctx, p, stage) if stage in STAGE and not (kind.startswith("qa") or kind in ("audit", "audit_report", "plot_audit", "plot_semantic", "fix") or title.startswith("roster")) else ""
+    if extra:
+        picked.append(("Layers of this stage", extra, f"plot2.layers.{stage.lower().replace(' ', '-')}"))
     for d in STAGE_DOMAINS.get(stage, ()) if not kind.startswith("qa") and kind not in ("plot_analyse", "plot_roster_expand") else ():
         picked.append((*DOMAIN[d], f"plot2.domain.{d}"))
     return [[t, (vfs.read(ctx, f"skills/{k}.md") or x).strip(), k] for t, x, k in picked]
