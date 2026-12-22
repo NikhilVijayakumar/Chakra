@@ -9,6 +9,7 @@ status. The model never calls a tool; whatever a task needs is already in its br
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 import re
 import tempfile
@@ -53,18 +54,35 @@ def _stream_reply(response) -> dict:
             "choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}]}
 
 
+TRANSIENT = (429, 502, 503, 504)  # the server or the gateway in front of it is busy, loading a model or restarting: the same request will work soon
+WAITS = (5, 15, 45, 90)  # seconds before each retry; a read timeout is not retried, it already cost the whole timeout
+
+
 def _post(url: str, body: dict, timeout: float) -> dict:
-    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            if r.headers.get_content_type() == "text/event-stream":
-                return _stream_reply(r)
-            return json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        raise ChakraError("runtime_error", f"the local model server answered {e.code}: {detail}") from e
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise ChakraError("runtime_error", f"cannot reach the local model server at {url}: {getattr(e, 'reason', e)}") from e
+    req_body = json.dumps(body).encode()
+    for wait in (*WAITS, None):
+        req = urllib.request.Request(url, req_body, {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if r.headers.get_content_type() == "text/event-stream":
+                    return _stream_reply(r)
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", "replace")[:300]
+            if e.code in TRANSIENT and wait is not None:
+                time.sleep(wait)
+                continue
+            raise ChakraError("runtime_error", f"the local model server answered {e.code}: {detail}") from e
+        except (TimeoutError, socket.timeout) as e:
+            raise ChakraError("runtime_error", f"the local model server did not answer within {timeout:.0f}s") from e
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            if isinstance(e, urllib.error.URLError) and isinstance(e.reason, (TimeoutError, socket.timeout)):
+                raise ChakraError("runtime_error", f"the local model server did not answer within {timeout:.0f}s") from e
+            if wait is not None and not isinstance(e, ValueError):  # refused or reset: the server is restarting
+                time.sleep(wait)
+                continue
+            raise ChakraError("runtime_error", f"cannot reach the local model server at {url}: {getattr(e, 'reason', e)}") from e
+    raise ChakraError("runtime_error", "the local model server did not answer")  # unreachable: the last pass raises
 
 
 def _sheet(log: dict, began: str) -> dict:
