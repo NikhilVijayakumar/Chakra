@@ -4,14 +4,14 @@ import { useState } from 'react'
 import { op, useLoad, useT, useToast } from './knowledgeKit'
 
 interface Harnesses {
-  harnesses: { harness: string; models: string[]; default: string }[]
+  harnesses: { harness: string; label?: string; models: string[]; default: string }[]
 }
 export interface Pick {
   harness: string
   model: string
 }
 
-/** A harness (lmstudio, claude, codex, agy, opencode) and one of the models it offers. Empty means the owner's own setting for that harness. */
+/** A harness (shown by the label the backend gives it: Manas, Claude, Codex, Antigravity, OpenCode) and one of the models it offers. Empty means the owner's own setting for that harness. */
 export const HarnessPick = ({
   label,
   value,
@@ -34,6 +34,7 @@ export const HarnessPick = ({
         size="small"
         sx={{ width: 160 }}
         options={all.map((h) => h.harness)}
+        getOptionLabel={(id) => all.find((h) => h.harness === id)?.label ?? id}
         value={value.harness || null}
         onChange={(_, v) => onChange({ harness: v ?? '', model: '' })}
         renderInput={(p) => <TextField {...p} label={t('know.run.harness')} />}
