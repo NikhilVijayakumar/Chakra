@@ -40,7 +40,7 @@ def _stream_reply(response) -> dict:
             break
         chunk = json.loads(data)
         if chunk.get("error"):
-            raise ChakraError("runtime_error", f"the local model stream failed: {str(chunk['error'])[:300]}")
+            raise ChakraError("runtime_error", f"Manas stream failed: {str(chunk['error'])[:300]}")
         model = chunk.get("model") or model
         usage = chunk.get("usage") or usage
         stats = chunk.get("stats") or stats
@@ -51,7 +51,7 @@ def _stream_reply(response) -> dict:
                 content.append(delta)
             finish = choice.get("finish_reason") or finish
     if not finish:
-        raise ChakraError("runtime_error", "the local model stream ended before the reply was complete")
+        raise ChakraError("runtime_error", "Manas ended the stream before the reply was complete")
     return {"model": model, "usage": usage, "stats": stats,
             "choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}]}
 
@@ -80,17 +80,17 @@ def _post(url: str, body: dict, timeout: float) -> dict:
                 runbeat.touch()
                 time.sleep(wait)
                 continue
-            raise ChakraError("runtime_error", f"the local model server answered {e.code}: {detail}") from e
+            raise ChakraError("runtime_error", f"Manas answered {e.code}: {detail}") from e
         except (TimeoutError, socket.timeout) as e:
-            raise ChakraError("runtime_error", f"the local model server did not answer within {timeout:.0f}s") from e
+            raise ChakraError("runtime_error", f"Manas did not answer within {timeout:.0f}s") from e
         except (urllib.error.URLError, OSError, ValueError) as e:
             if isinstance(e, urllib.error.URLError) and isinstance(e.reason, (TimeoutError, socket.timeout)):
-                raise ChakraError("runtime_error", f"the local model server did not answer within {timeout:.0f}s") from e
+                raise ChakraError("runtime_error", f"Manas did not answer within {timeout:.0f}s") from e
             if wait is not None and not isinstance(e, ValueError):  # refused or reset: the server is restarting
                 time.sleep(wait)
                 continue
-            raise ChakraError("runtime_error", f"cannot reach the local model server at {url}: {getattr(e, 'reason', e)}") from e
-    raise ChakraError("runtime_error", "the local model server did not answer")  # unreachable: the last pass raises
+            raise ChakraError("runtime_error", f"cannot reach Manas at {url}: {getattr(e, 'reason', e)}") from e
+    raise ChakraError("runtime_error", "Manas did not answer")  # unreachable: the last pass raises
 
 
 def _sheet(log: dict, began: str) -> dict:
@@ -227,7 +227,7 @@ def run_task(ctx, req: dict) -> dict:
     if rt == RUNTIME:
         model, model_info = modellist.local_configuration(base, model)
         if not model:
-            raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering or holds several (name one, or set lmstudio_model)")
+            raise ChakraError("validation_failed", f"no model: Manas at {base} is not answering or holds several (name one)")
         if model_info.get("context"):
             brief_req["contextTokens"] = model_info["context"]
     if rt == "agy":
@@ -240,7 +240,7 @@ def run_task(ctx, req: dict) -> dict:
         from urllib.parse import urlsplit
 
         if rt != RUNTIME or urlsplit(base).hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ChakraError("forbidden", "Tasks using a private workflow brief require the local model server.")
+            raise ChakraError("forbidden", "Tasks using a private workflow brief require Manas.")
 
     def redact(text):
         for ref, value in private.items():

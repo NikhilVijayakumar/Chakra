@@ -108,7 +108,7 @@ def _ask(ctx, runtime: str, model: str, prompt: str, work: str) -> tuple[str, st
         base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
         model = modellist.local_model(base, model or str(ctx.settings.get("lmstudio_model") or ""))
         if not model:
-            raise ChakraError("validation_failed", f"no model: the local server at {base} is not answering")
+            raise ChakraError("validation_failed", f"no model: Manas at {base} is not answering")
         reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0}, float(ctx.settings.get("lmstudio_timeout") or 900))
         return ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or "", reply.get("model") or model
     res = harness.execute(runtime, prompt, model, Path(tempfile.gettempdir()) / "chakra-harness" / work, 900)
