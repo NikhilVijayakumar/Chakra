@@ -75,7 +75,8 @@ def _spawn(job: int, role: str, log) -> int:
     flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
     here = str(Path(__file__).resolve().parent.parent)  # where `chakra_backend` is, wherever this process found it
     env = os.environ | {"PYTHONPATH": os.pathsep.join(filter(None, [here, os.environ.get("PYTHONPATH", "")]))}
-    proc = subprocess.Popen([sys.executable, "-m", "chakra_backend.runjob", role, str(job)], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+    base = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "chakra_backend"]  # the built CLI is its own program (services.py starts it the same way)
+    proc = subprocess.Popen([*base, "run-job-worker" if role == "worker" else "run-job-watch", str(job)], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                             close_fds=True, creationflags=flags, env=env, **({} if os.name == "nt" else {"start_new_session": True}))
     return proc.pid
 
@@ -174,16 +175,17 @@ COMMANDS = {("studio", "run-job-start"): start, ("studio", "run-job-status"): st
 
 
 # ---- the two processes
-def _context():
+def _context(company: bool = False):
     from .cli import default_context
 
-    return studio.studio_ctx(default_context())
+    return default_context() if company else studio.studio_ctx(default_context())
 
 
 def worker(job: int) -> None:
     from . import delivery
 
-    ctx = _context()
+    raw = _context(company=True)
+    ctx = studio.studio_ctx(raw)
     row = _row(ctx, job)
     last = [0.0]
 
@@ -197,7 +199,7 @@ def worker(job: int) -> None:
     runbeat.hook = beat
     req = json.loads(row["request"]) | {"_beat": beat, "_stop": lambda: bool(_row(ctx, job)["stop"])}
     try:
-        out = delivery.sprint_run(ctx, req)
+        out = studio.scoped(delivery.sprint_run)(raw, req)  # as the app's own call is: confined to the calling app's data
         stopped = bool(_row(ctx, job)["stop"])
         bad = bool(out["failed"] or out["waiting"] or out["stoppedBy"])
         _set(ctx, job, status="stopped" if stopped else "blocked" if bad else "done", ended_at=time.time(), step="",
@@ -224,6 +226,3 @@ def watch(job: int) -> None:
         row = _row(ctx, job)
     _tell(ctx, row)
 
-
-if __name__ == "__main__":
-    {"worker": worker, "watch": watch}[sys.argv[1]](int(sys.argv[2]))

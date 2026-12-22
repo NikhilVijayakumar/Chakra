@@ -163,6 +163,11 @@ def main() -> None:
         from . import services
 
         sys.exit(services.background(default_context))
+    if sys.argv[1:2] in (["run-job-worker"], ["run-job-watch"]) and len(sys.argv) == 3:  # started by `run-job-start`: one process works, one watches it (runjob.py)
+        from . import runjob
+
+        {"run-job-worker": runjob.worker, "run-job-watch": runjob.watch}[sys.argv[1]](int(sys.argv[2]))
+        sys.exit(0)
     if sys.argv[1:2] == ["work"]:
         sys.exit(work_main(sys.argv[2:]))
     if sys.argv[1:] == ["workguard"]:
