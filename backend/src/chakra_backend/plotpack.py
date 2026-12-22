@@ -138,6 +138,9 @@ def _flow(ctx, p, task: dict) -> str:
     return "\n".join(dict.fromkeys(lines))[:900]
 
 
+CAN_RUN_COMMANDS = False  # no harness run can run `chakra ask` today: Codex refuses every shell command headless ("blocked by policy"), claude runs with no tools, and none gets the project environment. Telling a model to try only wastes its turns; the cards are pushed instead.
+
+
 def _map(ctx, p, task: dict, stage: str, pull: bool) -> str:
     """What exists and how big it is, so a model knows which kinds of knowledge it can use; for a model that can run commands, the commands and the first one to try."""
     lines = []
@@ -175,7 +178,7 @@ def build(ctx, p, task: dict, budget: int = LOCAL) -> str:
     g_cards, g_full = _common(ctx, p, stage, words, budget)
     flow = _flow(ctx, p, task)
     # (priority, heading, text): the lowest priority is dropped first
-    parts = [(1, "What you can read", _map(ctx, p, task, stage, budget > LOCAL)), (1, "The story", story[:1200]), (2, "Project canon (cards)", "\n".join(cards)), (2, "Project canon (in full, named by this task)", "\n\n".join(full)), (2, "Problems the checks found", checks),
+    parts = [(1, "What you can read", _map(ctx, p, task, stage, CAN_RUN_COMMANDS and budget > LOCAL)), (1, "The story", story[:1200]), (2, "Project canon (cards)", "\n".join(cards)), (2, "Project canon (in full, named by this task)", "\n\n".join(full)), (2, "Problems the checks found", checks),
              (3, "Craft: genre and product (cards)", "\n".join(g_cards)), (4, "Craft: the text", "\n\n".join(g_full)), (5, "How the work flows", flow)]
     left, out = budget, []
     for pri, head, text in sorted(((p_, h, t) for p_, h, t in parts if t.strip()), key=lambda x: x[0]):
