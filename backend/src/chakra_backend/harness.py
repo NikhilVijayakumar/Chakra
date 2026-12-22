@@ -64,9 +64,10 @@ def parse_codex(out: str) -> dict:
     ev = _events(out)
     bad = next((e for e in ev if e.get("type") in ("error", "turn.failed")), None)
     done = [e for e in ev if e.get("type") == "turn.completed"]
-    if bad or not done:
-        raise ChakraError("runtime_error", f"Codex failed: {json.dumps(bad)[:300] if bad else 'no turn completed'}")
     msgs = [e["item"]["text"] for e in ev if e.get("type") == "item.completed" and (e.get("item") or {}).get("type") == "agent_message"]
+    # ponytail: Codex sometimes exits cleanly after its final answer without the closing turn.completed event; the answer stands, its token counts are then 0
+    if bad or (not done and not msgs):
+        raise ChakraError("runtime_error", f"Codex failed: {json.dumps(bad)[:300] if bad else 'no turn completed'}")
     us = [e.get("usage") or {} for e in done]
     s = lambda k: sum(u.get(k) or 0 for u in us)  # noqa: E731
     cached = s("cached_input_tokens")
