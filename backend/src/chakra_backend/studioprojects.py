@@ -123,6 +123,15 @@ def discard(ctx, pid: str) -> None:
         ctx.db.commit()
     except Exception:
         ctx.db.rollback()
+    try:  # a run still going for a project that is deleted is ended with it
+        from . import runjob
+
+        for r in ctx.db.execute("SELECT worker_pid FROM run_job WHERE project_id=? AND status IN ('queued','running')", (pid,)).fetchall():
+            runjob._end(r["worker_pid"])
+        ctx.db.execute("DELETE FROM run_job WHERE project_id=?", (pid,))
+        ctx.db.commit()
+    except Exception:  # the table exists once a run was started in the background
+        ctx.db.rollback()
     import shutil  # the stores of a plot are kept in a folder of the project's id, which a later project gets again
 
     shutil.rmtree(studio.studio_root(ctx) / "plotstores" / pid.lower(), ignore_errors=True)

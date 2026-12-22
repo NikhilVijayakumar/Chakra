@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, audittrail, commandapproval, ctxwatch, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, audittrail, commandapproval, ctxwatch, runbeat, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -64,12 +64,13 @@ def _post(url: str, body: dict, timeout: float) -> dict:
         req = urllib.request.Request(url, req_body, {"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                if r.headers.get_content_type() == "text/event-stream":
-                    return _stream_reply(r)
-                return json.loads(r.read())
+                reply = _stream_reply(r) if r.headers.get_content_type() == "text/event-stream" else json.loads(r.read())
+                runbeat.touch()  # a background run: the model answered, so the run is not stuck
+                return reply
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
             if e.code in TRANSIENT and wait is not None:
+                runbeat.touch()
                 time.sleep(wait)
                 continue
             raise ChakraError("runtime_error", f"the local model server answered {e.code}: {detail}") from e
