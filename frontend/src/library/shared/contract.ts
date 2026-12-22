@@ -293,6 +293,20 @@ export const OPS = {
   'studio.runJobStart': ['studio', 'run-job-start'],
   'studio.runJobStatus': ['studio', 'run-job-status'],
   'studio.runJobStop': ['studio', 'run-job-stop'],
+  'studio.projectDelete': ['studio', 'project-delete'],
+  'studio.commandList': ['studio', 'command-list'],
+  'studio.commandDecide': ['studio', 'command-decide'],
+  'studio.commandRevoke': ['studio', 'command-revoke'],
+  'studio.plotStoreAnalytics': ['studio', 'plot-store-analytics'],
+  'studio.plotStoreCompare': ['studio', 'plot-store-compare'],
+  'studio.harnessDefaults': ['studio', 'harness-defaults'],
+  'studio.plotStoreGraph': ['studio', 'plot-store-graph'],
+  'studio.plotStoreNodes': ['studio', 'plot-store-nodes'],
+  'studio.plotStoreRefresh': ['studio', 'plot-store-refresh'],
+  'studio.plotStoreErrors': ['studio', 'plot-store-errors'],
+  'studio.plotKnowledgeStatus': ['studio', 'plot-knowledge-status'],
+  'studio.plotKnowledgeBuild': ['studio', 'plot-knowledge-build'],
+  'studio.plotKnowledgeLink': ['studio', 'plot-knowledge-link'],
   'studio.sprintReport': ['studio', 'sprint-report'],
   'studio.benchmarks': ['studio', 'benchmarks'],
   'studio.runList': ['studio', 'run-list'],
@@ -526,7 +540,7 @@ export const APP_SCOPED: ReadonlySet<Op> = new Set<Op>(
 )
 /** Operations only the Chakra window may run (never an embedded app). */
 export const SHELL_ONLY: ReadonlySet<Op> = new Set<Op>(['prefs.set', 'sync.clear', 'google.signin', 'google.signout', 'auth.local', 'service.work'])
-export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.setRemote', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'knowledge.analyse', 'knowledge.audit', 'knowledge.graphAudit', 'knowledge.flowRun', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart', 'sources.search', 'sources.fetch', 'sources.collect', 'sources.map', 'studio.reportAudit'])
+export const LONG_OPS: ReadonlySet<Op> = new Set<Op>(['sync.run', 'quarantine.scan', 'attendance.sync', 'attendance.initYear', 'project.create', 'project.setRemote', 'project.prepare', 'project.sync', 'google.signin', 'studio.sync', 'studio.projectStart', 'studio.plotAudit', 'studio.harnessModels', 'knowledge.analyse', 'knowledge.audit', 'knowledge.graphAudit', 'knowledge.flowRun', 'dhi.advise', 'dhi.review', 'dhi.talk', 'dhi.sheetsPush', 'dhi.tick', 'insight.researchStart', 'sources.search', 'sources.fetch', 'sources.collect', 'sources.map', 'studio.reportAudit', 'studio.plotKnowledgeBuild', 'studio.plotStoreRefresh'])
 
 export interface ChakraApi {
   cli: {
