@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, audittrail, ctxwatch, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, audittrail, commandapproval, ctxwatch, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -249,8 +249,13 @@ def run_task(ctx, req: dict) -> dict:
     fmt = _json_schema(brief["schema"])
     structured = bool(fmt) and rt == RUNTIME  # the local server forces the answer into the schema: the notes need a field in it
     brief["user"] += promptnotes.request(structured)
+    asks = not session_run and not structured  # any task may ask, except one whose answer is forced into a schema
+    # an agile plot task may ask for commands (commandapproval)
+    if asks:
+        brief["user"] += commandapproval.HOW + commandapproval.earlier(ctx, p, task)
     chat = [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["user"]}]
-    attempts = int(task.get("retry_max") or 2) + 1
+    attempts = int(task.get("retry_max") or 2) + 1 + (commandapproval.MAX_ROUNDS if asks else 0)  # a round of commands is not a failed attempt
+    rounds, served = 0, ""
     tokens, started, answer, findings, used = 0, time.monotonic(), "", [], model
     began = time.strftime("%Y-%m-%dT%H:%M:%S")
     path = f"{task['id']}/{_slug(task['title'])}.{'json' if fmt or re.search(r'json', brief['schema'], re.I) else 'md'}"
@@ -291,7 +296,7 @@ def run_task(ctx, req: dict) -> dict:
                 feedback = "\n- ".join(findings)
                 if rt == "agy":
                     feedback = feedback[:800]
-                prompt = brief["system"] + "\n\n" + brief["user"] + ("" if n == 1 else "\n\nYour previous answer had these problems:\n- " + feedback + "\nAnswer again in the same output format, fixing them.")
+                prompt = brief["system"] + "\n\n" + brief["user"] + served + ("" if n == 1 or (served and not findings) else "\n\nYour previous answer had these problems:\n- " + feedback + "\nAnswer again in the same output format, fixing them.")
                 look = knowflow.repo_for_task(ctx, task["id"])  # a task that makes knowledge of an app may read that app's repository: the model decides what it needs from it
                 if look:
                     prompt += (f"\n\nTHE APP'S REPOSITORY is at {look}. You may read it (read only): its README, docs and code. Use it to know what the app is and does, "
@@ -308,6 +313,25 @@ def run_task(ctx, req: dict) -> dict:
             notes = {} if private else said or notes
             answer = redact(answer)
             deviated = not session_run and answer.lstrip().startswith(planning.DEVIATION)
+            wants = commandapproval.parse(answer) if asks and rounds < commandapproval.MAX_ROUNDS else []
+            if wants:  # the model asked for commands instead of answering: Chakra runs the allowed ones, the rest wait for the owner
+                rounds += 1
+                got, waiting = commandapproval.serve(ctx, p, task, wants)
+                log["attempts"].append({"n": n, "durationS": round(time.monotonic() - t0, 1), "model": used, "finishReason": finish, "usage": u, "commands": wants, "waiting": waiting, "answer": answer, "findings": []})
+                if waiting:
+                    msg = "waiting for the owner to approve: " + "; ".join(waiting)
+                    log.update(outcome="waiting", status="blocked", error="", tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[])
+                    studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rt, "model": used, "outcome": "blocked", "blockers": msg, "inputVersions": brief["promptVersion"],
+                                                          "durationS": f"{time.monotonic() - started:.3f}", **_sheet(log, began), "summary": "asked for commands that need approval"})
+                    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "blocked", "blocker_kind": "approval", "blocker_reason": msg[:300]}})
+                    return {"taskId": task["id"], "runId": _save_run(ctx, p, log), "outcome": "waiting", "status": "blocked", "attempts": n, "model": used, "outputRef": path,
+                            "findings": [], "tokens": tokens, "promptVersion": brief["promptVersion"], "warnings": brief["warnings"], "waitingFor": waiting}
+                if rt == RUNTIME:
+                    chat += [{"role": "assistant", "content": answer}, {"role": "user", "content": f"ANSWERS TO THE COMMANDS YOU ASKED FOR:\n{got}\nUse them, and answer now."}]
+                else:
+                    served += f"\n\nANSWERS TO THE COMMANDS YOU ASKED FOR:\n{got}\nUse them, and answer now."
+                findings = []
+                continue
             findings = [] if deviated else check(answer, brief["schema"])
             if task.get("kind") == "brainstorm_recommend" and not findings:
                 try:
