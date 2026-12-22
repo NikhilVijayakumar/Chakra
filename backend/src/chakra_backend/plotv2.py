@@ -191,6 +191,7 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
 STAGE_KINDS = {"Bible": ["character", "setting"], "Plot structure": ["sequence", "beat"], "Chapters": ["chapter"], "Events": ["event"]}  # what a lead lists, by stage; settings `rosterKinds` overrides
 ROSTER_DEFAULTS = {"character": 3, "setting": 2, "sequence": 3, "beat": 6, "chapter": 8, "event": 16}  # used when a roster cannot be read
 SKIP_STAGES = ("Pitch",)  # a v2 project starts at Core idea; settings `skipStages` overrides
+FULL_STAGES = ("Plot structure", "Events")  # unverified guess for "S4 and S6"; settings `fullAnalysisStages` overrides
 ANALYSE, EXPAND = "plot_analyse", "plot_roster_expand"
 ANALYSIS = "Analysis"  # the name of an analysis sprint: "Analysis · <stage>"
 
@@ -282,10 +283,15 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
     out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2", "accept": True})
     if out.get("blocked"):
         raise ChakraError("validation_failed", "The graph was not built, the last accepted version stays: " + "; ".join(out["failures"]))
-    chk = plotgraph.checks(plotgraph.folder_of(ctx, p.id))
-    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}.json", "content": json.dumps({"build": out, "checks": chk}, ensure_ascii=False, indent=1),
+    from . import plotanalysis
+
+    full = stage in tuple((plotsettings.get(ctx, p.id) or {}).get("fullAnalysisStages", FULL_STAGES))  # a full, uncached run at the checkpoint stages
+    res = plotanalysis.analyse(ctx, {"projectId": p.id, "stage": stage, "full": full})
+    studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}.json", "content": json.dumps({"build": out, "analysis": res}, ensure_ascii=False, indent=1),
                                             "reason": "graph analysis by code"})
-    return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"Graph version {out.get('version')} of {stage}: {chk['counts']}"}
+    c, w = res["counts"], res["weakness"]
+    return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"Graph version {out.get('version')} of {stage}: {c['error']} errors, {c['warning']} warnings, {c['deferred']} deferred; "
+            f"{w['weak']} weak and {w['deferred']} deferred intent items. {res['cached']} of {res['analyzers']} analyzers reused."}
 
 
 def _expand(ctx, p, task: dict, me: dict) -> dict:

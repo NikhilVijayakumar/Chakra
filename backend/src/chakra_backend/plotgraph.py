@@ -37,6 +37,7 @@ LABELS = {"cause": ("CAUSES", False, "plot"), "causes": ("CAUSES", False, "plot"
           "sets up": ("SETS_UP", True, "plot"), "pays off": ("PAYS_OFF", True, "plot"), "reveals": ("REVEALS", True, ""), "before": ("PRECEDES", True, "plot"),
           "chapter": ("BELONGS_TO", True, "plot"), "participants": ("PARTICIPATES_IN", False, "character"), "setting": ("LOCATED_AT", True, "setting"),
           "location": ("LOCATED_AT", True, "setting"), "develops": ("DEVELOPS", True, "intent"), "embodies": ("EMBODIES", True, "intent"), "events": ("BELONGS_TO", False, "plot")}
+NO_REF = ("start", "none", "unknown", "n/a", "na", "tbd", "-")
 RENAMED = ("formerly", "previously", "aka", "also known as", "renamed from")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS node (id TEXT PRIMARY KEY, store TEXT NOT NULL, kind TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, derived_of TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
@@ -322,7 +323,7 @@ def _edges(db, entries: list[dict], ids: dict[tuple, str]) -> tuple[list[dict], 
                     add(me, "MENTIONS", nid)
         for label, (rel, me_is_src, store) in LABELS.items():
             value = f.get(label, "")
-            for ref in [x.strip() for x in re.split(r"[;,]|\band\b", value) if x.strip()]:
+            for ref in [x.strip() for x in re.split(r"[;,]|\band\b", value) if x.strip() and x.strip().lower() not in NO_REF]:  # "start" or "none" says there is nothing to refer to
                 key = _slug(ref.split(" - ")[0])
                 hit = next((nid for (s, k), nid in ids.items() if (k == key or k.startswith(key + "-")) and (not store or s == store)), None) or _alias_id(db, store, key)  # `Ch1` finds `Ch1 - Open`
                 if hit:
