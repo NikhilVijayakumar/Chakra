@@ -16,7 +16,7 @@ import json
 import re
 import time
 
-from . import employeework, planning, plotsettings, projects, studio, studioprojects, vfs, writes
+from . import employeework, planning, plotintake, plotsettings, projects, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 LINKED_APP = "naradasutra"
@@ -156,9 +156,15 @@ def begin(ctx, base: dict, genre: str, brief: str) -> None:
         brief = "\n".join(str(v) for v in data.values()) if isinstance(data, dict) else brief
     except ValueError:
         pass
+    seen = plotintake.analyse(brief) if brief.strip() else None
+    if seen and seen["finished"]:
+        raise ChakraError("validation_failed", "This looks like a finished plot (chapters, scenes or events in detail). Use Import, which works a finished plot into this format. "
+                                               "New project takes a pitch, a core idea or a plot summary.")
     if brief.strip():
-        plotsettings.update(ctx, p.id, {"brief": brief.strip()[:6000]})  # the owner's own idea, if one was given: the Pitch stage starts from it
-    if (plotsettings.get(ctx, p.id) or {}).get("brainstorm"):
+        plotsettings.update(ctx, p.id, {"brief": brief.strip()[:20000]})  # the owner's own idea, if one was given: the Pitch stage starts from it
+    if seen and seen["words"] >= plotintake.MIN_WORDS and any(s["covered"] for s in seen["stages"].values()) and not (plotsettings.get(ctx, p.id) or {}).get("brainstorm"):
+        intake_round(ctx, p, base, genre, brief, seen)  # the owner gave more than a seed: the Plot Section Head tags how much, then the first two stages are checked, not rewritten
+    elif (plotsettings.get(ctx, p.id) or {}).get("brainstorm"):
         scored_brainstorm(ctx, p, base, genre, brief)
     else:  # the Pitch stage makes the idea: the backlog and the sprints are made now, and each stage is planned when it starts
         after_brainstorm(ctx, p, base | {"actorId": p.row["creator_id"]})
@@ -205,6 +211,76 @@ def stage_plan(ctx, p, base: dict, sid: str, stage: str, tasks: list[dict], prev
     final = add("Final plan", "plan_final", lead, STAGE_FINAL, [draft, *challenges])
     agreed = [add("Agree", "plan_approval", who["owner"], PLOT_AGREE, [final], planning.VERDICT_SCHEMA)]
     return [draft, *challenges, final, *agreed], [final, *agreed]
+
+
+INTAKE_SCHEMA = json.dumps({"type": "object", "additionalProperties": False, "required": ["pitch", "coreIdea", "plotSummary", "beyond", "gaps", "note"], "properties": {
+    "pitch": {"type": "string", "enum": ["none", "partial", "full"]}, "coreIdea": {"type": "string", "enum": ["none", "partial", "full"]},
+    "plotSummary": {"type": "string", "enum": ["none", "partial", "full"]}, "beyond": {"type": "boolean"}, "gaps": {"type": "array", "items": {"type": "string"}}, "note": {"type": "string"}}})
+HANDED = ("Pitch", "Core idea")   # the stages a handed-over idea can stand for; a plot summary is knowledge for the stages after them
+
+
+def section_head(team: list[dict], who: dict) -> dict:
+    return next((e for e in team if "section head" in e["project_role"].lower() and e["app"] != LINKED_APP), None) or who["heads"][0]
+
+
+def intake_round(ctx, p, base: dict, genre: str, brief: str, seen: dict) -> None:
+    """The Plot Section Head reads what the owner handed over, beside the map code made of its headings, and tags how much detail it has; the owner agrees; then `after_intake`."""
+    from . import kickoff
+
+    team = planning._team(ctx, p)
+    who = kickoff._people(team)
+    gate = kickoff._gate(p)
+    head, owner = section_head(team, who), who["owner"]
+    parts = "\n".join(f"- {stage}: " + ", ".join(f"{part} {'found' if ok else 'not found'}" for part, ok in s["parts"].items()) for stage, s in seen["stages"].items())
+    about = (f"Project: {p.row['name']}. Genre: {genre}.\nWhat the owner handed over ({seen['words']} words). Code found, by its headings and labels:\n{parts}\n"
+             f"A plot summary heading: {'yes' if seen['summary'] else 'no'}. Headings of chapters, scenes, beats or events: {seen['detail']}.\n\nTHE OWNER'S TEXT:\n{brief}")
+    key, label = "intake", "Read what the owner gave"
+
+    def add(title: str, kind: str, e: dict, objective: str, after: list[str], **extra) -> str:
+        record = {"title": f"{title}: {label}"[:200], "kind": kind, "plan_for": f"{kickoff.PREFIX}{key}:{p.id}", "assignee_id": e["id"], "role_id": e["project_role_id"],
+                  "objective": objective, "inputs": about[:studioprojects.MAX_FIELD], "depends_on": after, "retry_max": "2", **extra}
+        return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
+
+    tag = add("Tag", "plan_final", head, "You are the Plot Section Head. Read what the owner handed over and say how much detail it has, judging only from the text and the map above. "
+              "For each of `pitch` (a logline and variants), `coreIdea` (premise with protagonist, goal, obstacle and stakes; the holes in it; the stakes ladder; what is lost on failure) and "
+              "`plotSummary` (the story told through, in outline) answer none, partial or full. `beyond` is true only if the text already breaks the plot into chapters, scenes or events in detail. "
+              "`gaps` lists what the pitch and the core idea still lack, as short plain phrases. Do not rewrite or add to the owner's text.", [], output_schema=INTAKE_SCHEMA)
+    agree = add("Agree", "plan_approval", owner, "You are the product owner and you wrote this material. Does the tag describe it correctly? approve unless it says something is there that is not, or misses something that is.",
+                [tag], output_schema=planning.VERDICT_SCHEMA)
+    kickoff._hold(p, [tag, agree], gate)
+
+
+def after_intake(ctx, p, base: dict, answer: str) -> None:
+    """The tag is agreed: the stages it says the owner covered are handed over (their work is the owner's own text; QA and the audit then fix what is missing), the rest of the plan is made as usual."""
+    try:
+        said = json.loads(re.sub(r"\A\s*```(?:json)?\s*|\s*```\s*\Z", "", answer.strip()))
+    except ValueError:
+        said = {}
+    seen = plotintake.analyse(str((plotsettings.get(ctx, p.id) or {}).get("brief", "")))
+    levels = {"Pitch": said.get("pitch", "none"), "Core idea": said.get("coreIdea", "none")}
+    handed = [s for s in HANDED if levels.get(s) in ("partial", "full") and seen["stages"][s]["covered"]]  # the tag and the headings must both say it is there
+    plotsettings.update(ctx, p.id, {"handover": handed, "intake": {"tag": said, "found": {s: v["parts"] for s, v in seen["stages"].items()}}})
+    after_brainstorm(ctx, studioprojects._p(ctx, base), base)
+
+
+def hand_over(ctx, p, base: dict, stage: str, tasks: list[dict]) -> None:
+    """A handed-over stage: its work step is done with the owner's own text for each part (nothing rewritten), so the stage begins at its QA. The stores are built from it at once."""
+    brief = str((plotsettings.get(ctx, p.id) or {}).get("brief", ""))
+    text = plotintake.handover_text(brief, stage)
+    title = idea_title(brief, strict=True)
+    if title and stage == HANDED[0]:
+        text = f"Title: {title}\n\n{text}"
+    for t in tasks:
+        if t.get("kind") or not text:
+            continue
+        path = f"{t['id']}/owner-{stage.lower().replace(' ', '-')}.md"
+        studioprojects.artifact_save(ctx, base | {"taskId": t["id"], "path": path, "content": text, "reason": "the owner's own text, kept as written"})
+        studioprojects.task_update(ctx, base | {"taskId": t["id"], "record": {"status": "done", "output_ref": path, "runtime": "owner", "model": "handed over"}})
+    if title and stage == HANDED[0] and str(p.row["name"]).startswith(AUTO_NAME):
+        try:
+            studioprojects._via(projects.update)(ctx, base | {"name": title[:80]})
+        except ChakraError:
+            pass
 
 
 def after_brainstorm(ctx, p, base: dict) -> None:
