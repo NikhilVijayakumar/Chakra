@@ -177,6 +177,10 @@ export interface AppConn {
 export interface AppHost {
   /** Sheet app id for a renderer that sent an IPC call: an embedded app's id, or '' for the host window (identified by name). */
   appIdFor: (sender: unknown) => string
+  /** Send one event to the page of every open app tab. */
+  broadcast: (channel: string, data: unknown) => void
+  /** The project open on the page of the active app tab, as that page reported it; null when none or the shell is showing. */
+  activeContext: () => { projectId: string } | null
   /** The data source the page's calls are made against: 'virtual' inside a suite that declares it, else undefined (the company). */
   dataSourceFor: (sender: unknown) => 'virtual' | undefined
   sessionFor: (sender: unknown) => AppSession
@@ -331,6 +335,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (i < 0) return
     const [t] = tabs.splice(i, 1)
     sessions.delete(t.wc)
+    contexts.delete(t.wc)
     void conns.get(t.wc)?.close()
     void t.home?.close()
     conns.delete(t.wc)
@@ -413,6 +418,14 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     active = appId
     change()
     return { ok: true, data: { opened: true } }
+  })
+  const contexts = new Map<number, { projectId: string }>() // webContents id -> what that page reported
+  opts.ipc.handle(IPC.appContext, (e, c: unknown) => {
+    const id = (e as { sender?: { id?: number } })?.sender?.id ?? -1
+    if (!sessions.has(id)) return fail('forbidden', 'Only an app page reports its context.')
+    const p = (c as { projectId?: unknown } | null)?.projectId
+    if (typeof p === 'string' && p.length > 0 && p.length < 200) contexts.set(id, { projectId: p }); else contexts.delete(id)
+    return { ok: true, data: null }
   })
   opts.ipc.handle(IPC.appCall, async (e, req: unknown) => {
     const conn = conns.get((e as { sender?: { id?: number } })?.sender?.id ?? -1)
@@ -500,5 +513,5 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
   const sessionFor = (sender: unknown): AppSession => sessions.get((sender as { id?: number })?.id ?? -1) ?? { appId: '', user: null }
   opts.ipc.handle(IPC.session, (e) => sessionFor((e as { sender?: unknown })?.sender))
   const dataSourceFor = (s: unknown): 'virtual' | undefined => tabs.find((t) => t.wc === ((s as { id?: number })?.id ?? -1))?.app.dataSource
-  return { appIdFor: (s) => sessionFor(s).appId, dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
+  return { appIdFor: (s) => sessionFor(s).appId, broadcast: (channel, data) => tabs.forEach((t) => views.send?.(t.wc, channel, data)), activeContext: () => { const t = tabs.find((x) => x.id === active); return (t && contexts.get(t.wc)) || null }, dataSourceFor, sessionFor, isApp: (s) => sessions.has((s as { id?: number })?.id ?? -1) }
 }
