@@ -133,6 +133,8 @@ def _problems_to_feedback(ctx, p, problems: list, emp: dict, run: dict, label: s
         target = next((t for t in [*p.rows("Backlog"), *p.rows("Archive")] if t["id"] == str(pr.get("taskId", ""))), None)
         if not target or not target.get("assignee_id"):
             continue
+        if str(target.get("plan_for", "")).startswith("kickoff:intake:"):  # the Section Head's tag of what the owner handed over is not work to redo: the note stays, nothing reopens
+            continue
         if only_new and any(r["task_id"] == target["id"] and r["status"] == "open" and r["source"] == "qa" for r in studio._rows(ctx, "feedback")):
             if rework:
                 studioprojects.task_update(ctx, {"projectId": p.id, "taskId": target["id"], "record": {"status": "todo"}})

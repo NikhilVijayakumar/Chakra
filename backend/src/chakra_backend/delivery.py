@@ -338,6 +338,13 @@ def sprint_run(ctx, req: dict) -> dict:
         ran.append({"taskId": task["id"], "harness": harness, "status": out["status"]})
         tried -= {task["id"]} if out["status"] == "todo" and out["outcome"] == "blocked" else set()  # asked above: runs again once answered
         tried -= set(out.get("reopened") or [])  # QA sent work back: it and its checks run again
+    if not stopped and not failed:  # nothing was ready: say what the rest of the sprint is waiting for, never end as if it were finished
+        tasks = _tasks(p)
+        for t in sorted(p.rows("Backlog"), key=planning._number):
+            if t.get("sprint_id") == sprint["id"] and t["status"] in ("todo", "doing") and t["id"] not in waiting and (task_ids is None or t["id"] in task_ids):
+                unmet = [d for d in t.get("depends_on", "").split(";") if d and tasks.get(d, {}).get("status") != "done"]
+                if unmet:
+                    waiting[t["id"]] = f"{t['title']}: waits for {', '.join(f'{d} ({tasks.get(d, {}).get('status', 'missing')})' for d in unmet)}"
     return {"sprintId": sprint["id"], "ran": ran, "waiting": list(waiting.values()), "failed": list(failed.values()), "failedIds": list(failed),
             "stoppedBy": stopped, "used": _used(p, sprint["id"])}
 
