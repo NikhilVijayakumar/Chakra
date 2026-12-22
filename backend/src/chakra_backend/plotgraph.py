@@ -518,7 +518,14 @@ def migrate_report(legacy: Path, folder: Path) -> dict:
         p = PREFIX.get(kind, "OBJ")
         taken[p] = taken.get(p, 0) + 1
         plan.append({"legacy": lid, "id": f"{p}-{taken[p]:03d}", "store": store, "kind": kind, "alias": slug})
-    return {"legacy": str(legacy), "target": str(folder), "nodes": len(plan), "versions": len(vs), "plan": plan,
+    seen: dict[tuple[str, str], list[str]] = {}
+    for x in plan:
+        seen.setdefault((x["kind"], x["alias"]), []).append(x["legacy"])
+    conflicts = [{"alias": k[1], "kind": k[0], "legacy": v} for k, v in seen.items() if len(v) > 1]
+    unmapped = [x["legacy"] for x in plan if x["kind"] == "output"]
+    return {"legacy": str(legacy), "target": str(folder), "nodes": len(plan), "versions": len(vs), "plan": plan, "conflicts": conflicts,
+            "losses": {"history": f"{len(vs)} legacy versions stay in the legacy store; v2 starts at version 1", "unmapped": unmapped, "fields": "the legacy text is not split into template fields; the v2 build reads the stage artifacts again"},
+            "digest": sha256(json.dumps([(x["legacy"], x["id"]) for x in plan]).encode("utf-8")).hexdigest()[:16],
             "note": "ids are proposed in legacy-id order; historical snapshots are not rewritten; the legacy project keeps working unchanged"}
 
 
@@ -547,10 +554,35 @@ def verify_cmd(ctx, req: dict) -> dict:
     return verify(_folder(ctx, req), {str(k): str(v) for k, v in (req.get("hashes") or {}).items()})
 
 
+def _active(ctx, req: dict) -> list[str]:
+    from . import studioprojects
+
+    p = studioprojects._p(ctx, req, write=False)
+    return [s["name"] for s in p.rows("Sprints") if s["status"] == "active"]
+
+
 def migrate_cmd(ctx, req: dict) -> dict:
+    """`{projectId}`: the dry run. Writes nothing. `blockedBy` lists an active sprint, which would refuse a real migration."""
     project = records.text(req, "projectId", required=True)
-    return migrate_report(plotstores.folder_of(ctx, project), folder_of(ctx, project))
+    return migrate_report(plotstores.folder_of(ctx, project), folder_of(ctx, project)) | {"blockedBy": _active(ctx, req)}
+
+
+def migrate_apply(ctx, req: dict) -> dict:
+    """`{projectId, digest}`: at a checkpoint, record the legacy-to-v2 id map in the project's v2 graph (a pointer, nothing else: no node is made and the v2 flag stays off). Refused during an active
+    sprint, and unless `digest` is the one a dry run just gave, so what was read is what is written. The legacy store is not touched."""
+    project = records.text(req, "projectId", required=True)
+    if _active(ctx, req):
+        raise ChakraError("conflict", f"a sprint is active ({', '.join(_active(ctx, req))}); migrate between sprints")
+    rep = migrate_report(plotstores.folder_of(ctx, project), folder_of(ctx, project))
+    if str(req.get("digest") or "") != rep.get("digest"):
+        raise ChakraError("conflict", "run the dry run again: the legacy project changed, or the digest is not the dry run's")
+    if rep["conflicts"]:
+        raise ChakraError("conflict", f"{len(rep['conflicts'])} ids would collide; resolve them in the legacy store first")
+    db = open_db(folder_of(ctx, project))
+    with db:
+        db.execute("INSERT OR REPLACE INTO pointer (key, value) VALUES ('legacy-map', ?)", (json.dumps({x["legacy"]: x["id"] for x in rep["plan"]}),))
+    return {"mapped": rep["nodes"], "digest": rep["digest"], "note": "the id map is recorded; to go back, switch v2 off (the legacy store was never changed)"}
 
 
 COMMANDS = {("studio", "plot2-build"): build, ("studio", "plot2-accept"): accept, ("studio", "plot2-graph"): graph_cmd, ("studio", "plot2-checks"): checks_cmd, ("studio", "plot2-trace"): trace_cmd,
-            ("studio", "plot2-sources"): sources_cmd, ("studio", "plot2-verify"): verify_cmd, ("studio", "plot2-migrate-dry-run"): migrate_cmd}
+            ("studio", "plot2-sources"): sources_cmd, ("studio", "plot2-verify"): verify_cmd, ("studio", "plot2-migrate-dry-run"): migrate_cmd, ("studio", "plot2-migrate"): migrate_apply}
