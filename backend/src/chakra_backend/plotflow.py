@@ -165,6 +165,9 @@ def begin(ctx, base: dict, genre: str, brief: str) -> None:
 
 
 # ---- the stage plan and the backlog
+PLOT_AGREE = ("You work from this plan. Can the stage's work start from it as it stands? `approve` unless something would make the work wrong or impossible: a missing decision the work cannot make itself, "
+              "or a contradiction with the story so far. Smaller remarks go in `notes` and are applied during the work. Do not ask for records, owners, sign-off paperwork, dates or process: "
+              "the plan is about the story's work, and this project's owner is you. `revise` only for a blocker, saying exactly what to change.")
 STAGE_DRAFT = ("Plan this stage before it is done. Say: what the stage must deliver (name each deliverable and what makes it good); what earlier stages already settled that this stage must keep; "
                "which ideas of the knowledge pack apply (name the genre and product craft you rely on, by id); who does what and in what order; how QA will verify it (the checks it will use) and what the "
                "audit will look for; the risks. Be specific to this story. Stay under 600 words.")
@@ -200,7 +203,7 @@ def stage_plan(ctx, p, base: dict, sid: str, stage: str, tasks: list[dict], prev
     others = list({e["id"]: e for e in (qa, audit) if e and e["id"] != lead["id"]}.values())
     challenges = [add("Challenge", "consult", e, STAGE_CHALLENGE, [draft]) for e in others]
     final = add("Final plan", "plan_final", lead, STAGE_FINAL, [draft, *challenges])
-    agreed = [add("Agree", "plan_approval", who["owner"], planning.AGREE, [final], planning.VERDICT_SCHEMA)]
+    agreed = [add("Agree", "plan_approval", who["owner"], PLOT_AGREE, [final], planning.VERDICT_SCHEMA)]
     return [draft, *challenges, final, *agreed], [final, *agreed]
 
 
