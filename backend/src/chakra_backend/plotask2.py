@@ -97,7 +97,7 @@ def run(ctx, p, task: dict | None, verb: str, args: list[str], role_name: str = 
     if sub == "issues":
         from . import plotissues
 
-        rows = plotissues.of(plotissues.db_of(folder), "", plotissues.OPEN)
+        rows = plotissues.of(plotissues.db_of(folder), "", (*plotissues.OPEN, "carried"))  # carried: what an earlier stage passed on
         return _page([f"- {x['id']} | {x['severity']} | {x['status']} | {x['stage']} | {x['entity'] or '-'} | {x['text'][:160]}" for x in rows], o) if rows else "no open issues"
     g, n = plotgraph.load(folder, o["version"] or None)
     seen: list[str] = []

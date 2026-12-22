@@ -16,13 +16,13 @@ from . import plotgraph, plotsettings, records, studioprojects
 from .errors import ChakraError
 
 SEVERITIES = ("critical", "high", "medium", "low", "preference")
-STATUSES = ("proposed", "confirmed", "assigned", "patch_proposed", "verification_pending", "resolved", "deferred", "accepted_by_owner", "rejected", "reopened")
+STATUSES = ("proposed", "confirmed", "assigned", "patch_proposed", "verification_pending", "resolved", "deferred", "accepted_by_owner", "rejected", "reopened", "carried")
 OPEN = ("proposed", "confirmed", "assigned", "patch_proposed", "verification_pending", "reopened")
 CLASSES = ("extraction_error", "invalid_reference", "missing_knowledge", "creative_inconsistency", "optional_improvement")
 # who may move an issue to which status; a status not listed here is reached only by the code that owns it (patch, verification)
 MOVES = {"proposed": ("confirmed", "rejected", "deferred"), "confirmed": ("assigned", "deferred", "rejected", "accepted_by_owner"), "assigned": ("patch_proposed", "confirmed", "deferred"),
          "patch_proposed": ("verification_pending", "reopened"), "verification_pending": ("resolved", "reopened"), "resolved": ("reopened",), "deferred": ("confirmed", "accepted_by_owner", "rejected"),
-         "accepted_by_owner": ("reopened",), "rejected": ("reopened",), "reopened": ("assigned", "deferred", "accepted_by_owner", "rejected", "confirmed")}
+         "accepted_by_owner": ("reopened",), "rejected": ("reopened",), "carried": ("reopened", "accepted_by_owner", "rejected", "confirmed"), "reopened": ("assigned", "deferred", "accepted_by_owner", "rejected", "confirmed")}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS issue (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, version INTEGER NOT NULL DEFAULT 0, stage TEXT NOT NULL, domain TEXT NOT NULL DEFAULT '',
     rule TEXT NOT NULL DEFAULT '', entity TEXT NOT NULL DEFAULT '', field TEXT NOT NULL DEFAULT '', affected TEXT NOT NULL DEFAULT '[]', evidence TEXT NOT NULL DEFAULT '[]',
@@ -219,7 +219,7 @@ def gate(ctx, p, stage: str) -> dict:
     open_ = [x for x in rows if x["status"] in OPEN]
     lone = lambda x: x["status"] == "proposed" and bool(x["reporters"]) and all(r.get("source") == "semantic" for r in x["reporters"])  # noqa: E731  a model's reading alone never blocks a stage
     blocking = [x["id"] for x in open_ if x["severity"] in ("critical", "high") and not lone(x)]
-    warn = [x["id"] for x in rows if (x["status"] in OPEN and (x["severity"] not in ("critical", "high") or lone(x))) or x["status"] == "deferred"]
+    warn = [x["id"] for x in rows if (x["status"] in OPEN and (x["severity"] not in ("critical", "high") or lone(x))) or x["status"] in ("deferred", "carried")]
     excepted = [x["id"] for x in rows if x["status"] == "accepted_by_owner"]
     state = "blocked" if blocking else "passed_with_warnings" if warn else "accepted_exception" if excepted else "passed"
     return {"stage": stage, "state": state, "blocking": blocking, "warnings": warn, "exceptions": excepted, "open": len(open_)}
@@ -311,6 +311,34 @@ def counters_cmd(ctx, req: dict) -> dict:
     where, a = ("WHERE stage=?", (str(req["stage"]),)) if req.get("stage") else ("", ())
     return {"totals": {r["kind"]: r["n"] for r in db.execute(f"SELECT kind, SUM(n) n FROM counter {where} GROUP BY kind", a)},
             "recent": [dict(r) for r in db.execute(f"SELECT at, stage, source, ref, kind, n, note FROM counter {where} ORDER BY id DESC LIMIT 30", a)]}
+
+
+
+
+# ---- no sign-off: code moves a stage on, and says what it carried
+def carry(ctx, p, stage: str, reason: str) -> list[str]:
+    """After the correction rounds, or when what is open is something no correction sprint can work: every open issue of the stage is marked `carried` with the reason, so the stage can be accepted by code.
+    A carried issue stays in the registry (a warning on the gate, listed by `chakra ask plot issues`, given to the next stage's lead) and can be reopened or accepted by the owner later; nothing waits for that."""
+    db = db_of(plotgraph.folder_of(ctx, p.id))
+    ids = [x["id"] for x in of(db, stage, OPEN)]
+    with db:
+        for i in ids:
+            db.execute("UPDATE issue SET status='carried', result=?, updated=? WHERE id=?", (reason[:300], _now(), i))
+    return ids
+
+
+def triage(ctx, p, stage: str) -> int:
+    """A semantic finding only a model reported is confirmed by code when it can be checked: it names at least one node of the candidate, every node it names exists, and it cites evidence. Others stay
+    proposals (a warning). This is what takes the place of a person confirming them."""
+    db = db_of(plotgraph.folder_of(ctx, p.id))
+    g, _ = plotgraph.load_latest(plotgraph.folder_of(ctx, p.id))
+    n = 0
+    for x in of(db, stage, ("proposed",)):
+        if x["reporters"] and all(r.get("source") == "semantic" for r in x["reporters"]) and x["affected"] and all(a in g for a in x["affected"]) and x["evidence"]:
+            with db:
+                db.execute("UPDATE issue SET status='confirmed', result=?, updated=? WHERE id=?", ("confirmed by code: its nodes exist and it cites evidence", _now(), x["id"]))
+            n += 1
+    return n
 
 
 COMMANDS = {("studio", "plot2-issues"): list_cmd, ("studio", "plot2-issue-update"): update_cmd, ("studio", "plot2-issue-merge"): merge_cmd, ("studio", "plot2-gate"): gate_cmd, ("studio", "plot2-counters"): counters_cmd}

@@ -22,7 +22,7 @@ def _contract(ctx, p, stage: str) -> str:
         return ""
     t = c["template"]
     rows = [f"- {s['id']} ({s.get('cardinality', '0..n')}): " + ", ".join(f"{n}{'' if f['state'] == 'required' else ' (' + f['state'] + ')'}" for n, f in s["fields"].items()) for s in t["sections"]]
-    return f"Template {c['bundle']} r{c['revision']}, stage {stage}. Sections and fields:\n" + "\n".join(rows) + ("\nAccepted when: " + "; ".join(t.get("acceptance", [])) if t.get("acceptance") else "")
+    return f"Template {c['bundle']}, stage {stage}. Sections and fields:\n" + "\n".join(rows) + ("\nAccepted when: " + "; ".join(t.get("acceptance", [])) if t.get("acceptance") else "")
 
 
 def _entities(g, stage: str, limit: int) -> str:

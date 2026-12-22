@@ -326,7 +326,6 @@ export const OPS = {
   'studio.plot2Gate': ['studio', 'plot2-gate'],
   'studio.plot2Counters': ['studio', 'plot2-counters'],
   'studio.plot2Drift': ['studio', 'plot2-drift'],
-  'studio.plot2Compare': ['studio', 'plot2-compare'],
   'studio.plot2MigrateDryRun': ['studio', 'plot2-migrate-dry-run'],
   'studio.plot2Migrate': ['studio', 'plot2-migrate'],
   'studio.plot2Patch': ['studio', 'plot2-patch'],

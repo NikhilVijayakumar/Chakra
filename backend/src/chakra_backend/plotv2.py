@@ -281,9 +281,24 @@ def finish_stage(ctx, p, stage: str) -> dict:
     return g
 
 
+def auto_accept(ctx, p, stage: str) -> list[str]:
+    """No sign-off: when a stage is finished its epics are accepted by code (the legacy flow had the project manager do it)."""
+    from . import kickoff, plotflow
+
+    state = plotflow._state(ctx, p.id)
+    done = []
+    for e in p.rows("Epics"):
+        if kickoff._stage_of(p, e) == stage and all(i["status"] == "done" for i in p.rows("Items") if i.get("epic_id") == e["id"]) and e["id"] not in state["accepted"]:
+            done.append(e["id"])
+    if done:
+        state["accepted"] = sorted({*state["accepted"], *done})
+        vfs.write_json(ctx, plotflow.FILE.format(id=p.id), state)
+    return done
+
+
 def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
     """The v2 move after a sprint is done (called by `plotaudit.after`): a work sprint with findings opens a correction sprint; a correction sprint is checked, repeated up to the
-    limit when it left findings, and otherwise the next sprint starts. Past the limit the project stops for the owner: no gap is passed on as done."""
+    limit when it left findings, and otherwise the next sprint starts. Past the limit, code carries what is left (nobody signs off) and the next stage starts; carried issues stay in the registry."""
     from . import plotaudit
 
     cfg = plotsettings.get(ctx, p.id) or {}
@@ -301,14 +316,22 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
                 settle(ctx, p, stage)
         except Exception as e:  # a failed rebuild or read leaves the issues open: the gate stays blocked and the owner sees why
             plotissues_note(ctx, p, stage, f"settling the sprint failed: {str(e)[:300]}")
+        from . import plotissues
+
+        try:
+            plotissues.triage(ctx, p, stage)  # a semantic finding that can be checked is confirmed by code
+        except Exception as e:  # noqa: BLE001  no graph to check against: the proposals stay warnings
+            plotissues_note(ctx, p, stage, f"checking the semantic findings failed: {str(e)[:200]}")
         if pending_for(ctx, p, stage):
             limit = int((cfg.get("limits") or {}).get("correctionRounds", 2))
             used = sum(1 for s in p.rows("Sprints") if s["name"].startswith(f"{CORRECTION} ") and s["name"].endswith(f"· {stage}"))
-            if used >= limit:
-                return True, None  # stays open for the owner: the issues are in the registry and the stage gate is blocked
-            return True, open_correction(ctx, req, p, stage)
-        if finish_stage(ctx, p, stage)["state"] == "blocked":
-            return True, None  # something blocking is open that no correction can work: the owner decides
+            if used < limit:
+                return True, open_correction(ctx, req, p, stage)
+            plotissues.carry(ctx, p, stage, f"carried by code after {limit} correction rounds")  # nobody signs off: what is left goes on, in the registry and to the next stage's lead
+        elif finish_stage(ctx, p, stage)["state"] == "blocked":
+            plotissues.carry(ctx, p, stage, "carried by code: no correction sprint can work it")
+        finish_stage(ctx, p, stage)
+        auto_accept(ctx, p, stage)
         up = _next_planned(p)
         opened = analysis_sprint(ctx, req, p, up) if up else None
         if opened:  # the next stage starts with its analysis; its work sprint waits, planned
@@ -417,7 +440,7 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
         sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
         docs = plotbuild.collect(ctx, p, sid) if sid else []
         division = next((d["name"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
-        plottemplates.pin(ctx, p.id, genre=division)  # the project works from this bundle revision from now on
+        plottemplates.pin(ctx, p.id, genre=division)  # the project names its bundle (and genre) from now on
         contract = plottemplates.contract_for(ctx, p.id, stage)
         docs = [{**d, "contract": contract} for d in docs] if contract else docs
         if not docs:
@@ -434,7 +457,7 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
         return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"Nothing is accepted yet to analyse before {stage}."}
     made = plotissues.from_analysis(ctx, p, stage, res["version"], res["findings"]) if candidate else {"new": 0, "resolved": 0}
     studioprojects.artifact_save(ctx, me | {"taskId": task["id"], "path": f"analysis/{stage.lower().replace(' ', '-')}{'-candidate' if candidate else ''}.json", "reason": "graph analysis by code",
-                                            "content": json.dumps({"build": out, "analysis": res, "issues": made}, ensure_ascii=False, indent=1)})
+                                            "content": json.dumps({"build": out, "analysis": res, "issues": made, "carried": [{"id": x["id"], "stage": x["stage"], "severity": x["severity"], "text": x["text"][:200]} for x in plotissues.of(plotissues.db_of(plotgraph.folder_of(ctx, p.id)), "", ("carried",))]}, ensure_ascii=False, indent=1)})
     c, w = res["counts"], res["weakness"]
     return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"{'Candidate' if candidate else 'Accepted'} graph version {res['version']} of {stage}: {c['error']} errors, {c['warning']} warnings, "
             f"{c['deferred']} deferred; {w['weak']} weak and {w['deferred']} deferred intent items; {made['new']} new issues, {made['resolved']} resolved. {res['cached']} of {res['analyzers']} analyzers reused."}

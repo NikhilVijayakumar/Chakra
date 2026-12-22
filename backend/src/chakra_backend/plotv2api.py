@@ -34,6 +34,9 @@ def overview(ctx, req: dict) -> dict:
     if not cfg.get("v2"):
         return {"v2": False, "agile": bool(cfg)}
     pin = vfs.read_json(ctx, plottemplates.PIN.format(id=p.id), None)
+    if pin:  # the bundle is the latest saved: say what it is now
+        b = plottemplates.load(ctx, pin["bundle"])
+        pin = pin | {"hash": b["hash"], "savedAt": b.get("savedAt", "")}
     folder = plotgraph.folder_of(ctx, p.id)
     versions, accepted = [], None
     if (folder / "graph.sqlite").is_file():
@@ -48,7 +51,8 @@ def overview(ctx, req: dict) -> dict:
         sprints.append({"id": s["id"], "name": s["name"], "kind": kind, "stage": s["name"].split("·", 1)[1].strip() if "·" in s["name"] else "", "status": s["status"]})
     open_ = plotissues.of(plotissues.db_of(folder), "", plotissues.OPEN) if (folder / "graph.sqlite").is_file() else []
     return {"v2": True, "pin": pin, "versions": versions, "accepted": accepted, "stages": [plotissues.gate(ctx, p, s) for s in stages], "sprints": sprints,
-            "open": {k: sum(1 for x in open_ if x["severity"] == k) for k in plotissues.SEVERITIES}}
+            "open": {k: sum(1 for x in open_ if x["severity"] == k) for k in plotissues.SEVERITIES},
+            "carried": sum(1 for x in plotissues.of(plotissues.db_of(folder), "", ("carried",)))}
 
 
 COMMANDS = {("studio", "plot2-settings"): settings_cmd, ("studio", "plot2-overview"): overview}
