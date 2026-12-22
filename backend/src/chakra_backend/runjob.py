@@ -98,6 +98,8 @@ def _tell(ctx, row: dict) -> None:
     if row["notified"]:
         return
     _set(ctx, row["id"], notified=1)
+    if os.environ.get("CHAKRA_RUN_QUIET") == "1":  # a script that tests runs sets this, so a test run sends nobody a message
+        return
     p = studioprojects._p(ctx, {"projectId": row["project_id"]}, write=False)
     out = json.loads(row["result"] or "{}")
     why = {"done": f"finished ({out.get('ran', 0)} steps)", "blocked": "stopped and needs you: " + "; ".join((out.get("failed") or []) + (out.get("waiting") or []) + ([f"limit {out['stoppedBy']}"] if out.get("stoppedBy") else []))[:600],
