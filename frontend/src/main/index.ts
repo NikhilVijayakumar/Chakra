@@ -88,7 +88,9 @@ const feed = startEventFeed({
   deliver: (channel, data) => ref.host?.broadcast(channel, data),
   attention: (events) => {
     if (!Notification.isSupported() || ref.host?.notifyOn?.() === false) return  // the page still shows it; the owner may have switched desktop notifications off
-    const looking = win?.isFocused() && !win.isMinimized() ? ref.host?.activeContext()?.projectId : undefined  // the project on screen, while the window is in front
+    const seen = win?.isFocused() && !win.isMinimized() ? ref.host?.activeContext() : null  // what is on screen, while the window is in front
+    // the pages that show tasks and their state: on any other page of the project the toast is still raised
+    const looking = seen && (!seen.page || ['overview', 'development', 'quality', 'execution'].includes(seen.page)) ? seen.projectId : undefined
     const byProject = new Map<string, FeedEvent[]>()
     for (const e of events.filter((x) => x.projectId !== looking)) byProject.set(e.projectId, [...(byProject.get(e.projectId) ?? []), e])
     for (const [project, list] of byProject) {  // one notification per project and batch

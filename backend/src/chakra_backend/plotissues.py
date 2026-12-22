@@ -36,7 +36,7 @@ WORDS = {"critical": "critical", "blocker": "critical", "blocking": "critical", 
          "warning": "medium", "low": "low", "minor": "low", "preference": "preference", "style": "preference", "nit": "preference", "suggestion": "preference"}
 RULE_CLASS = {"unknown-reference": "invalid_reference", "no-order": "missing_knowledge", "no-hook": "missing_knowledge", "no-cause": "missing_knowledge", "domain-empty": "missing_knowledge",
               "cause-cycle": "creative_inconsistency", "effect-before-cause": "creative_inconsistency", "two-places-at-once": "creative_inconsistency", "reveal-before-clue": "creative_inconsistency",
-              "unpaid-setup": "creative_inconsistency", "character-never-acts": "creative_inconsistency", "question-never-answered": "optional_improvement"}
+              "unpaid-setup": "creative_inconsistency", "reveal-without-clue": "creative_inconsistency", "clue-unrevealed": "optional_improvement", "discovered-before-presented": "creative_inconsistency", "reveal-learned-before-clues": "creative_inconsistency", "character-never-acts": "creative_inconsistency", "question-never-answered": "optional_improvement"}
 
 
 def db_of(folder: Path):
