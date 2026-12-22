@@ -163,7 +163,7 @@ def _map(ctx, p, task: dict, stage: str, pull: bool) -> str:
         first = "plot checks" if str(task.get("kind", "")).startswith(("qa", "audit")) else "plot nodes"
         lines.append(f"- To read more, answer with ONLY lines like `NEED: {first}` (nothing else in that answer). Chakra runs them and sends you the answers; then you answer. "
                      "Asked at once: plot versions|nodes [store]|node <id>|near <id> [hops]|checks|compare <a> <b>|ratings [dimension], genre <words>, product <words>, team <words>. "
-                     "Anything else (search, output, analyse...) waits for the owner's approval and the task pauses. The skill \"Plot knowledge guide\" says when to use each.")
+                     "`NEED: run <shell command>`, search, output and analyse wait for the owner's approval and the task pauses. The skill \"Plot knowledge guide\" says when to use each.")
     else:
         lines.append("- The cards below are the knowledge chosen for you; the skill \"Plot knowledge guide\" says what each kind is.")
     return "\n".join(lines)

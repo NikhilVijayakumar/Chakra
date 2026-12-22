@@ -13,7 +13,11 @@ from . import projects, studio, studioprojects
 from .errors import ChakraError
 
 PREFIX = "NEED:"
-MAX_ROUNDS = 3        # command rounds in one run, then the model must answer
+MAX_ROUNDS = 8        # command rounds in one run, then the model must answer
+SHELL_TIMEOUT, SHELL_RUNNING = 120, "run"  # `NEED: run <command>` is a shell command: Chakra runs it, after the owner approves, in the task's folder
+HOW = ("\n\nASKING FOR COMMANDS: you cannot run commands yourself. If you need the output of one, answer with ONLY lines `NEED: ...` and nothing else. "
+       "`NEED: plot nodes` (also genre, product, team) reads this project's knowledge and runs at once. `NEED: run <shell command>` asks the owner, who approves or rejects it; "
+       "Chakra then runs it and sends you the output. Ask for what you need; you will get the answers and can then answer.")
 RESULT_CAP = 6000
 # what runs without asking: reading this project's stores, the genre, product and team knowledge
 DEFAULT_ALLOW = ("plot versions", "plot nodes", "plot node", "plot near", "plot checks", "plot compare", "plot ratings", "genre", "product", "team")
@@ -46,10 +50,14 @@ def _words(command: str) -> list[str]:
 
 def _verb(command: str) -> str:
     w = _words(command)
+    if w[:1] == [SHELL_RUNNING]:
+        return SHELL_RUNNING
     return " ".join(w[:2]) if w[:1] == ["plot"] else (w[0].lower() if w else "")
 
 
 def allowed(ctx, command: str) -> bool:
+    if _verb(command) == SHELL_RUNNING:  # a shell command always asks
+        return False
     row = _db(ctx).execute("SELECT revoked FROM command_allow WHERE verb=?", (_verb(command),)).fetchone()
     return bool(row) and not row["revoked"]
 
@@ -61,10 +69,38 @@ def execute(ctx, project_id: str, task_id: str, command: str) -> str:
     w = _words(command)
     if not w:
         return "(empty command)"
+    if w[0] == SHELL_RUNNING:
+        return _shell(ctx, project_id, task_id, " ".join(w[1:]))
     try:
         return ask.run(ctx, {"verb": w[0].lower(), "args": w[1:], "projectId": project_id, "taskId": task_id})["text"][:RESULT_CAP]
     except ChakraError as e:
         return f"(error: {e.message})"
+
+
+def _shell(ctx, project_id: str, task_id: str, text: str) -> str:
+    """An approved shell command, run once in the folder of the task's repository (a knowledge task that has one) or its scratch folder; output capped, no input, a time limit."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    from . import knowflow
+
+    if not text.strip():
+        return "(empty command)"
+    work = Path(tempfile.gettempdir()) / "chakra-harness" / f"{project_id}-{task_id}"
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        cwd = knowflow.repo_for_task(ctx, task_id) or str(work)
+    except Exception:
+        cwd = str(work)
+    try:
+        done = subprocess.run(text, shell=True, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=SHELL_TIMEOUT, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return f"(stopped: it did not finish in {SHELL_TIMEOUT}s)"
+    except OSError as e:
+        return f"(could not start: {e})"
+    out = (done.stdout + (f"\n[stderr]\n{done.stderr}" if done.stderr.strip() else "")).strip()
+    return f"(exit {done.returncode}, in {cwd})\n{out}"[:RESULT_CAP]
 
 
 def serve(ctx, p, task: dict, commands: list[str]) -> tuple[str, list[str]]:
@@ -122,7 +158,10 @@ def track(ctx, project_id: str) -> None:
 
 
 def _tell(ctx, rid: int, p, task: dict, command: str) -> None:
-    text = f"{p.row['name']} ({p.id}): {task['title']} wants to run\nchakra ask {' '.join(_words(command))}\nIt is not on the allow-list. Approve it once, or reject it."
+    w = _words(command)
+    shell = w[:1] == [SHELL_RUNNING]
+    text = (f"{p.row['name']} ({p.id}): {task['title']} wants to run this on your computer:\n{' '.join(w[1:])}" if shell
+            else f"{p.row['name']} ({p.id}): {task['title']} wants to ask\nchakra ask {' '.join(w)}") + "\nIt is not on the allow-list. Approve it once, or reject it."
     try:
         from . import dhi  # here: dhi reaches lmstudio, which imports this module
 

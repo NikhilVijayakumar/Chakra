@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, audittrail, commandapproval, plotsettings, ctxwatch, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, audittrail, commandapproval, ctxwatch, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -249,10 +249,10 @@ def run_task(ctx, req: dict) -> dict:
     fmt = _json_schema(brief["schema"])
     structured = bool(fmt) and rt == RUNTIME  # the local server forces the answer into the schema: the notes need a field in it
     brief["user"] += promptnotes.request(structured)
-    asks = bool(plotsettings.get(ctx, p.id)) and not session_run and not structured  # (a structured answer is forced into its schema: it cannot ask)
+    asks = not session_run and not structured  # any task may ask, except one whose answer is forced into a schema
     # an agile plot task may ask for commands (commandapproval)
     if asks:
-        brief["user"] += commandapproval.earlier(ctx, p, task)
+        brief["user"] += commandapproval.HOW + commandapproval.earlier(ctx, p, task)
     chat = [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["user"]}]
     attempts = int(task.get("retry_max") or 2) + 1 + (commandapproval.MAX_ROUNDS if asks else 0)  # a round of commands is not a failed attempt
     rounds, served = 0, ""
