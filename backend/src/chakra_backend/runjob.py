@@ -162,13 +162,18 @@ def status(ctx, req: dict) -> dict:
 
 
 def stop(ctx, req: dict) -> dict:
-    """`{projectId}`: ask the run to stop after the task it is on; the model call in flight is allowed to finish."""
+    """`{projectId, now?}`: ask the run to stop after the task it is on (the model call in flight is allowed to finish). With `now` the worker is ended at once: the run is recorded as stopped
+    (no notice), and the task it was on stays `doing`, so it runs again the next time."""
     studio._owner(ctx, req)
     p = studioprojects._p(ctx, req, manager=True)
-    r = _db(ctx).execute("SELECT id FROM run_job WHERE project_id=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", (p.id,)).fetchone()
+    r = _db(ctx).execute("SELECT id, worker_pid FROM run_job WHERE project_id=? AND status IN ('queued','running') ORDER BY id DESC LIMIT 1", (p.id,)).fetchone()
     if r:
         _set(ctx, r["id"], stop=1)
-    return {"stopping": bool(r)}
+        if req.get("now"):
+            _set(ctx, r["id"], status="stopped", error="Stopped by the owner.", ended_at=time.time(), notified=1)  # written first: the watcher then calls it neither lost nor tells anyone
+            if r["worker_pid"]:
+                _end(r["worker_pid"])
+    return {"stopping": bool(r), "now": bool(r) and bool(req.get("now"))}
 
 
 COMMANDS = {("studio", "run-job-start"): start, ("studio", "run-job-status"): status, ("studio", "run-job-stop"): stop}
