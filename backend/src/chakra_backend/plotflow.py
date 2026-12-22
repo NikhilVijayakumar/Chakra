@@ -117,10 +117,11 @@ def scored_brainstorm(ctx, p, base: dict, genre: str, brief: str) -> None:
     stages = ", ".join(n for _, n in kickoff._stages(ctx, p))
     about = "\n".join(x for x in (f"Project: {p.row['name']}. Genre: {genre}.", brief, f"The product is made in these stages: {stages}.") if x)
     key, label = "brainstorm", "Brainstorm the idea"
+    first = (kickoff._stages(ctx, p) or [("", "")])[0][0]  # shown in the first stage on the board, as the plan and QA tasks are shown in theirs
     owner, manager = who["owner"], who["manager"]
 
     def add(title: str, kind: str, e: dict, objective: str, after: list[str], **extra) -> str:
-        record = {"title": f"{title}: {label}"[:200], "kind": kind, "plan_for": f"{kickoff.PREFIX}{key}:{p.id}", "assignee_id": e["id"], "role_id": e["project_role_id"],
+        record = {"title": f"{title}: {label}"[:200], "kind": kind, "plan_for": f"{kickoff.PREFIX}{key}:{p.id}", "stage": first, "assignee_id": e["id"], "role_id": e["project_role_id"],
                   "objective": objective, "inputs": about[:studioprojects.MAX_FIELD], "depends_on": after, "retry_max": "2", **extra}
         return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
 
@@ -235,9 +236,10 @@ def intake_round(ctx, p, base: dict, genre: str, brief: str, seen: dict) -> None
     about = (f"Project: {p.row['name']}. Genre: {genre}.\nWhat the owner handed over ({seen['words']} words). Code found, by its headings and labels:\n{parts}\n"
              f"A plot summary heading: {'yes' if seen['summary'] else 'no'}. Headings of chapters, scenes, beats or events: {seen['detail']}.\n\nTHE OWNER'S TEXT:\n{brief}")
     key, label = "intake", "Read what the owner gave"
+    first = (kickoff._stages(ctx, p) or [("", "")])[0][0]  # shown in the first stage on the board, as the plan and QA tasks are shown in theirs
 
     def add(title: str, kind: str, e: dict, objective: str, after: list[str], **extra) -> str:
-        record = {"title": f"{title}: {label}"[:200], "kind": kind, "plan_for": f"{kickoff.PREFIX}{key}:{p.id}", "assignee_id": e["id"], "role_id": e["project_role_id"],
+        record = {"title": f"{title}: {label}"[:200], "kind": kind, "plan_for": f"{kickoff.PREFIX}{key}:{p.id}", "stage": first, "assignee_id": e["id"], "role_id": e["project_role_id"],
                   "objective": objective, "inputs": about[:studioprojects.MAX_FIELD], "depends_on": after, "retry_max": "2", **extra}
         return studioprojects.task_add(ctx, base | {"record": record})["task"]["id"]
 
