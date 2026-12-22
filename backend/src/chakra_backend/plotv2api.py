@@ -6,7 +6,7 @@ import json
 from . import plotask2, plotdomains, plotgraph, plotissues, plotpatch, plotsettings, plottemplates, records, studio, studioprojects, vfs
 from .errors import ChakraError
 
-SETTABLE = {"v2": bool, "auditStages": list, "fullAnalysisStages": list, "correctSeverities": list, "lookupRounds": int, "skipStages": list, "semanticStages": list, "semanticCompare": str}
+SETTABLE = {"v2": bool, "auditStages": list, "fullAnalysisStages": list, "correctSeverities": list, "lookupRounds": int, "skipStages": list, "semanticStages": list, "enrichStages": list, "semanticCompare": str}
 KIND = (("Analysis · ", "analysis"), ("Correction ", "correction"), ("Sprint ", "work"))
 
 

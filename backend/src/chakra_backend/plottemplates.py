@@ -6,6 +6,7 @@ The parser reads a stage's output by its contract with plain code (no model) and
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import time
@@ -16,10 +17,11 @@ from . import plotstores, records, studio, vfs
 from .errors import ChakraError
 
 FIELD_STATES = ("required", "conditional", "optional", "deferred")
-FIELD_TYPES = ("text", "number", "enum", "ref", "reflist", "list")
+FIELD_TYPES = ("text", "number", "enum", "ref", "reflist", "list", "weights")  # weights: `name 3; other 1`, each name an intent and each value 0-3 (how much it shows)
 FACT_STATUS = ("planned", "established", "unknown", "proposed", "disputed", "withheld", "superseded")
 PIN = "projects/{id}/plot-template-pin.json"
-LABEL = re.compile(r"^(theme|subgenre|character|protagonist|villain|place|setting|event|chapter|sequence|beat)\s*:\s*", re.I)
+WEIGHT = re.compile(r"^(.+?)\s*[:=]?\s*([0-3])$")
+LABEL = re.compile(r"^(theme|subgenre|genre|character|protagonist|villain|place|setting|event|chapter|sequence|beat)\s*:\s*", re.I)
 
 
 def _f(state="optional", type_="text", **kw) -> dict:
@@ -63,6 +65,42 @@ DEFAULT_BUNDLE = {
                         "reveal": _f("optional"), "clue": _f("optional"), "hook": _f("optional"), "status": _f("optional", "enum", values=list(FACT_STATUS))}}],
             "roles": ["Events Lead"], "limits": {"maxChars": 60000}, "acceptance": ["every event has a cause or is marked as a start"]}},
 }
+
+
+def _num(lo: int, hi: int, state: str = "required") -> dict:
+    return _f(state, "number", min=lo, max=hi)
+
+
+def _layered() -> dict:
+    """The default bundle with every knowledge store described at every layer (spec `plot-v2-layered-knowledge`): the main genre, subgenres and themes carry an emphasis 0-3 at each layer; emotion, pace and tension are declared 1-5
+    per chapter and event; technology, crime facts, beliefs and relationship changes are linked from the events that use them. Projects name a bundle when they pin one; this one is chosen, it is not made the default."""
+    b = copy.deepcopy(DEFAULT_BUNDLE)
+    b["bundle"] = "layered"
+    b["refSyntax"] |= {"technology": r"^[A-Za-z][\w .'-]{1,60}$", "crime": r"^[A-Za-z][\w .'-]{1,80}$", "relationship": r"^[A-Za-z][\w .'-]{1,80}$"}
+    carries = _f("required", "weights", ref="intent")
+    st = b["stages"]
+    core = st["Core idea"]["sections"]
+    core.insert(next(i for i, s in enumerate(core) if s["id"] == "subgenre") + 1, {"id": "genre", "heading": "genre", "kind": "genre", "store": "intent", "cardinality": "1..1", "fields": {"statement": _f("optional")}})
+    core.append({"id": "psychology", "heading": "psychology", "kind": "mind", "store": "psychological", "cardinality": "0..n", "fields": {"holder": _f("optional", "ref", ref="character"), "wound": _f("optional"), "lie": _f("optional")}})
+    world = st["Bible"]["sections"]
+    next(s for s in world if s["id"] == "setting")["fields"]["constraint"] = _f("optional")
+    next(s for s in world if s["id"] == "character")["fields"]["knows"] = _f("optional", "reflist", ref="crime")
+    next(s for s in world if s["id"] == "relationship")["fields"]["state"] = _f("optional")
+    world += [{"id": "crime", "heading": "crime", "kind": "crime", "store": "crime", "cardinality": "0..n", "fields": {"detail": _f("required"), "culprit": _f("optional", "ref", ref="character")}},
+              {"id": "technology", "heading": "technology", "kind": "term", "store": "technology", "cardinality": "0..n", "fields": {"capability": _f("required"), "limit": _f("optional")}},
+              {"id": "belief", "heading": "belief", "kind": "mind", "store": "psychological", "cardinality": "0..n", "fields": {"holder": _f("required", "ref", ref="character"), "belief": _f("required")}}]
+    seq = st["Plot structure"]["sections"][0]["fields"]
+    seq |= {"setting": _f("optional", "ref", ref="setting"), "arc": _f("optional", "reflist", ref="character"), "arc stage": _f("optional"), "intensity": _num(1, 5, "optional"), "carries": carries}
+    chap = st["Chapters"]["sections"][0]["fields"]
+    chap |= {"setting": _f("optional", "ref", ref="setting"), "emotion": _f("required"), "emotion level": _num(1, 5), "intensity": _num(1, 5), "tension": _num(1, 5), "carries": carries, "state": _f("optional")}
+    ev = st["Events"]["sections"][0]["fields"]
+    ev |= {"emotion": _f("optional"), "emotion level": _num(1, 5), "intensity": _num(1, 5), "carries": carries, "uses": _f("optional", "reflist", ref="technology"),
+           "evidences": _f("optional", "reflist", ref="crime"), "learns": _f("optional", "reflist", ref="crime"), "interacts": _f("optional", "ref", ref="relationship"), "changes": _f("optional", "reflist", ref="relationship")}
+    st["Chapters"]["acceptance"] = [*st["Chapters"].get("acceptance", []), "every chapter declares emotion, intensity, tension and what it carries"]
+    st["Events"]["acceptance"] = [*st["Events"].get("acceptance", []), "every event declares emotion level, intensity and what it carries"]
+    return b
+
+
 # genre overlays: domains that do not apply to the genre (not applicable, not missing); the first genre is built, the others are described
 OVERLAYS = {"Psychological thriller": {"notApplicable": []}, "Romantic drama": {"notApplicable": ["crime"]}, "Romantic thriller": {"notApplicable": []}, "Action-crime thriller": {"notApplicable": []}}
 
@@ -105,7 +143,9 @@ def validate_contract(c: dict) -> list[dict]:
                     bad(f"{at}.fields.{fname}", f"type must be one of {', '.join(FIELD_TYPES)}")
                 if f.get("type") == "enum" and not f.get("values"):
                     bad(f"{at}.fields.{fname}", "an enum needs `values`")
-                if f.get("type") in ("ref", "reflist") and f.get("ref") not in (c.get("refSyntax") or {}):
+                if f.get("type") == "number" and any(k in f and not isinstance(f[k], int) for k in ("min", "max")):
+                    bad(f"{at}.fields.{fname}", "`min` and `max` are whole numbers")
+                if f.get("type") in ("ref", "reflist", "weights") and f.get("ref") not in (c.get("refSyntax") or {}):
                     bad(f"{at}.fields.{fname}", f"ref kind '{f.get('ref')}' has no pattern in refSyntax")
                 if f.get("state") == "conditional" and not f.get("when"):
                     bad(f"{at}.fields.{fname}", "a conditional field needs `when` (field=value|value)")
@@ -154,6 +194,16 @@ def parse_stage(text: str, template: dict, ref_syntax: dict[str, str]) -> dict:
             raw = fields.get(fname) or "; ".join(e["items"].get(fname, []))
             if f["type"] == "number" and not re.fullmatch(r"\d+", raw.strip()):
                 errors.append({**where, "field": fname, "value": raw, "message": f"{fname} must be a whole number"})
+            elif f["type"] == "number" and not int(f.get("min", 0)) <= int(raw.strip()) <= int(f.get("max", 10**9)):
+                errors.append({**where, "field": fname, "value": raw, "message": f"{fname} must be from {f.get('min', 0)} to {f.get('max', 'any')}"})
+            elif f["type"] == "weights":
+                pat = ref_syntax.get(f["ref"], "")
+                for part in [x.strip() for x in re.split(r"[;,]", raw) if x.strip()]:
+                    m = WEIGHT.match(part)
+                    if not m:
+                        errors.append({**where, "field": fname, "value": part, "message": f"'{part}' must be a name and a value from 0 to 3, like 'Trust 2'"})
+                    elif pat and not re.fullmatch(pat, m[1]):
+                        errors.append({**where, "field": fname, "value": part, "message": f"'{m[1]}' is not a valid {f['ref']} reference"})
             elif f["type"] == "enum" and raw.strip().lower() not in [v.lower() for v in f["values"]]:
                 errors.append({**where, "field": fname, "value": raw, "message": f"{fname} must be one of {', '.join(f['values'])}"})
             elif f["type"] in ("ref", "reflist"):
@@ -199,6 +249,8 @@ def ensure_default(ctx) -> None:
     """The default bundle is made the first time anything reads templates; after that it is the owner's to change or replace."""
     if not _file(ctx, "default").is_file():
         save(ctx, {**DEFAULT_BUNDLE}, by="system", note="made by the build")
+    if not _file(ctx, "layered").is_file():
+        save(ctx, _layered(), by="system", note="every store at every layer; choose it on a project to use it")
 
 
 def save(ctx, bundle: dict, by: str = "cli", note: str = "") -> dict:

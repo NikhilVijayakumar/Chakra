@@ -21,7 +21,7 @@ STAGE_ORDER = ("Core idea", "Bible", "Plot structure", "Chapters", "Events")
 # what a theme, subgenre, protagonist or villain should be linked to by the end of each stage: node kinds
 EXPECT = {"Core idea": (), "Bible": ("character",), "Plot structure": ("character", "sequence", "beat"), "Chapters": ("character", "sequence", "beat", "chapter"),
           "Events": ("character", "sequence", "beat", "chapter", "event")}
-SERVING = {"DEVELOPS", "EMBODIES", "SETS_UP", "PAYS_OFF", "PARTICIPATES_IN", "MENTIONS", "BELONGS_TO"}
+SERVING = {"DEVELOPS", "EMBODIES", "SETS_UP", "PAYS_OFF", "PARTICIPATES_IN", "MENTIONS", "BELONGS_TO", "CARRIES"}
 
 
 def domain(g: nx.MultiDiGraph, name: str, not_applicable: tuple[str, ...] = ()) -> dict:
@@ -78,7 +78,7 @@ def intent(g: nx.MultiDiGraph, stage: str) -> dict:
     items = []
     for i, a in g.nodes(data=True):
         role = a["fields"].get("role", "").strip().lower()
-        if a["kind"] in ("theme", "subgenre") or (a["kind"] == "character" and role in ("protagonist", "villain")):
+        if a["kind"] in ("theme", "subgenre", "genre") or (a["kind"] == "character" and role in ("protagonist", "villain")):
             near = {n for n in [*g.predecessors(i), *g.successors(i)] if any(e["rel"] in SERVING for e in [*(g.get_edge_data(n, i) or {}).values(), *(g.get_edge_data(i, n) or {}).values()])}
             links: dict[str, int] = {}
             for n in near:
