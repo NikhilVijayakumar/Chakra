@@ -175,9 +175,9 @@ def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
     t0 = time.monotonic()
     from . import knowgraphaudit, knowlegacy  # here, not at the top: they need what this module's importers load first
 
-    from . import plotrank
+    from . import plotrank, plotv2
 
-    code_steps = {**plotrank.CODE, "knowledge_write": knowflow.write_report, "knowledge_migrate": knowlegacy.report, **knowgraphaudit.CODE, **researchsteps.CODE}
+    code_steps = {**plotrank.CODE, **plotv2.CODE, "knowledge_write": knowflow.write_report, "knowledge_migrate": knowlegacy.report, **knowgraphaudit.CODE, **researchsteps.CODE}
     if task.get("kind") in researchsteps.CODE:  # a research step reads with the harness and model this run was started with
         me = me | {"_run": {k: req.get(k) for k in ("harness", "model", "baseUrl")}}
     write = task.get("kind") in code_steps  # a code step of a knowledge story (the nodes added to the graph, an audit's analysis, fix or close), done as this task, by this employee

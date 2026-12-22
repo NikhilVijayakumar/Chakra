@@ -261,7 +261,12 @@ def _sprints(ctx, p, base: dict) -> None:
     start = date.today()
     previous: list[str] = []  # what the sprint before leaves behind: this one waits for it
     n = 0
+    from . import plotv2
+
+    first = True
     for sid, stage in _stages(ctx, p):
+        if stage in plotv2.skipped(ctx, p.id):  # v2 starts at Core idea: a skipped stage's tasks are in no sprint and never run
+            continue
         milestones = [m for m in p.rows("Milestones") if m["name"].split(":", 1)[0] == stage]
         tasks = [t for t in planning._tasks(p) if t.get("stage") == sid and t.get("kind", "") not in (*planning.KINDS, "consult_up")]
         order = {m["id"]: i for i, m in enumerate(milestones)}
@@ -287,6 +292,9 @@ def _sprints(ctx, p, base: dict) -> None:
                 planned, departments = [], []  # no team plan either
             elif (plotsettings.get(ctx, p.id) or {}).get("v2"):  # v2: the stage's structure is made by code, no model plan
                 planned, departments = [], []
+                if first:
+                    plotv2.seed_idea(ctx, p, mine)
+                first = False
             elif plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
                 added, gate = plotflow.stage_plan(ctx, p, base, sid, stage, mine, previous, brief)
                 for t in mine:
