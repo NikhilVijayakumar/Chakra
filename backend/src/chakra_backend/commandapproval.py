@@ -16,7 +16,7 @@ PREFIX = "NEED:"
 MAX_ROUNDS = 8        # command rounds in one run, then the model must answer
 SHELL_TIMEOUT, SHELL_RUNNING = 120, "run"  # `NEED: run <command>` is a shell command: Chakra runs it, after the owner approves, in the task's folder
 HOW = ("\n\nASKING FOR COMMANDS: you cannot run commands yourself. If you need the output of one, answer with ONLY lines `NEED: ...` and nothing else. "
-       "`NEED: plot nodes` (also genre, product, team) reads this project's knowledge and runs at once. `NEED: run <shell command>` asks the owner, who approves or rejects it; "
+       "`NEED: plot nodes` (also genre, product, team, search, output, help: whatever `chakra ask` offers) reads this project and runs at once. `NEED: run <shell command>` runs outside Chakra, so it asks the owner, who approves or rejects it; "
        "Chakra then runs it and sends you the output. Ask for what you need; you will get the answers and can then answer.")
 RESULT_CAP = 6000
 # what runs without asking: reading this project's stores, the genre, product and team knowledge
@@ -56,10 +56,12 @@ def _verb(command: str) -> str:
 
 
 def allowed(ctx, command: str) -> bool:
-    if _verb(command) == SHELL_RUNNING:  # a shell command always asks
+    """Runs at once: every `chakra ask` question (it only reads, and ask.run keeps to the employee's own tools), unless the owner revoked its word.
+    Only a shell command, which runs outside Chakra, asks the owner."""
+    if _verb(command) == SHELL_RUNNING:
         return False
     row = _db(ctx).execute("SELECT revoked FROM command_allow WHERE verb=?", (_verb(command),)).fetchone()
-    return bool(row) and not row["revoked"]
+    return not (row and row["revoked"])
 
 
 def execute(ctx, project_id: str, task_id: str, command: str) -> str:
