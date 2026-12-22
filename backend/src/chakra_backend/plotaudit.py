@@ -60,6 +60,12 @@ def _leftovers(ctx, p, stage: str, rnd: dict, data: dict) -> None:
 
 def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
     cfg = plotsettings.get(ctx, p.id)
+    if cfg and cfg.get("v2"):  # the v2 flow: corrections in a sprint of their own (plotv2.py); a sprint it does not handle goes on below
+        from . import plotv2
+
+        done = plotv2.after(ctx, req, p, sprint)
+        if done[0]:
+            return done
     if not cfg or not cfg.get("auditPerStage") or not any(s["name"] == "Planning" for s in p.rows("Sprints")):
         return False, None
     if any(t["status"] != "done" for t in p.rows("Backlog") if t.get("sprint_id") == sprint["id"]):

@@ -28,6 +28,7 @@ DEFAULTS = {
     "brainstorm": False,  # the Pitch stage makes the idea; True adds the scored brainstorm of the whole team before the first stage
     "carryLeftovers": True,  # after the last round the open gaps go into the stage output and the work goes on
     "auditPerStage": True,
+    "v2": False,  # the v2 workflow (plotv2.py): corrections in their own sprint, no forced pass, no model stage plan; off keeps the legacy flow exactly
 }
 
 
