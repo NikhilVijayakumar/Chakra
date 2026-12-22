@@ -23,10 +23,12 @@ def _call(ctx, *args: str, req: dict) -> dict:
     cli = Path((ctx.settings.get("naradasutra_cli") or os.environ.get("NARADASUTRA_CLI") or (row["cli_path"] or row["bundled_cli"] if row else "")) or ".")
     if not cli.is_absolute() or not cli.is_file():
         raise ChakraError("runtime_error", "Set the NaradaSutra executable in the app registry (or CHAKRA_NARADASUTRA_CLI) so Chakra can record the decision.")
-    root = db.execute("SELECT path FROM data_root WHERE id=1").fetchone()
+    from . import settings
+
+    root = settings.data_root_env() or (db.execute("SELECT path FROM data_root WHERE id=1").fetchone() or {"path": ""})["path"]
     env = os.environ.copy()
-    if root and root["path"] and not env.get("NARADASUTRA_HOME"):
-        env["CHAKRA_COMMON_DATA"] = root["path"]
+    if root and not env.get("NARADASUTRA_HOME"):
+        env["CHAKRA_COMMON_DATA"] = root
     try:
         out = subprocess.run([str(cli), *args], input=json.dumps(req), capture_output=True, encoding="utf-8", errors="replace", env=env, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:

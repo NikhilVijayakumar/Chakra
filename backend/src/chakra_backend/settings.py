@@ -28,9 +28,15 @@ def load_env() -> None:
         k, v = k.strip(), v.strip().strip("\"'")
         if not sep or not k.startswith("CHAKRA_") or k in os.environ:
             continue
-        if (k.endswith("_PATH") or k == "CHAKRA_HOME") and v and not Path(v).is_absolute() and not _foreign_abs(v):
+        if (k.endswith("_PATH") or k in ("CHAKRA_HOME", "CHAKRA_DATA_ROOT")) and v and not Path(v).is_absolute() and not _foreign_abs(v):
             v = str((path.parent / v).resolve())
         os.environ[k] = v
+
+
+def data_root_env() -> str:
+    """The one data folder of every app (people, employees, products, Jnanasagara), from CHAKRA_DATA_ROOT in the .env or the environment; empty when it is not set. It is never written into a build."""
+    v = os.environ.get("CHAKRA_DATA_ROOT", "").strip()
+    return v if v and not _foreign_abs(v) else ""
 
 
 def data_dir() -> Path:

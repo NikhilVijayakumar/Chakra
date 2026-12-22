@@ -41,10 +41,13 @@ def _connection(ctx) -> tuple[Path, dict]:
         raise ChakraError("runtime_error", "Set CHAKRA_VANI_CLI to the absolute path of the Vani executable for Karma.")
     env = os.environ.copy()
     if not env.get("VANI_DATA_DIR"):
+        from . import settings
+
         row = db.execute("SELECT path FROM data_root WHERE id=1").fetchone()
-        if not row or not row["path"]:
+        root = settings.data_root_env() or (row["path"] if row else "")
+        if not root:
             raise ChakraError("runtime_error", "Open Vani in Karma to initialize its shared data folder.")
-        env["VANI_DATA_DIR"] = str(Path(row["path"]) / "karma" / "vani")
+        env["VANI_DATA_DIR"] = str(Path(root) / "karma" / "vani")
     return cli, env
 
 
