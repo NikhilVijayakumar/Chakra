@@ -128,6 +128,18 @@ def discard(ctx, pid: str) -> None:
     shutil.rmtree(studio.studio_root(ctx) / "plotstores" / pid.lower(), ignore_errors=True)
 
 
+def project_delete(ctx, req: dict) -> dict:
+    """`{projectId}`: the owner deletes a project of this app, with its tasks, runs, versions and stores. It cannot be undone, so the caller must send `confirm: true`."""
+    studio._owner(ctx, req)
+    row = next((r for r in studio._rows(ctx, "studio_projects") if r["id"] == str(req.get("projectId") or "")), None)
+    if not row:
+        raise ChakraError("not_found", "no such project in this app")
+    if req.get("confirm") is not True:
+        raise ChakraError("validation_failed", f"deleting {row['name']} ({row['id']}) cannot be undone: send confirm true")
+    discard(ctx, row["id"])
+    return {"deleted": row["id"], "name": row["name"]}
+
+
 def project_create(ctx, req: dict) -> dict:
     actor = studio._owner(ctx, req)
     name = studio._t(req, "name", required=True, limit=80)
@@ -498,7 +510,7 @@ def artifact_list(ctx, req: dict) -> dict:
 
 
 COMMANDS = {
-    ("studio", "project-create"): project_create, ("studio", "project-prepare"): project_prepare, ("studio", "project-show"): project_show,
+    ("studio", "project-create"): project_create, ("studio", "project-delete"): project_delete, ("studio", "project-prepare"): project_prepare, ("studio", "project-show"): project_show,
     ("studio", "project-list"): project_list, ("studio", "project-update"): _via(projects.update), ("studio", "project-sync"): project_sync,
     ("studio", "sprint-list"): _via(projects.sprints), ("studio", "sprint-create"): _via(projects.sprint_create), ("studio", "sprint-update"): _via(projects.sprint_update),
     ("studio", "sprint-start"): _via(projects.sprint_start), ("studio", "sprint-close"): _via(projects.sprint_close),
