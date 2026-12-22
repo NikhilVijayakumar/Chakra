@@ -14,10 +14,11 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
-from . import modellist
+from . import modellist, runbeat
 from .errors import ChakraError
 
 HARNESSES = ("opencode", "agy", "claude", "codex")
@@ -143,6 +144,49 @@ def command(harness: str, model: str, work: Path, prompt: str, web: bool = False
 PARSERS = {"claude": parse_claude, "codex": parse_codex, "agy": parse_agy, "opencode": parse_opencode}
 
 
+def _kill(proc: subprocess.Popen) -> None:
+    """End the harness and the programs it started (on Windows `kill` alone leaves its children running)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
+    else:
+        proc.kill()
+
+
+def _run(cmd: list[str], stdin: str | None, work: Path, timeout: float, env: dict | None) -> subprocess.CompletedProcess:
+    """`subprocess.run` with captured text output and a timeout, but the output is read as it arrives: every line the harness prints says it is
+    still working (`runbeat.touch`), which a background run needs to tell a long task from a stuck one. The result and the timeout are the same."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            encoding="utf-8", errors="replace", cwd=work, **({"env": env} if env else {}))
+    out: list[str] = []
+    err: list[str] = []
+
+    def drain(stream, into: list[str], beat: bool) -> None:
+        for line in stream:
+            into.append(line)
+            if beat:
+                runbeat.touch()
+
+    readers = [threading.Thread(target=drain, args=(proc.stdout, out, True), daemon=True), threading.Thread(target=drain, args=(proc.stderr, err, False), daemon=True)]
+    for r in readers:
+        r.start()
+    if stdin is not None:
+        try:
+            proc.stdin.write(stdin)
+            proc.stdin.close()
+        except OSError:  # it ended before it read everything: its exit code and output say why
+            pass
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill(proc)
+        proc.wait()
+        raise subprocess.TimeoutExpired(cmd, timeout) from None
+    finally:
+        for r in readers:
+            r.join(10)
+    return subprocess.CompletedProcess(cmd, proc.returncode, "".join(out), "".join(err))
+
+
 def background() -> bool:
     """True inside the background service, which may run no model (services.py)."""
     return os.environ.get("CHAKRA_NO_LLM") == "1"
@@ -161,7 +205,7 @@ def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, w
         env = os.environ | env | {"PATH": os.pathsep.join((str(here), str(here / "Scripts"), os.environ.get("PATH", "")))}
     t0 = time.monotonic()
     try:
-        done = subprocess.run(cmd, input=stdin, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, timeout=timeout, stdin=None if stdin is not None else subprocess.DEVNULL, **({"env": env} if env else {}))
+        done = _run(cmd, stdin, work, timeout, env)
     except subprocess.TimeoutExpired as e:
         raise ChakraError("runtime_error", f"{harness} did not finish in {timeout:.0f}s") from e
     except OSError as e:
