@@ -262,7 +262,7 @@ def run_task(ctx, req: dict) -> dict:
     if asks:
         brief["user"] += commandapproval.HOW + commandapproval.earlier(ctx, p, task)
     chat = [{"role": "system", "content": brief["system"]}, {"role": "user", "content": brief["user"]}]
-    attempts = int(task.get("retry_max") or 2) + 1 + (commandapproval.MAX_ROUNDS if asks else 0)  # a round of commands is not a failed attempt
+    attempts = int(task.get("retry_max") or 2) + 1 + (commandapproval.rounds(ctx, p) if asks else 0)  # a round of commands is not a failed attempt
     rounds, served = 0, ""
     tokens, started, answer, findings, used = 0, time.monotonic(), "", [], model
     began = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -319,7 +319,7 @@ def run_task(ctx, req: dict) -> dict:
             notes = {} if private else said or notes
             answer = redact(answer)
             deviated = not session_run and answer.lstrip().startswith(planning.DEVIATION)
-            wants = commandapproval.parse(answer) if asks and rounds < commandapproval.MAX_ROUNDS else []
+            wants = commandapproval.parse(answer) if asks and rounds < commandapproval.rounds(ctx, p) else []
             if wants:  # the model asked for commands instead of answering: Chakra runs the allowed ones, the rest wait for the owner
                 rounds += 1
                 got, waiting = commandapproval.serve(ctx, p, task, wants)

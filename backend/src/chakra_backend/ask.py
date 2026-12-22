@@ -24,7 +24,9 @@ def _help(ctx, p, task, role, rs, by) -> str:
     lines += ["  search <text>: find tasks and outputs of this project by name", "  output <task id> [chars]: read one earlier output (first 3000 characters by default)"]
     lines += [f"  analyse {g}: structure checks of the whole company ({g})" for g in rs["analyses"]]
     if plotsettings.get(ctx, p.id):
-        lines += plotask.help_lines()
+        from . import plotask2
+
+        lines += plotask.help_lines(plotask2.is_v2(ctx, p))
     lines += ["  help: this list"]
     return "\n".join(lines)
 
@@ -80,7 +82,7 @@ def run(ctx, req: dict) -> dict:
             raise ChakraError("forbidden", "that analysis is not part of your tools: `chakra ask help` lists what you may ask")
         text = _analyse(sctx, p, group)
     elif verb in plotask.VERBS and plotsettings.get(sctx, p.id):
-        text = plotask.run(sctx, p, task, verb, args)
+        text = plotask.run(sctx, p, task, verb, args, role["name"] if role else "")
     elif verb in rs["tools"] and verb in by:
         text = tools.run(sctx, p, by[verb], task) or "nothing to report"
     else:

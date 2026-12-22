@@ -241,7 +241,12 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
         if key in plotflow.SKILLS and plotsettings.get(ctx, p.id):
             title, text = plotflow.SKILLS[key]
             skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, key)) or text).strip(), key])
-    if plotsettings.get(ctx, p.id):  # the guide to the project's knowledge, for a role or template it was not added to
+    if (plotsettings.get(ctx, p.id) or {}).get("v2"):  # a v2 project: the skills of this step only; the legacy guide describes verbs it does not have
+        from . import plotguide, plotskills
+
+        skill_texts[:] = [s for s in skill_texts if s[0] != plotguide.NAME]
+        skill_texts.extend(plotskills.for_task(ctx, p, task))
+    elif plotsettings.get(ctx, p.id):  # the guide to the project's knowledge, for a role or template it was not added to
         from . import plotguide
 
         if not any(s[0] == plotguide.NAME for s in skill_texts):
@@ -301,6 +306,9 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
         if kpack:
             out += f"\n# Knowledge pack\n{kpack}\n"
             sections["user"].append(["Knowledge pack", len(kpack)])
+            from . import plotevidence
+
+            sections["user"].extend([f"  part: {n}", c] for n, c in plotevidence.LAST.pop(str(task.get("id", "")), []))  # v2: the size of each part of the evidence
         if lookup:
             out += f"\n# Looking things up\n{lookup}\n"
             sections["user"].append(["Looking things up", len(lookup)])

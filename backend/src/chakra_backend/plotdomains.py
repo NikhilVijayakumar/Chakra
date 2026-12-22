@@ -14,6 +14,7 @@ from . import plotgraph, plottemplates, records
 
 STORE_DOMAINS = {"plot": "plot", "character": "character", "setting": "setting", "crime": "crime", "relationship": "relationship", "technology": "technology", "psychology": "psychological",
                  "emotion": "emotion", "pacing": "pacing"}
+STORE_DOMAINS_INV = {v: k for k, v in STORE_DOMAINS.items()}
 DERIVED = ("timeline", "suspense")
 DOMAINS = (*STORE_DOMAINS, *DERIVED)
 STAGE_ORDER = ("Core idea", "Bible", "Plot structure", "Chapters", "Events")

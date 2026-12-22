@@ -250,3 +250,11 @@ def revoke(ctx, req: dict) -> dict:
 
 
 COMMANDS = {("studio", "command-list"): listing, ("studio", "command-decide"): decide, ("studio", "command-revoke"): revoke}
+
+
+def rounds(ctx, p) -> int:
+    """How many rounds of lookups a task may take: a v2 project keeps to 2 (settings `lookupRounds`), a legacy one to `MAX_ROUNDS`."""
+    from . import plotsettings
+
+    cfg = plotsettings.get(ctx, p.id) or {}
+    return int(cfg.get("lookupRounds", 2)) if cfg.get("v2") else MAX_ROUNDS
