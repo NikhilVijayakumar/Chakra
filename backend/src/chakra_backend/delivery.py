@@ -293,7 +293,8 @@ def sprint_run(ctx, req: dict) -> dict:
     ran, waiting, failed, stopped = [], {}, {}, ""
     tried = set(studio._ids(req, "skip")) if req.get("skip") else set()
     task_ids = set(studio._ids(req, "taskIds")) if "taskIds" in req else None
-    while len(ran) < limit and not stopped:
+    beat, halt = req.get("_beat"), req.get("_stop")  # a background run (runjob) watches the loop and may ask it to stop
+    while len(ran) < limit and not stopped and not (halt and halt()):
         tasks = _tasks(p)
         ready = [t for t in sorted(p.rows("Backlog"), key=planning._number)
                  if t.get("sprint_id") == sprint["id"] and (t["status"] in ("todo", "doing") or (t["status"] == "blocked" and t.get("blocker_kind") == "ai_unavailable"))  # the AI could not work (limit, no internet, client down): try again on the next run
@@ -317,6 +318,8 @@ def sprint_run(ctx, req: dict) -> dict:
             except ChakraError as e:  # no Dharma project of that name yet: it still waits for a person
                 waiting[task["id"]] = f"{task['title']}: needs you ({e.message})"
             continue
+        if beat:
+            beat(f"{task['id']} {task['title']}")
         harness, model = choose(task, cfg, history)
         used, want = _used(p, sprint["id"]), _expected(task, harness, history) or {}
         stopped = next((k for k in LIMITS if k in cfg and (used[k] >= cfg[k] or used[k] + (want.get(k) or 0) > cfg[k])), "")
