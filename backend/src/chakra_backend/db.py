@@ -39,6 +39,9 @@ CREATE TRIGGER project_rows_notice AFTER INSERT ON project_rows WHEN NEW.tab='Ba
     INSERT INTO notice (project_id, task_id, event, created_at)
         SELECT NEW.project_id, NEW.row_id, ev, strftime('%s','now') FROM {_EVENT}
         WHERE ev<>'' AND ev <> COALESCE((SELECT last FROM notice_state WHERE project_id=NEW.project_id AND task_id=NEW.row_id), '');
+    INSERT INTO app_event (project_id, kind, ref, at)  -- the same moments as a notice, for the screen's desktop notification (appevents.py)
+        SELECT NEW.project_id, 'attention:'||ev, NEW.row_id, strftime('%s','now') FROM {_EVENT}
+        WHERE ev<>'' AND ev <> COALESCE((SELECT last FROM notice_state WHERE project_id=NEW.project_id AND task_id=NEW.row_id), '');
     INSERT OR REPLACE INTO notice_state (project_id, task_id, last) SELECT NEW.project_id, NEW.row_id, ev FROM {_EVENT};
 END;
 """
