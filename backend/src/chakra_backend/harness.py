@@ -134,7 +134,7 @@ def command(harness: str, model: str, work: Path, prompt: str, web: bool = False
     if harness == "codex":
         # web: search only, with the shell off, so a hostile page cannot make it read local files
         extra = ["--disable", "shell_tool", "--disable", "unified_exec", "-c", 'web_search="live"'] if web else []
-        return [exe, "exec", *extra, "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--ephemeral", "-s", "read-only", "-C", str(look or work), *(["-m", model] if model else []), "-"], prompt
+        return [exe, "exec", *extra, "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--ephemeral", "-s", "read-only", "-c", 'approval_policy="never"', "-C", str(look or work), *(["-m", model] if model else []), "-"], prompt
     if len(prompt) > MAX_ARG:
         raise ChakraError("validation_failed", f"the brief is {len(prompt):,} characters; Antigravity takes it as an argument and fits {MAX_ARG:,}. Use claude or codex for this task")
     return [exe, "-p", prompt, "--output-format", "stream-json", *m], None
