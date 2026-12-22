@@ -467,7 +467,7 @@ def graph(folder: Path, version: int | None = None, rels: list[str] | None = Non
     g = _graph(db, m)
     es = [{"id": k, "from": s, "to": d, "rel": a["rel"], "qualifiers": a["qualifiers"]} for s, d, k, a in g.edges(keys=True, data=True) if not rels or a["rel"] in rels]
     return {"version": v["n"], "state": v["state"], "accepted": int(_ptr(db, "accepted", "0")) or None, "stores": sorted({a["store"] for _, a in g.nodes(data=True)}),
-            "nodes": [{"id": i, "store": a["store"], "kind": a["kind"], "title": a["title"], "stage": a["stage"]} for i, a in g.nodes(data=True)], "edges": es, "removed": m["removed"],
+            "nodes": [{"id": i, "store": a["store"], "kind": a["kind"], "title": a["title"], "stage": a["stage"], "fields": a["fields"], "unresolved": a["unresolved"]} for i, a in g.nodes(data=True)], "edges": es, "removed": m["removed"],
             "relations": RELATIONS, "versions": [{"n": r["n"], "state": r["state"], "stage": r["stage"], "phase": r["phase"]} for r in db.execute("SELECT n, state, stage, phase FROM version ORDER BY n")]}
 
 

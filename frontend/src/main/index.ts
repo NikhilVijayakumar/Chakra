@@ -87,7 +87,7 @@ const feed = startEventFeed({
   cliPath: chakra.cliPath,
   deliver: (channel, data) => ref.host?.broadcast(channel, data),
   attention: (events) => {
-    if (!Notification.isSupported()) return  // the page still shows it
+    if (!Notification.isSupported() || ref.host?.notifyOn?.() === false) return  // the page still shows it; the owner may have switched desktop notifications off
     const looking = win?.isFocused() && !win.isMinimized() ? ref.host?.activeContext()?.projectId : undefined  // the project on screen, while the window is in front
     const byProject = new Map<string, FeedEvent[]>()
     for (const e of events.filter((x) => x.projectId !== looking)) byProject.set(e.projectId, [...(byProject.get(e.projectId) ?? []), e])

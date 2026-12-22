@@ -305,6 +305,35 @@ export const OPS = {
   'studio.plotStoreNodes': ['studio', 'plot-store-nodes'],
   'studio.plotStoreRefresh': ['studio', 'plot-store-refresh'],
   'studio.plotStoreErrors': ['studio', 'plot-store-errors'],
+  'studio.plot2Settings': ['studio', 'plot2-settings'],
+  'studio.plot2Overview': ['studio', 'plot2-overview'],
+  'studio.plot2Build': ['studio', 'plot2-build'],
+  'studio.plot2Accept': ['studio', 'plot2-accept'],
+  'studio.plot2Graph': ['studio', 'plot2-graph'],
+  'studio.plot2Checks': ['studio', 'plot2-checks'],
+  'studio.plot2Trace': ['studio', 'plot2-trace'],
+  'studio.plot2Sources': ['studio', 'plot2-sources'],
+  'studio.plot2Domain': ['studio', 'plot2-domain'],
+  'studio.plot2Domains': ['studio', 'plot2-domains'],
+  'studio.plot2Intent': ['studio', 'plot2-intent'],
+  'studio.plot2Analyse': ['studio', 'plot2-analyse'],
+  'studio.plot2Findings': ['studio', 'plot2-findings'],
+  'studio.plot2Weakness': ['studio', 'plot2-weakness'],
+  'studio.plot2Analyzers': ['studio', 'plot2-analyzers'],
+  'studio.plot2Issues': ['studio', 'plot2-issues'],
+  'studio.plot2IssueUpdate': ['studio', 'plot2-issue-update'],
+  'studio.plot2IssueMerge': ['studio', 'plot2-issue-merge'],
+  'studio.plot2Gate': ['studio', 'plot2-gate'],
+  'studio.plot2Patch': ['studio', 'plot2-patch'],
+  'studio.plot2Rename': ['studio', 'plot2-rename'],
+  'studio.plotTemplateList': ['studio', 'plot-template-list'],
+  'studio.plotTemplateGet': ['studio', 'plot-template-get'],
+  'studio.plotTemplateSave': ['studio', 'plot-template-save'],
+  'studio.plotTemplateImport': ['studio', 'plot-template-import'],
+  'studio.plotTemplateExport': ['studio', 'plot-template-export'],
+  'studio.plotTemplateValidate': ['studio', 'plot-template-validate'],
+  'studio.plotTemplatePin': ['studio', 'plot-template-pin'],
+  'studio.plotEventList': ['studio', 'plot-event-list'],
   'studio.plotKnowledgeStatus': ['studio', 'plot-knowledge-status'],
   'studio.plotKnowledgeBuild': ['studio', 'plot-knowledge-build'],
   'studio.plotKnowledgeLink': ['studio', 'plot-knowledge-link'],
@@ -565,7 +594,7 @@ export interface ChakraApi {
     /** An event the app's main module pushed to this page. Returns the unsubscribe function. */
     onEvent(channel: string, cb: (data: unknown) => void): () => void
     /** What this page shows now (the project open on screen), so the host does not raise a notification about what the owner is looking at. */
-    setContext(context: { projectId: string } | null): void
+    setContext(context: { projectId?: string; notify?: boolean } | null): void
   }
   /** The launcher: apps this user may open, and opening one in a tab (an app already open is just shown). */
   apps: {
