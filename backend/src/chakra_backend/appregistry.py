@@ -83,6 +83,10 @@ def _entries(folder: Path) -> list[str]:
 
 
 def _chosen(ctx) -> str:
+    from . import settings
+
+    if settings.data_root_env():
+        return settings.data_root_env()
     r = ctx.db.execute("SELECT path FROM data_root WHERE id=1").fetchone()
     return r["path"] if r else ""
 

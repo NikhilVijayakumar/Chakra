@@ -12,7 +12,7 @@ import random
 from importlib import resources
 from pathlib import Path
 
-from . import appfeatures, migrate, validate, vfs, writes
+from . import appfeatures, migrate, settings, validate, vfs, writes
 from . import db as dbm
 from .errors import ChakraError
 
@@ -72,8 +72,9 @@ def studio_ctx(ctx):
 
 def studio_root(ctx) -> Path:
     """The `riddhi` folder (AI employees and their work) of the data folder (the app registry's data root), else of Chakra's own home."""
-    r = company(ctx).execute("SELECT path FROM data_root WHERE id=1").fetchone()
-    return (Path(r["path"]) if r and r["path"] else ctx.settings.home) / "riddhi"
+    env = settings.data_root_env()  # the environment decides first, so every system names its own folder; then the app registry's choice, then Chakra's home
+    r = None if env else company(ctx).execute("SELECT path FROM data_root WHERE id=1").fetchone()
+    return (Path(env) if env else Path(r["path"]) if r and r["path"] else ctx.settings.home) / "riddhi"
 
 
 def _rows(ctx, cid: str, **where) -> list[dict]:
