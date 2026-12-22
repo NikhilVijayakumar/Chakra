@@ -135,11 +135,12 @@ def _problems_to_feedback(ctx, p, problems: list, emp: dict, run: dict, label: s
             continue
         if str(target.get("plan_for", "")).startswith("kickoff:intake:"):  # the Section Head's tag of what the owner handed over is not work to redo: the note stays, nothing reopens
             continue
+        shut = any(sp["id"] == target.get("sprint_id") and sp["status"] == "closed" for sp in p.rows("Sprints"))  # a run works the active sprint only: a task reopened in a closed one would never run and would hold everything after it
         if only_new and any(r["task_id"] == target["id"] and r["status"] == "open" and r["source"] == "qa" for r in studio._rows(ctx, "feedback")):
-            if rework:
+            if rework and not shut:
                 studioprojects.task_update(ctx, {"projectId": p.id, "taskId": target["id"], "record": {"status": "todo"}})
             continue
-        if rework or target.get("kind") == "fix":  # a failed check of a fix sends the fix back; the owner's hand reopens the task: it runs again with the QA note in its brief
+        if (rework or target.get("kind") == "fix") and not shut:  # a failed check of a fix sends the fix back; the owner's hand reopens the task: it runs again with the QA note in its brief
             studioprojects.task_update(ctx, {"projectId": p.id, "taskId": target["id"], "record": {"status": "todo"}})
         feedback_add(ctx, {"app": emp["app"], "employeeId": target["assignee_id"], "taskTemplateId": target.get("task_template_id", ""), "projectId": p.id, "taskId": target["id"],
                            "runId": run["id"], "source": "qa", "author": f"{emp['name']} ({label}, {run['runtime']} {run['model']})", "rating": 2, "category": "quality",
