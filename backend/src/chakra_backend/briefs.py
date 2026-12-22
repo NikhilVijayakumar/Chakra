@@ -235,7 +235,7 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
         skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, kind)) or text).strip(), kind])
     plan_for = str(task.get("plan_for", ""))
     if plan_for.startswith("kickoff:"):  # the steps of an agile plot project have skills of their own
-        from . import plotflow, plotsettings
+        from . import plotflow  # not plotsettings: a local import here made the name local to the whole function, and every task without a kickoff plan failed on it
 
         key = f"{plan_for.split(':')[1]}.{str(task.get('title', '')).split(':')[0].strip().lower()}"
         if key in plotflow.SKILLS and plotsettings.get(ctx, p.id):
@@ -250,8 +250,8 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
     lookup = ""  # a harness that can run commands is told how to look things up; the local model cannot call anything
     if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:
         rs = toolsets.resolve(ctx, task, role)
-        lookup = (f"You can look things up about this project by running `chakra ask <what>` (project {p.id}, task {task['id']}; set CHAKRA_PROJECT and CHAKRA_TASK or pass --project and --task). "
-                  f"`chakra ask help` lists what you may ask: {', '.join(rs['tools'])}, search, output" + (", plot, genre, product, team" if plotsettings.get(ctx, p.id) else "") + "." + (f" Also analyse {', '.join(rs['analyses'])}." if rs["analyses"] else ""))
+        lookup = (f"You can ask for things about this project (project {p.id}, task {task['id']}): {', '.join(rs['tools'])}, search <text>, output <task id>"
+                  + (", plot, genre, product, team" if plotsettings.get(ctx, p.id) else "") + (f", analyse {', '.join(rs['analyses'])}" if rs["analyses"] else "") + ". Ask with NEED lines, as explained below.")
 
     if emp["app"] == "vyasa":
         lookup += (f"\n\nTo create or record something in Yojana (project {p.id}, task {task['id']}), end your answer with a block that Chakra carries out as you, "

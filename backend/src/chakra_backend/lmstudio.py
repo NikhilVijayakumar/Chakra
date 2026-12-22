@@ -297,7 +297,7 @@ def run_task(ctx, req: dict) -> dict:
                 if rt == "agy":
                     feedback = feedback[:800]
                 prompt = brief["system"] + "\n\n" + brief["user"] + served + ("" if n == 1 or (served and not findings) else "\n\nYour previous answer had these problems:\n- " + feedback + "\nAnswer again in the same output format, fixing them.")
-                look = knowflow.repo_for_task(ctx, task["id"])  # a task that makes knowledge of an app may read that app's repository: the model decides what it needs from it
+                look = knowflow.repo_for_task(ctx, task["id"], p.id)  # a task that makes knowledge of an app may read that app's repository: the model decides what it needs from it
                 if look:
                     prompt += (f"\n\nTHE APP'S REPOSITORY is at {look}. You may read it (read only): its README, docs and code. Use it to know what the app is and does, "
                                "what its data and workflows are, and what is missing. Write what you learn in your own words. Never put a folder or file path of this machine in what you write, and read no secret.")

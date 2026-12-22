@@ -704,6 +704,10 @@ def settle(ctx, project_req: dict, task: dict) -> None:
         _release(p, task["id"])
         for plan_for in held:
             kickoff.advance(ctx, plain | {"actorId": p.row["creator_id"]}, plan_for)
+    if task.get("kind") == "plan_final" and str(task.get("plan_for", "")).startswith(f"{kickoff.PREFIX}intake:"):  # the Section Head's tag of the owner's material needs no agreement
+        p = studioprojects._p(ctx, project_req)
+        kickoff.advance(ctx, {k: project_req[k] for k in ("appId",) if k in project_req} | {"projectId": p.id, "actorId": p.row["creator_id"]}, task["plan_for"])
+        return
     if task.get("kind") != "plan_approval":
         return
     p = studioprojects._p(ctx, project_req)

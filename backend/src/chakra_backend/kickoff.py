@@ -211,8 +211,12 @@ def advance(ctx, base: dict, plan_for: str) -> None:
     p.put("Backlog", p.find("Backlog", final["id"]) | {"review_status": "approved"})  # agreed by the team; also stops a second advance
     if key.startswith("stage:"):  # a stage's plan is agreed: its work waits for it and nothing else follows from it
         return
-    _apply(ctx, p, owner, key, planning._read(ctx, owner, final))
     from . import plotflow, plotsettings
+
+    if key == "intake":  # the owner's material is tagged: the plan follows, with the stages it covers handed over
+        plotflow.after_intake(ctx, studioprojects._p(ctx, base), owner, planning._read(ctx, owner, final))
+        return
+    _apply(ctx, p, owner, key, planning._read(ctx, owner, final))
 
     if key == "brainstorm" and plotsettings.get(ctx, p.id):  # the agile projects make the backlog by code and plan each stage when it starts
         plotflow.after_brainstorm(ctx, studioprojects._p(ctx, base), owner)
@@ -278,7 +282,10 @@ def _sprints(ctx, p, base: dict) -> None:
             departments = list(dict.fromkeys(people[t["assignee_id"]]["department"] for t in mine if t["assignee_id"] in people))
             from . import plotflow, plotsettings
 
-            if plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
+            if stage in ((plotsettings.get(ctx, p.id) or {}).get("handover") or []):  # the owner's own text stands for the stage's work: no plan, no rewrite, it starts at QA
+                plotflow.hand_over(ctx, p, base, stage, mine)
+                planned, departments = [], []  # no team plan either
+            elif plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
                 added, gate = plotflow.stage_plan(ctx, p, base, sid, stage, mine, previous, brief)
                 for t in mine:
                     row = p.find("Backlog", t["id"])

@@ -880,10 +880,13 @@ def listing(ctx, req: dict) -> dict:
 SOURCES = ("graph",)
 
 
-def repo_for_task(ctx, task_id: str) -> str:
-    """The repository the model of a knowledge task may read: the app's, when the task belongs to a story that makes knowledge of that app's own store ('' otherwise)."""
+def repo_for_task(ctx, task_id: str, project_id: str = "") -> str:
+    """The repository the model of a knowledge task may read: the app's, when the task belongs to a story that makes knowledge of that app's own store ('' otherwise).
+    Task ids repeat in every project, so the task must be of a knowledge project: a plot's T001 is not the knowledge run's T001."""
     from . import apprepos
 
+    if project_id and project_id not in set(project_ids(ctx)):
+        return ""
     run = next((r for r in records.rows(ctx, RUN) if task_id in (r.get("tasks") or {}).values()), None)
     if not run:
         return ""
