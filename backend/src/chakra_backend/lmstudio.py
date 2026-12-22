@@ -26,7 +26,7 @@ DEFAULT_URL = "http://127.0.0.1:47831/v1"  # Strata, which holds one model
 
 def _stream_reply(response) -> dict:
     content, event = [], []
-    model, finish, usage = "", "", {}
+    model, finish, usage, stats = "", "", {}, {}
     for line in response:
         runbeat.touch()  # a background run: a model that is still talking is not stuck, however long the answer takes
         line = line.rstrip(b"\r\n")
@@ -43,6 +43,7 @@ def _stream_reply(response) -> dict:
             raise ChakraError("runtime_error", f"the local model stream failed: {str(chunk['error'])[:300]}")
         model = chunk.get("model") or model
         usage = chunk.get("usage") or usage
+        stats = chunk.get("stats") or stats
         choices = chunk.get("choices") or []
         if choices:
             choice = choices[0]
@@ -51,7 +52,7 @@ def _stream_reply(response) -> dict:
             finish = choice.get("finish_reason") or finish
     if not finish:
         raise ChakraError("runtime_error", "the local model stream ended before the reply was complete")
-    return {"model": model, "usage": usage,
+    return {"model": model, "usage": usage, "stats": stats,
             "choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}]}
 
 
@@ -60,9 +61,14 @@ WAITS = (5, 15, 45, 90)  # seconds before each retry; a read timeout is not retr
 
 
 def _post(url: str, body: dict, timeout: float) -> dict:
+    """One call to the local server. A chat call is always streamed: a call that waits silently for the whole answer is cut by the
+    server or a gateway after about 5 minutes and shows nothing of what the model is doing (a stream shows it, and keeps the connection alive)."""
+    if "messages" in body and not body.get("stream"):
+        body = body | {"stream": True, "stream_options": {"include_usage": True}}
     req_body = json.dumps(body).encode()
     for wait in (*WAITS, None):
         req = urllib.request.Request(url, req_body, {"Content-Type": "application/json"})
+        sent = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 reply = _stream_reply(r) if r.headers.get_content_type() == "text/event-stream" else json.loads(r.read())
@@ -70,7 +76,7 @@ def _post(url: str, body: dict, timeout: float) -> dict:
                 return reply
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
-            if e.code in TRANSIENT and wait is not None:
+            if e.code in TRANSIENT and wait is not None and time.monotonic() - sent < 60:  # one that came after a long wait is a timeout, not a restart: sending the same call again would only wait again
                 runbeat.touch()
                 time.sleep(wait)
                 continue
@@ -282,8 +288,6 @@ def run_task(ctx, req: dict) -> dict:
                 body = {"model": model, "messages": chat, "temperature": temperature}
                 if session_run and not strata:
                     body["max_tokens"] = session_run["remaining"]["tokens"] - prompt_tokens
-                if strata and req.get("streamModel"):
-                    body.update(stream=True, stream_options={"include_usage": True})
                 if fmt:
                     body["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "strict": True, "schema": promptnotes.schema(fmt)}}
                 reply = _post(f"{base}/chat/completions", body, timeout)
