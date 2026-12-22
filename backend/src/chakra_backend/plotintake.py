@@ -14,10 +14,10 @@ LABEL = re.compile(r"^\s*(?:[-*]\s+)?\**([A-Za-z][A-Za-z '\-/]{1,40}?)\**\s*[:\-
 # stage -> part (the title of the part in the work step) -> words that name it in a heading or a label
 PARTS: dict[str, dict[str, tuple[str, ...]]] = {
     "Pitch": {"Write the logline": ("logline", "tagline", "one-line", "one line", "pitch"), "Write three logline variants": ("variant", "alternative")},
-    "Core idea": {"Write the premise of a story": ("premise", "protagonist", "goal", "obstacle", "antagonist", "central conflict", "core idea"),
-                  "Find the holes in a premise": ("hole", "weakness", "unanswered", "open question"),
-                  "Build the stakes ladder": ("stakes", "personal", "relational", "external", "growth"),
-                  "Say what the protagonist loses if they fail": ("loses", "loss", "cost of failure", "if they fail", "price")},
+    "Core idea": {"Write the premise of a story": ("premise", "core idea", "central conflict", "central pressure", "dramatic question"),
+                  "Find the holes in a premise": ("holes", "plot hole", "open question", "unanswered"),
+                  "Build the stakes ladder": ("stakes",),
+                  "Say what the protagonist loses if they fail": ("what she loses", "what he loses", "what they lose", "cost of failure", "if they fail", "the price")},
 }
 SUMMARY = ("synopsis", "plot summary", "summary", "outline", "treatment", "three act", "3 act", "act i", "act 1", "act one")
 DETAIL = ("chapter", "scene", "sequence", "beat", "event")   # a heading of these: the plot is already broken down
