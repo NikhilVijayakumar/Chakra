@@ -90,7 +90,7 @@ def _shell(ctx, project_id: str, task_id: str, text: str) -> str:
     work = Path(tempfile.gettempdir()) / "chakra-harness" / f"{project_id}-{task_id}"
     work.mkdir(parents=True, exist_ok=True)
     try:
-        cwd = knowflow.repo_for_task(ctx, task_id) or str(work)
+        cwd = knowflow.repo_for_task(ctx, task_id, project_id) or str(work)
     except Exception:
         cwd = str(work)
     try:
