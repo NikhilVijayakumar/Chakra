@@ -16,7 +16,7 @@ import json
 import re
 import time
 
-from . import employeework, planning, plotintake, plotsettings, projects, studio, studioprojects, vfs, writes
+from . import employeework, planning, plotintake, plotsettings, plotstores, projects, studio, studioprojects, vfs, writes
 from .errors import ChakraError
 
 LINKED_APP = "naradasutra"
@@ -163,6 +163,8 @@ def begin(ctx, base: dict, genre: str, brief: str) -> None:
                                                "New project takes a pitch, a core idea or a plot summary.")
     if brief.strip():
         plotsettings.update(ctx, p.id, {"brief": brief.strip()[:20000]})  # the owner's own idea, if one was given: the Pitch stage starts from it
+        if seen:
+            seen["graph"] = owner_stores(ctx, p, brief)  # version 1 of the stores: the owner's text mapped by its headings, nothing written
     if seen and seen["words"] >= plotintake.MIN_WORDS and any(s["covered"] for s in seen["stages"].values()) and not (plotsettings.get(ctx, p.id) or {}).get("brainstorm"):
         intake_round(ctx, p, base, genre, brief, seen)  # the owner gave more than a seed: the Plot Section Head tags how much, then the first two stages are checked, not rewritten
     elif (plotsettings.get(ctx, p.id) or {}).get("brainstorm"):
@@ -224,6 +226,24 @@ def section_head(team: list[dict], who: dict) -> dict:
     return next((e for e in team if "section head" in e["project_role"].lower() and e["app"] != LINKED_APP), None) or who["heads"][0]
 
 
+def owner_stores(ctx, p, brief: str) -> str:
+    """Version 1 of the project stores, made by code from the owner's own text: each heading goes to the store it names (plotstores.ROUTES). Returns what landed where, for the Section Head."""
+    try:
+        laid, mapped, skipped = plotintake.store_text(brief)
+        text = {"stage": "Owner's text", "text": laid or brief}
+        nodes = plotstores.build_nodes([text])
+        plotstores.build(ctx, {"projectId": p.id, "stage": "Owner's text", "phase": "implementation", "documents": [text], "actor": "plotbuild"})
+    except Exception as e:  # the stores are knowledge, not the work: a failure is written down and the intake goes on
+        path = f"projects/{p.id}/plot/store-errors.json"
+        vfs.write_json(ctx, path, [*vfs.read_json(ctx, path, []), {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "stage": "Owner's text", "phase": "implementation", "error": str(e)[:500]}])
+        return ""
+    by: dict[str, list[str]] = {}
+    for n in nodes.values():
+        by.setdefault(n["store"], []).append(n["title"])
+    lines = [f"- {store}: {len(titles)} ({', '.join(titles[:6])})" for store, titles in by.items()]
+    return "\n".join([*lines, *([f"- not placed (no store fits the heading): {', '.join(skipped[:8])}"] if skipped else [])])
+
+
 def intake_round(ctx, p, base: dict, genre: str, brief: str, seen: dict) -> None:
     """The Plot Section Head reads what the owner handed over, beside the map code made of its headings, and tags how much detail it has. The tag stands (no second opinion: a model asked to agree sent it back again and again); then `after_intake`."""
     from . import kickoff
@@ -234,6 +254,7 @@ def intake_round(ctx, p, base: dict, genre: str, brief: str, seen: dict) -> None
     head, owner = section_head(team, who), who["owner"]
     parts = "\n".join(f"- {stage}: " + ", ".join(f"{part} {'found' if ok else 'not found'}" for part, ok in s["parts"].items()) for stage, s in seen["stages"].items())
     about = (f"Project: {p.row['name']}. Genre: {genre}.\nWhat the owner handed over ({seen['words']} words). Code found, by its headings and labels:\n{parts}\n"
+             f"The owner's text mapped into the project stores (version 1), by store: how many entries and which:\n{seen.get('graph') or 'nothing mapped'}\n"
              f"A plot summary heading: {'yes' if seen['summary'] else 'no'}. Headings of chapters, scenes, beats or events: {seen['detail']}.\n\nTHE OWNER'S TEXT:\n{brief}")
     key, label = "intake", "Read what the owner gave"
     first = (kickoff._stages(ctx, p) or [("", "")])[0][0]  # shown in the first stage on the board, as the plan and QA tasks are shown in theirs

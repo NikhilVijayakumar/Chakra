@@ -120,7 +120,7 @@ def build_nodes(documents: list[dict], warnings: list[str] | None = None) -> dic
                 continue
             store, kind = route
             nid = f"{store}.{_slug(e['name'].split(' - ')[0] if kind in ('place', 'event') else e['name'])}"
-            body = "\n".join([*(f"{k}: {v}" for k, v in e["fields"].items()), *(f"{k}:\n" + "\n".join(f"- {i}" for i in v) for k, v in e["items"].items())]) or e.get("line", "")
+            body = "\n".join([*(f"{k}: {v}" for k, v in e["fields"].items()), *((f"{k}:\n" if k != "text" else "") + "\n".join(f"- {i}" for i in v) for k, v in e["items"].items())]) or e.get("line", "")
             nodes[nid] = {"store": store, "kind": kind, "title": e["name"][:160], "body": body, "fields": e["fields"], "items": e["items"], "links": [], "stage": doc["stage"], "unresolved": []}
             # derived stores: what a character feels, what a psychological craft says, and how an event moves tension
             for lab in ("emotion", "feels", "mood"):
