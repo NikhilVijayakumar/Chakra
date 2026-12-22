@@ -329,7 +329,7 @@ def run_task(ctx, req: dict) -> dict:
                     log.update(outcome="waiting", status="blocked", error="", tokens=tokens, durationS=round(time.monotonic() - started, 1), findings=[])
                     studioprojects.worklog_add(ctx, me | {"taskId": task["id"], "runtime": rt, "model": used, "outcome": "blocked", "blockers": msg, "inputVersions": brief["promptVersion"],
                                                           "durationS": f"{time.monotonic() - started:.3f}", **_sheet(log, began), "summary": "asked for commands that need approval"})
-                    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "blocked", "blocker_kind": "approval", "blocker_reason": msg[:300]}})
+                    studioprojects.task_update(ctx, me | {"taskId": task["id"], "record": {"status": "blocked", "blocker_kind": "human", "blocker_reason": msg[:300]}})
                     return {"taskId": task["id"], "runId": _save_run(ctx, p, log), "outcome": "waiting", "status": "blocked", "attempts": n, "model": used, "outputRef": path,
                             "findings": [], "tokens": tokens, "promptVersion": brief["promptVersion"], "warnings": brief["warnings"], "waitingFor": waiting}
                 if rt == RUNTIME:
