@@ -224,7 +224,7 @@ def section_head(team: list[dict], who: dict) -> dict:
 
 
 def intake_round(ctx, p, base: dict, genre: str, brief: str, seen: dict) -> None:
-    """The Plot Section Head reads what the owner handed over, beside the map code made of its headings, and tags how much detail it has; the owner agrees; then `after_intake`."""
+    """The Plot Section Head reads what the owner handed over, beside the map code made of its headings, and tags how much detail it has. The tag stands (no second opinion: a model asked to agree sent it back again and again); then `after_intake`."""
     from . import kickoff
 
     team = planning._team(ctx, p)
@@ -243,15 +243,13 @@ def intake_round(ctx, p, base: dict, genre: str, brief: str, seen: dict) -> None
 
     tag = add("Tag", "plan_final", head, "You are the Plot Section Head. Read what the owner handed over and say how much detail it has, judging only from the text and the map above. "
               "For each of `pitch` (a logline and variants), `coreIdea` (premise with protagonist, goal, obstacle and stakes; the holes in it; the stakes ladder; what is lost on failure) and "
-              "`plotSummary` (the story told through, in outline) answer none, partial or full. `beyond` is true only if the text already breaks the plot into chapters, scenes or events in detail. "
+              "`plotSummary` (the story told through, in outline) answer none, partial or full. `beyond` is true only if the text is already written out chapter by chapter or scene by scene, each with its own full text. A timeline or outline of the story's beats, even a detailed one, is a plot summary and not beyond. "
               "`gaps` lists what the pitch and the core idea still lack, as short plain phrases. Do not rewrite or add to the owner's text.", [], output_schema=INTAKE_SCHEMA)
-    agree = add("Agree", "plan_approval", owner, "You are the product owner and you wrote this material. Does the tag describe it correctly? approve unless it says something is there that is not, or misses something that is.",
-                [tag], output_schema=planning.VERDICT_SCHEMA)
-    kickoff._hold(p, [tag, agree], gate)
+    kickoff._hold(p, [tag], gate)
 
 
 def after_intake(ctx, p, base: dict, answer: str) -> None:
-    """The tag is agreed: the stages it says the owner covered are handed over (their work is the owner's own text; QA and the audit then fix what is missing), the rest of the plan is made as usual."""
+    """The tag is made: the stages it says the owner covered are handed over (their work is the owner's own text; QA and the audit then fix what is missing), the rest of the plan is made as usual."""
     try:
         said = json.loads(re.sub(r"\A\s*```(?:json)?\s*|\s*```\s*\Z", "", answer.strip()))
     except ValueError:
