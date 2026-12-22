@@ -28,6 +28,8 @@ DEFAULTS = {
     "brainstorm": False,  # the Pitch stage makes the idea; True adds the scored brainstorm of the whole team before the first stage
     "carryLeftovers": True,  # after the last round the open gaps go into the stage output and the work goes on
     "auditPerStage": True,
+    "semanticStages": ["Plot structure", "Events"],  # v2: where a model reads the candidate against the graph (and craft knowledge) at the checkpoint; its findings never decide a gate alone
+    "semanticCompare": "graph",  # graph, common or both
     "v2": False,  # the v2 workflow (plotv2.py): corrections in their own sprint, no forced pass, no model stage plan; off keeps the legacy flow exactly
 }
 

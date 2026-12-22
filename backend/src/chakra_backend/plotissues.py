@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS issue (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL
     depends TEXT NOT NULL DEFAULT '[]', verification TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', resolved_in INTEGER NOT NULL DEFAULT 0, cls TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL DEFAULT '', checkpoint TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS issue_stage ON issue (stage, status);
+CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, stage TEXT NOT NULL DEFAULT '', source TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, n INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '');
 """
 WORDS = {"critical": "critical", "blocker": "critical", "blocking": "critical", "severe": "critical", "high": "high", "major": "high", "error": "high", "medium": "medium", "moderate": "medium",
          "warning": "medium", "low": "low", "minor": "low", "preference": "preference", "style": "preference", "nit": "preference", "suggestion": "preference"}
@@ -166,8 +167,8 @@ FINDING_SCHEMA = json.dumps({"type": "object", "additionalProperties": False, "r
         "evidence": {"type": "array", "items": {"type": "string"}}, "rationale": {"type": "string"}, "action": {"type": "string"}, "verification": {"type": "string"}}}}}})
 
 
-def from_report(ctx, p, stage: str, report: dict, ref: str, version: int = 0) -> int:
-    """One consolidated audit report: each finding names its entities, evidence, rationale, action and the verification it needs."""
+def from_report(ctx, p, stage: str, report: dict, ref: str, version: int = 0, source: str = "audit", meta: dict | None = None) -> int:
+    """One consolidated report (an audit, or a semantic review with `source="semantic"` and `meta` saying what it compared, with which harness and model): each finding names its entities, evidence, rationale, action and the verification it needs."""
     db = db_of(plotgraph.folder_of(ctx, p.id))
     n = 0
     for f in report.get("findings", []):
@@ -175,7 +176,7 @@ def from_report(ctx, p, stage: str, report: dict, ref: str, version: int = 0) ->
         ents = [str(x) for x in f.get("entities", [])]
         out = add(db, stage=stage, severity=sev, text=f"{f.get('category', '')}: {f.get('rationale', '')}", entity=ents[0] if ents else "", field=(f.get("fields") or [""])[0], affected=ents,
                   evidence=[str(x) for x in f.get("evidence", [])], action=str(f.get("action", "")), verification=str(f.get("verification", "")), version=version, domain=str(f.get("category", ""))[:40],
-                  reporter={"source": "audit", "ref": ref, "findingId": str(f.get("id", "")), "at": _now()}, cls=classify("", sev))
+                  reporter={"source": source, "ref": ref, "findingId": str(f.get("id", "")), "at": _now(), **(meta or {})}, cls=classify("", sev))
         _park(db, out["id"], sev)
         n += 1
     return n
@@ -208,15 +209,17 @@ def to_correct(ctx, p, stage: str) -> list[dict]:
     """The open issues a correction sprint should work: confirmed, proposed or reopened, of a severity the project corrects (settings `correctSeverities`, default critical, high, medium)."""
     cfg = plotsettings.get(ctx, p.id) or {}
     sev = tuple(cfg.get("correctSeverities", ("critical", "high", "medium")))
-    return [x for x in of(db_of(plotgraph.folder_of(ctx, p.id)), stage, ("proposed", "confirmed", "reopened")) if x["severity"] in sev]
+    return [x for x in of(db_of(plotgraph.folder_of(ctx, p.id)), stage, ("proposed", "confirmed", "reopened")) if x["severity"] in sev
+            and not (x["status"] == "proposed" and x["reporters"] and all(r.get("source") == "semantic" for r in x["reporters"]))]
 
 
 def gate(ctx, p, stage: str) -> dict:
     """passed, passed_with_warnings, blocked or accepted_exception, from the open issues alone. A blocking issue left after the correction budget stays blocked: it never passes by round count."""
     rows = of(db_of(plotgraph.folder_of(ctx, p.id)), stage)
     open_ = [x for x in rows if x["status"] in OPEN]
-    blocking = [x["id"] for x in open_ if x["severity"] in ("critical", "high")]
-    warn = [x["id"] for x in rows if (x["status"] in OPEN and x["severity"] not in ("critical", "high")) or x["status"] == "deferred"]
+    lone = lambda x: x["status"] == "proposed" and bool(x["reporters"]) and all(r.get("source") == "semantic" for r in x["reporters"])  # noqa: E731  a model's reading alone never blocks a stage
+    blocking = [x["id"] for x in open_ if x["severity"] in ("critical", "high") and not lone(x)]
+    warn = [x["id"] for x in rows if (x["status"] in OPEN and (x["severity"] not in ("critical", "high") or lone(x))) or x["status"] == "deferred"]
     excepted = [x["id"] for x in rows if x["status"] == "accepted_by_owner"]
     state = "blocked" if blocking else "passed_with_warnings" if warn else "accepted_exception" if excepted else "passed"
     return {"stage": stage, "state": state, "blocking": blocking, "warnings": warn, "exceptions": excepted, "open": len(open_)}
@@ -265,4 +268,49 @@ def gate_cmd(ctx, req: dict) -> dict:
     return gate(ctx, p, records.text(req, "stage", required=True))
 
 
-COMMANDS = {("studio", "plot2-issues"): list_cmd, ("studio", "plot2-issue-update"): update_cmd, ("studio", "plot2-issue-merge"): merge_cmd, ("studio", "plot2-gate"): gate_cmd}
+
+
+# ---- counters: what a semantic review got wrong or could not pin down, kept so the owner can decide on an index later (spec `plot-v2-semantic-review`)
+def count(db, kind: str, n: int, *, source: str = "semantic", stage: str = "", ref: str = "", note: str = "") -> None:
+    if n:
+        with db:
+            db.execute("INSERT INTO counter (at, stage, source, ref, kind, n, note) VALUES (?,?,?,?,?,?,?)", (_now(), stage, source, ref, kind, int(n), note[:200]))
+
+
+def check_report(db, g, stage: str, report: dict, ref: str) -> dict:
+    """Count, without changing the report: an entity a finding names that is no node id (`unsupported`), one found only by an old name (`alias`), one two nodes answer to (`ambiguous`), a finding that
+    names no entity or cites no evidence (`unsupported`), and the analyzer issues of the stage the review never mentioned (`unmentioned`: a proxy for a missed inconsistency, not a measurement of one)."""
+    out = {"unsupported": 0, "alias": 0, "ambiguous": 0, "unmentioned": 0}
+    named: set[str] = set()
+    for f in report.get("findings", []):
+        ents = [str(x) for x in f.get("entities", [])]
+        bad = not ents or not f.get("evidence")  # one unsupported count for a finding, however many ways it is unsupported
+        for e in ents:
+            if e in g:
+                named.add(e)
+                continue
+            hits = {r["node_id"] for r in db.execute("SELECT node_id FROM alias WHERE key=? OR title=?", (e, e))}
+            if len(hits) > 1:
+                out["ambiguous"] += 1
+            elif hits:
+                out["alias"] += 1
+                named |= hits
+            else:
+                bad = True
+        out["unsupported"] += bad
+    mine = [x for x in of(db, stage, OPEN) if any(r.get("source") == "analysis" for r in x["reporters"]) and x["entity"]]
+    out["unmentioned"] = sum(1 for x in mine if x["entity"] not in named)
+    for k, n in out.items():
+        count(db, k, n, stage=stage, ref=ref)
+    return out
+
+
+def counters_cmd(ctx, req: dict) -> dict:
+    """`{projectId, stage?}`: the totals of each counter, and the semantic runs behind them."""
+    db = db_of(_folder(ctx, req))
+    where, a = ("WHERE stage=?", (str(req["stage"]),)) if req.get("stage") else ("", ())
+    return {"totals": {r["kind"]: r["n"] for r in db.execute(f"SELECT kind, SUM(n) n FROM counter {where} GROUP BY kind", a)},
+            "recent": [dict(r) for r in db.execute(f"SELECT at, stage, source, ref, kind, n, note FROM counter {where} ORDER BY id DESC LIMIT 30", a)]}
+
+
+COMMANDS = {("studio", "plot2-issues"): list_cmd, ("studio", "plot2-issue-update"): update_cmd, ("studio", "plot2-issue-merge"): merge_cmd, ("studio", "plot2-gate"): gate_cmd, ("studio", "plot2-counters"): counters_cmd}

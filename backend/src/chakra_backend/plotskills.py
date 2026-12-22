@@ -62,7 +62,7 @@ def for_task(ctx, p, task: dict) -> list[list[str]]:
     picked: list[tuple[str, str, str]] = [(COMMON[0], COMMON[1], "plot2.common")]
     if kind.startswith("qa"):
         picked.append((*QA, "plot2.qa"))
-    elif kind in ("audit", "audit_report", "plot_audit"):
+    elif kind in ("audit", "audit_report", "plot_audit", "plot_semantic"):
         picked.append((*AUDIT, "plot2.audit"))
     elif kind == "fix" or title.startswith("fix ") or "correction" in title:
         picked.append((*FIX, "plot2.fix"))
