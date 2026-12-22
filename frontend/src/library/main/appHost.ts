@@ -428,6 +428,7 @@ export const registerAppHost = (opts: AppHostOptions & { preload?: string }): Ap
     if (!sessions.has(id)) return fail('forbidden', 'Only an app page reports its context.')
     if (typeof (c as { notify?: unknown } | null)?.notify === 'boolean') notifyOn = (c as { notify: boolean }).notify
     const p = (c as { projectId?: unknown } | null)?.projectId
+    if (c !== null && typeof c === 'object' && !('projectId' in (c as object))) return { ok: true, data: null }  // a page that only reports its switch leaves its project as it was
     if (typeof p === 'string' && p.length > 0 && p.length < 200) contexts.set(id, { projectId: p }); else contexts.delete(id)
     return { ok: true, data: null }
   })
