@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS review_segment (id INTEGER PRIMARY KEY, task_ref TEXT
 CREATE TABLE IF NOT EXISTS notice (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, task_id TEXT NOT NULL, event TEXT NOT NULL,
     created_at INTEGER NOT NULL, sent_at INTEGER);
 CREATE TABLE IF NOT EXISTS notice_state (project_id TEXT NOT NULL, task_id TEXT NOT NULL, last TEXT NOT NULL, PRIMARY KEY (project_id, task_id));
+-- the event log a screen reads after a database change (appevents.py): one row per task write, whoever wrote it (the app, a run worker, the CLI)
+CREATE TABLE IF NOT EXISTS app_event (seq INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL);
+DROP TRIGGER IF EXISTS project_rows_event;
+CREATE TRIGGER project_rows_event AFTER INSERT ON project_rows WHEN NEW.tab='Backlog' AND NEW.is_deleted=0 AND NEW.is_dirty=1 BEGIN
+    INSERT INTO app_event (project_id, kind, ref, at) VALUES (NEW.project_id, 'task', NEW.row_id, strftime('%s','now'));
+END;
 DROP TRIGGER IF EXISTS project_rows_notice;
 CREATE TRIGGER project_rows_notice AFTER INSERT ON project_rows WHEN NEW.tab='Backlog' AND NEW.is_deleted=0 AND NEW.is_dirty=1 BEGIN  -- local writes only: a pull from Sheets must not notify
     INSERT INTO notice (project_id, task_id, event, created_at)
