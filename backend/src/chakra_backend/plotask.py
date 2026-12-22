@@ -131,11 +131,25 @@ def _common(ctx, p, verb: str, args: list[str]) -> str:
     return ("\n".join(f"- {r['id']} | {_line(r['title'], 60)} | {snip(r)}" for r in rows) + f"\n\n`chakra ask {verb} read <id>` gives one in full.") if rows else "nothing found"
 
 
-def run(ctx, p, task: dict | None, verb: str, args: list[str]) -> str:
-    return _plot(ctx, p, args) if verb == "plot" else _common(ctx, p, verb, args)
+def run(ctx, p, task: dict | None, verb: str, args: list[str], role_name: str = "") -> str:
+    if verb == "plot":
+        from . import plotask2
+
+        if plotask2.is_v2(ctx, p):  # a v2 project reads its own graph; a legacy one keeps the old verbs
+            return plotask2.run(ctx, p, task, verb, args, role_name)
+        return _plot(ctx, p, args)
+    return _common(ctx, p, verb, args)
 
 
-def help_lines() -> list[str]:
+def help_lines(v2: bool = False) -> list[str]:
+    if v2:
+        from . import plotask2
+
+        return [*plotask2.help_lines(), *_COMMON_HELP]
     return ["  plot versions | nodes [store] | node <id> | near <id> [hops] | checks | compare <a> <b> | ratings [dimension]: this project's stores (story, characters, places, events...)",
             "  genre <words> | genre read <id>: the genre knowledge (this plot's genre)", "  product <words> | product read <id>: the product craft knowledge (Plot)",
             "  team <words>: this team and its workflow, who hands over to whom"]
+
+
+_COMMON_HELP = ["  genre <words> | genre read <id>: the genre knowledge (this plot's genre)", "  product <words> | product read <id>: the product craft knowledge (Plot)",
+                "  team <words>: this team and its workflow, who hands over to whom"]
