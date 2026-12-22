@@ -28,6 +28,7 @@ def _stream_reply(response) -> dict:
     content, event = [], []
     model, finish, usage = "", "", {}
     for line in response:
+        runbeat.touch()  # a background run: a model that is still talking is not stuck, however long the answer takes
         line = line.rstrip(b"\r\n")
         if line.startswith(b"data:"):
             event.append(line[5:].lstrip(b" "))
