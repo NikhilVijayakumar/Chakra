@@ -223,9 +223,11 @@ def execute(harness: str, prompt: str, model: str, work: Path, timeout: float, w
                 raise ChakraError("runtime_error", "OpenCode started no session")
             out = subprocess.run([cmd[0], "session", "export", session], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=work, timeout=120, stdin=subprocess.DEVNULL).stdout
         rec = PARSERS[harness](out)
-    except ChakraError:
+    except ChakraError as e:
         if done.returncode:
             raise ChakraError("runtime_error", f"{harness} exited {done.returncode}: {(done.stderr or done.stdout)[-300:].strip()}") from None
+        if "no turn completed" in e.message:  # it exited cleanly with no answer: say what it did print, or that it printed nothing
+            raise ChakraError("runtime_error", f"{e.message} (it printed {len(done.stdout)} characters; stderr: {done.stderr[-300:].strip() or 'empty'}; stdout end: {done.stdout[-200:].strip() or 'empty'})") from None
         raise
     rec["model"] = rec["model"] or model or None
     return rec | {"elapsedMs": elapsed, "harness": harness}
