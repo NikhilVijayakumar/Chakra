@@ -495,10 +495,11 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
     import json
     import re
 
-    from . import plotanalysis, plotbuild, plotissues, plottemplates
+    from . import plotanalysis, plotbuild, plotissues, plotrepair, plottemplates
     from .errors import ChakraError
 
     stage = _stage_line(task)
+    repaired: list[str] = []
     candidate = bool(re.search(r"(?m)^Mode:\s*candidate", task.get("inputs", "")))
     full = stage in tuple((plotsettings.get(ctx, p.id) or {}).get("fullAnalysisStages", FULL_STAGES))  # a full, uncached run at the checkpoint stages
     out, version, docs = {}, None, []
@@ -513,6 +514,7 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
             plotflow.name_project(ctx, p, docs[0].get("text", ""), strict=True)
         if not docs:
             return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"No finished output of {stage} to build a graph from yet."}
+        repaired = plotrepair.repair(ctx, p, stage, docs) if plotgraph.problems(docs) else []  # the lead of each failing store is called to correct it (decision 77)
         out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2"})
         if out.get("blocked"):
             raise ChakraError("validation_failed", "The graph was not built, the last accepted version stays: " + "; ".join(out["failures"]))
@@ -528,7 +530,7 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
                                             "content": json.dumps({"build": out, "analysis": res, "issues": made, "carried": [{"id": x["id"], "stage": x["stage"], "severity": x["severity"], "text": x["text"][:200]} for x in plotissues.of(plotissues.db_of(plotgraph.folder_of(ctx, p.id)), "", ("carried",))]}, ensure_ascii=False, indent=1)})
     c, w = res["counts"], res["weakness"]
     return {"score": 100, "failures": 0, "checked": len(docs), "failed": [], "summary": f"{'Candidate' if candidate else 'Accepted'} graph version {res['version']} of {stage}: {c['error']} errors, {c['warning']} warnings, "
-            f"{c['deferred']} deferred; {w['weak']} weak and {w['deferred']} deferred intent items; {made['new']} new issues, {made['resolved']} resolved. {res['cached']} of {res['analyzers']} analyzers reused."}
+            f"{c['deferred']} deferred; {w['weak']} weak and {w['deferred']} deferred intent items; {made['new']} new issues, {made['resolved']} resolved. {res['cached']} of {res['analyzers']} analyzers reused." + (" Repaired by the leads: " + "; ".join(repaired) + "." if repaired else "")}
 
 
 def _repair_roster(ctx, me, roster_task: dict, kinds: list[str], problems: list[str]) -> tuple[list[dict], list[str]]:

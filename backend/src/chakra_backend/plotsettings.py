@@ -45,8 +45,11 @@ def ensure(ctx, project_id: str) -> dict:
     got = vfs.read_json(ctx, path, None)
     if got:
         return got
-    vfs.write_json(ctx, path, DEFAULTS)
-    return dict(DEFAULTS)
+    from . import plottemplates
+
+    made = {**DEFAULTS, "templateVersions": plottemplates.newest(ctx)}  # the project keeps the template versions of its start (decisions 72, 73, 75)
+    vfs.write_json(ctx, path, made)
+    return dict(made)
 
 
 def get(ctx, project_id: str) -> dict | None:

@@ -127,12 +127,17 @@ def _sections(text: str) -> dict[str, tuple[int, int, str]]:
 def read_entries(documents: list[dict]) -> tuple[list[dict], list[str]]:
     """Entries of every document with the range each came from. A document that yields none is a failure, not a node."""
     entries, failures = [], []
+    seen: dict[str, tuple[dict, dict[str, int]]] = {}  # a stage's documents are one answer: how many entries a section has is counted across them, not in each
     for d in documents:
         text = d["text"]
         spans = _sections(text)
         got = 0
         if d.get("contract"):  # read by the stage's template: its problems are named exactly and block the build
             parsed = plottemplates.parse_stage(text, d["contract"]["template"], d["contract"]["refSyntax"])
+            count = seen.setdefault(d["stage"], (d["contract"]["template"], {}))[1]
+            for e in parsed["entries"]:
+                count[e["section"]] = count.get(e["section"], 0) + 1
+            parsed["errors"] = [e for e in parsed["errors"] if e["entity"] or e["field"] or not e["section"] or " entries; found " not in e["message"]]
             for e in parsed["entries"]:
                 span = spans.get(e["heading"]) or (0, len(text), _slug(e["name"]))
                 entries.append({**e, "stage": d["stage"], "artifact": d.get("artifact") or d["stage"], "revision": str(d.get("revision") or d["contract"].get("revision", "")),
@@ -152,7 +157,40 @@ def read_entries(documents: list[dict]) -> tuple[list[dict], list[str]]:
             got += 1
         if not got and text.strip():
             failures.append(f"{d['stage']}: no entry could be read")
+    for stage, (template, count) in seen.items():  # the stage as a whole: each section has as many entries as its template asks for
+        lacking = []
+        for sec in template["sections"]:
+            lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
+            n = count.get(sec["id"], 0)
+            if n < int(lo) or (hi != "n" and n > int(hi)):
+                lacking.append({"section": sec["id"], "entity": "", "field": "", "value": str(n), "message": f"{sec['id']} needs {sec.get('cardinality')} entries; found {n}"})
+        if lacking:
+            failures.append(f"{stage}: " + plottemplates.correction_request(lacking))
     return entries, failures
+
+
+def problems(documents: list[dict]) -> list[dict]:
+    """What is wrong with a stage's documents against its template, one dict for each: `{taskId, section, entity, field, message}`. The rules are those of `read_entries`; this keeps the place of each problem
+    (the task that wrote it) so the right person can be asked to fix it. A count that is wrong for the stage as a whole has no `taskId`: the section's writer is found by its template."""
+    out, seen = [], {}
+    for d in documents:
+        c = d.get("contract")
+        if not c:
+            continue
+        parsed = plottemplates.parse_stage(d["text"], c["template"], c["refSyntax"])
+        count = seen.setdefault(d["stage"], (c["template"], {}))[1]
+        for e in parsed["entries"]:
+            count[e["section"]] = count.get(e["section"], 0) + 1
+        out += [{**e, "taskId": d.get("taskId", "")} for e in parsed["errors"] if e["entity"] or e["field"] or not e["section"] or " entries; found " not in e["message"]]
+        if not parsed["entries"] and not parsed["errors"] and d["text"].strip():
+            out.append({"section": "", "entity": "", "field": "", "value": "", "message": "no section of the template could be read", "taskId": d.get("taskId", "")})
+    for stage, (template, count) in seen.items():
+        for sec in template["sections"]:
+            lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
+            n = count.get(sec["id"], 0)
+            if n < int(lo) or (hi != "n" and n > int(hi)):
+                out.append({"section": sec["id"], "entity": "", "field": "", "value": str(n), "message": f"{sec['id']} needs {sec.get('cardinality')} entries; found {n}", "taskId": ""})
+    return out
 
 
 # ---- the build

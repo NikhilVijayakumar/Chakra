@@ -35,7 +35,7 @@ def overview(ctx, req: dict) -> dict:
     cfg = plotsettings.get(ctx, p.id) or {}
     if not cfg:
         return {"v2": False, "agile": False}  # a project that is not a plot project
-    pin = {"bundle": "Samanvaya", "hash": plottemplates.revision(ctx)}  # every project uses the plot templates Samanvaya holds
+    pin = {"bundle": "Samanvaya", "hash": plottemplates.revision(ctx, p.id)}  # every project uses the plot templates Samanvaya holds
     folder = plotgraph.folder_of(ctx, p.id)
     versions, accepted = [], None
     if (folder / "graph.sqlite").is_file():
