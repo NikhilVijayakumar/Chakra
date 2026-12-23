@@ -59,14 +59,15 @@ def _leftovers(ctx, p, stage: str, rnd: dict, data: dict) -> None:
 
 
 def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
-    cfg = plotsettings.get(ctx, p.id)
-    if cfg and cfg.get("v2"):  # the v2 flow: corrections in a sprint of their own (plotv2.py); a sprint it does not handle goes on below
-        from . import plotv2
+    if not plotsettings.get(ctx, p.id):
+        return False, None
+    from . import plotv2
 
-        done = plotv2.after(ctx, req, p, sprint)
-        if done[0]:
-            return done
-    if not cfg or not cfg.get("auditPerStage") or not any(s["name"] == "Planning" for s in p.rows("Sprints")):
+    done = plotv2.after(ctx, req, p, sprint)  # the plot flow: corrections in a sprint of their own (plotv2.py); the old audit rounds below are for a sprint it does not handle
+    if done[0]:
+        return done
+    cfg = plotsettings.get(ctx, p.id)
+    if not cfg.get("auditPerStage") or not any(s["name"] == "Planning" for s in p.rows("Sprints")):
         return False, None
     if any(t["status"] != "done" for t in p.rows("Backlog") if t.get("sprint_id") == sprint["id"]):
         return True, None

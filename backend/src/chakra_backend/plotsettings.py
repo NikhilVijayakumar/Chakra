@@ -28,9 +28,10 @@ DEFAULTS = {
     "brainstorm": False,  # the Pitch stage makes the idea; True adds the scored brainstorm of the whole team before the first stage
     "carryLeftovers": True,  # after the last round the open gaps go into the stage output and the work goes on
     "auditPerStage": True,
+    "qa": True,  # the quality checks of the stages (decision 61): a project turns them off in Settings. The default is on (a default Claude chose, for the owner to confirm)
+    "audit": True,  # the final audit of the events (decision 61), the same
     "semanticStages": ["Plot structure", "Events"],  # v2: where a model reads the candidate against the graph (and craft knowledge) at the checkpoint; its findings never decide a gate alone
     "semanticCompare": "graph",  # graph, common or both
-    "v2": True,  # the v2 workflow (plotv2.py) is the plot workflow: starts at Core idea, code-made stage structure, corrections in their own sprint, no forced pass. A project already made keeps what its file says.
 }
 
 

@@ -16,13 +16,14 @@ from . import planning, plotgraph, plotpatch, plotsettings, projects, studio, st
 
 AUDIT, PATCH, SEMANTIC = "plot_audit", "plot_patch_apply", "plot_semantic"
 ENRICH = "plot_enrich"  # a code step that asks a model, one call per item, for the links the text needs a reader for (`plotenrich`)
-ENRICH_STAGES = ("Bible", "Plot structure", "Chapters", "Events")  # on for a project pinned to the `layered` bundle; any other project names them in settings `enrichStages`
+ENRICH_STAGES = ("Core idea", "Bible", "Plot structure", "Chapters", "Events")  # the graph is linked after every stage (decision 36); settings `enrichStages` can name others
 CORRECTION = "Correction"  # the name of a correction sprint: "Correction 1 · <stage>"
 MAX_ROSTER = 40  # most entries one roster may list; more is cut, and said
 
 
 def enabled(ctx, project_id: str) -> bool:
-    return bool((plotsettings.get(ctx, project_id) or {}).get("v2"))
+    """True for a plot project: the plot workflow is this one (spec `plot-v2-only-workflow`); a project of another product is not touched."""
+    return bool(plotsettings.get(ctx, project_id))
 
 
 # ---- the roster a lead answers with
@@ -199,9 +200,7 @@ def enrich_stages(ctx, p) -> tuple[str, ...]:
     from . import plottemplates
 
     cfg = plotsettings.get(ctx, p.id) or {}
-    if "enrichStages" in cfg:
-        return tuple(cfg["enrichStages"])
-    return ENRICH_STAGES if (plottemplates.pinned(ctx, p.id) or {}).get("bundle") == "layered" else ()
+    return tuple(cfg["enrichStages"]) if "enrichStages" in cfg else ENRICH_STAGES
 
 
 # ---- the predefined review work of a stage: graph check first, then QA, then the audit at the checkpoints
@@ -237,7 +236,8 @@ def checkpoint_tasks(ctx, p, base: dict, sid: str, stage: str, mine: list[dict])
     for t in qa:
         row = p.find("Backlog", t["id"])
         p.put("Backlog", row | {"depends_on": ";".join(dict.fromkeys([*[d for d in row.get("depends_on", "").split(";") if d], check, after]))})
-    if stage in ((plotsettings.get(ctx, p.id) or {}).get("auditStages", AUDIT_STAGES)):
+    cfg_ = plotsettings.get(ctx, p.id) or {}
+    if cfg_.get("audit", True) and stage in cfg_.get("auditStages", AUDIT_STAGES):  # the audit is a project setting (decision 61)
         linked = [e for e in team if e["app"] == plotflow.LINKED_APP and e["level"] in plotflow.LINKED_LEVELS and e["id"] not in writers]
         auditor = next((e for e in linked if "qa lead" in e["project_role"].lower() and "direction" in e["project_role"].lower()), None) or next((e for e in linked if "qa lead" in e["project_role"].lower()), None)
         if auditor:
@@ -396,7 +396,6 @@ def after(ctx, req: dict, p, sprint: dict) -> tuple[bool, dict | None]:
 # ---- the analysis sprint of a stage: analyse, ask the lead for a roster, expand it
 STAGE_KINDS = {"Bible": ["character", "setting"], "Plot structure": ["sequence", "beat"], "Chapters": ["chapter"], "Events": ["event"]}  # what a lead lists, by stage; settings `rosterKinds` overrides
 ROSTER_DEFAULTS = {"technology": 1, "crime": 1, "belief": 1, "character": 3, "setting": 2, "sequence": 3, "beat": 6, "chapter": 8, "event": 16}  # used when a roster cannot be read
-SKIP_STAGES = ("Pitch",)  # a v2 project starts at Core idea; settings `skipStages` overrides
 FULL_STAGES = ("Plot structure", "Events")  # unverified guess for "S4 and S6"; settings `fullAnalysisStages` overrides
 ANALYSE, EXPAND = "plot_analyse", "plot_roster_expand"
 ANALYSIS = "Analysis"  # the name of an analysis sprint: "Analysis · <stage>"
@@ -409,7 +408,7 @@ def _stage_line(task: dict) -> str:
     return m[1].strip() if m else ""
 
 
-EXTRA_KINDS = ("technology", "crime", "belief")  # Bible sections of the `layered` bundle that are not characters or settings
+EXTRA_KINDS = ("technology", "crime", "belief")  # Bible sections that are not characters or settings
 
 
 def roster_kinds(ctx, project_id: str, stage: str) -> list[str]:
@@ -417,12 +416,7 @@ def roster_kinds(ctx, project_id: str, stage: str) -> list[str]:
 
     kinds = list(((plotsettings.get(ctx, project_id) or {}).get("rosterKinds") or STAGE_KINDS).get(stage, []))
     have = [s["id"] for s in ((plottemplates.contract_for(ctx, project_id, stage) or {}).get("template", {}).get("sections", []))]
-    return kinds + [k for k in EXTRA_KINDS if stage == "Bible" and k in have and k not in kinds]  # only when the pinned template has the section
-
-
-def skipped(ctx, project_id: str) -> tuple[str, ...]:
-    cfg = plotsettings.get(ctx, project_id) or {}
-    return tuple(cfg.get("skipStages", SKIP_STAGES)) if cfg.get("v2") else ()
+    return kinds + [k for k in EXTRA_KINDS if stage == "Bible" and k in have and k not in kinds]  # only when a template has the section
 
 
 def seed_idea(ctx, p, tasks: list[dict]) -> None:
@@ -511,10 +505,12 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
     if candidate:
         sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
         docs = plotbuild.collect(ctx, p, sid) if sid else []
-        division = next((d["name"] for d in studio._rows(ctx, "divisions") if d["id"] == p.row["division_id"]), "")
-        plottemplates.pin(ctx, p.id, genre=division)  # the project names its bundle (and genre) from now on
         contract = plottemplates.contract_for(ctx, p.id, stage)
         docs = [{**d, "contract": contract} for d in docs] if contract else docs
+        if stage == "Core idea" and docs:  # the premise's proper title replaces the working title the project started with (a title the owner chose is left alone)
+            from . import plotflow
+
+            plotflow.name_project(ctx, p, docs[0].get("text", ""), strict=True)
         if not docs:
             return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"No finished output of {stage} to build a graph from yet."}
         out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2"})
@@ -639,7 +635,7 @@ def _expand(ctx, p, task: dict, me: dict) -> dict:
         warn = "The roster could not be used (" + ("; ".join(problems) or "no entries") + "); plain defaults were made."
     work = next((s for s in p.rows("Sprints") if s["status"] == "planned" and s["name"].startswith("Sprint ") and s["name"].endswith(f"· {stage}")), None)
     sid = next((s["id"] for s in studio._rows(ctx, "stages") if s["name"] == stage), "")
-    base = {"projectId": p.id, "actorId": task["assignee_id"]}
+    base = {"projectId": p.id}  # the stories and tasks are made as the owner: a virtual employee may not manage the project, so the lead's own id would be refused
     sctx = studioprojects._sctx(ctx)
     epic = next((e for e in p.rows("Epics") if e.get("milestone_id") and (p.find("Milestones", e["milestone_id"]) or {}).get("name", "").split(":", 1)[0] == stage), None) or next(iter(p.rows("Epics")), None)
     stage_tasks = [t for t in planning._tasks(p) if t.get("stage") == sid and t.get("sprint_id") == (work or {}).get("id") and not t.get("kind") and t.get("task_template_id")]

@@ -6,7 +6,7 @@ import json
 from . import plotask2, plotdomains, plotgraph, plotissues, plotpatch, plotsettings, plottemplates, records, studio, studioprojects, vfs
 from .errors import ChakraError
 
-SETTABLE = {"v2": bool, "auditStages": list, "fullAnalysisStages": list, "correctSeverities": list, "lookupRounds": int, "skipStages": list, "semanticStages": list, "enrichStages": list, "semanticCompare": str}
+SETTABLE = {"qa": bool, "audit": bool, "auditStages": list, "fullAnalysisStages": list, "correctSeverities": list, "lookupRounds": int, "semanticStages": list, "enrichStages": list, "semanticCompare": str}
 KIND = (("Analysis · ", "analysis"), ("Correction ", "correction"), ("Sprint ", "work"))
 
 
@@ -33,12 +33,9 @@ def overview(ctx, req: dict) -> dict:
     """`{projectId}`: whether the project is v2, its pinned template bundle, the graph versions, the gate of each stage, the sprints by kind and the open issues by severity."""
     p = studioprojects._p(ctx, req, write=False)
     cfg = plotsettings.get(ctx, p.id) or {}
-    if not cfg.get("v2"):
-        return {"v2": False, "agile": bool(cfg)}
-    pin = vfs.read_json(ctx, plottemplates.PIN.format(id=p.id), None)
-    if pin:  # the bundle is the latest saved: say what it is now
-        b = plottemplates.load(ctx, pin["bundle"])
-        pin = pin | {"hash": b["hash"], "savedAt": b.get("savedAt", "")}
+    if not cfg:
+        return {"v2": False, "agile": False}  # a project that is not a plot project
+    pin = {"bundle": "Samanvaya", "hash": plottemplates.revision(ctx)}  # every project uses the plot templates Samanvaya holds
     folder = plotgraph.folder_of(ctx, p.id)
     versions, accepted = [], None
     if (folder / "graph.sqlite").is_file():

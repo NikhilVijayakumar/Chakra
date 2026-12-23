@@ -303,11 +303,42 @@ def task_info(ctx, p, task: dict) -> str:
     return retrieve(sctx, p, list(dict.fromkeys([*auto, *((row["data"].get("tools") or []) if row else [])])), task)
 
 
+def _fill_of(f: dict) -> str:
+    """What to write for one field of a plot template, in words a model follows."""
+    t, hint = f.get("type"), f.get("hint") or ""
+    how = {"text": "plain text on one line", "number": f"a whole number from {f.get('min', 1)} to {f.get('max', 5)}", "ref": f"the exact name of one {f.get('ref')} written elsewhere",
+           "reflist": f"the exact names of {f.get('ref')} items, separated by ;", "weights": f"every {f.get('ref')} name with a number 0 to 3, like `Name 2; Other 3`",
+           "enum": "one of " + ", ".join(f.get("values") or [])}.get(str(t), "text")
+    return f"<fill: {hint} ({how}{'' if f.get('state') == 'required' else '; leave it out if nothing applies'})>"
+
+
+def _plot_skeleton(row: dict, step: str) -> str:
+    """The answer layout of a plot template (what `plotstores.parse` reads): a `##` heading for the section, a `###` heading for each entry, one `field: value` line for each field. A step
+    (plan, hook, detail, order) asks only for the fields of that step."""
+    d = row["data"]
+    lines = [d.get("guidance", "").strip(), "", "Answer in exactly this layout: a `##` heading for each section, a `###` heading with a short name for each entry, then one `field: value` line for each field. "
+             "Write nothing before the first heading or after the last entry.", ""]
+    steps = {f.get("step") for s in d["sections"] for f in s["fields"].values() if f.get("step")}
+    mine = step if step in steps else ""
+    for s in d["sections"]:
+        card = str(s.get("cardinality", "0..n"))
+        many = card.endswith("n")
+        lines += [f"## {s['heading']}", s.get("hint", ""), "Write one entry." if not many else ("Write one `###` entry for each one, at least one." if card.startswith("1") else "Write one `###` entry for each one; none if none applies."), "",
+                  f"### <short name of this {s['kind']}>"]
+        lines += [f"{n}: {_fill_of(f)}" for n, f in s["fields"].items() if not mine or f.get("step") in (None, mine)]
+        lines.append("")
+    if d.get("acceptance"):
+        lines += ["It is accepted when: " + "; ".join(d["acceptance"]) + "."]
+    return "\n".join(lines).strip()
+
+
 def skeleton(ctx, req: dict) -> dict:
-    """`{name}`: the template as text for a model: fixed parts given, slots marked to fill."""
+    """`{name}`: the template as text for a model: fixed parts given, slots marked to fill. `step` (the workflow step's key) picks the fields of a plot template written in more than one step."""
     row = _template(ctx, str(req.get("name") or ""))
     if not row:
         raise ChakraError("not_found", f"no template '{req.get('name')}'")
+    if row["data"].get("product") == "plot" and any(s.get("fields") for s in row["data"].get("sections", [])):
+        return {"text": _plot_skeleton(row, str(req.get("step") or "").rsplit("-", 1)[-1])}
     if row["data"].get("format") == "json":
         return {"text": json.dumps({x["heading"]: f"<fill: {x.get('hint', '')}>" for x in row["data"]["sections"]}, indent=2)}
     lines = ["Answer with exactly these sections, in this order. Keep every heading and fixed text as written; write only where it says <fill>.", ""]
@@ -318,14 +349,14 @@ def skeleton(ctx, req: dict) -> dict:
     return {"text": "\n".join(x for x in lines if x is not None).strip()}
 
 
-def with_template(ctx, base: str, name: str) -> str:
+def with_template(ctx, base: str, name: str, step: str = "") -> str:
     """The task's output description plus the template's structure (a missing template leaves it as it was)."""
     from . import lmstudio
     row = _template(ctx, name)
     if lmstudio._json_schema(base) or re.search(r"json", base, re.I) or (row and row["data"].get("format") == "json"):
         return base  # a JSON answer follows its schema; a markdown skeleton would break it
     try:
-        return (base.rstrip() + "\n\n" + skeleton(ctx, {"name": name})["text"]).strip()
+        return (base.rstrip() + "\n\n" + skeleton(ctx, {"name": name, "step": step})["text"]).strip()
     except ChakraError:
         return base
 

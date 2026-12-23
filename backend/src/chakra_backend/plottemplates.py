@@ -299,12 +299,37 @@ def pinned(ctx, project_id: str) -> dict | None:
     return load(ctx, got["bundle"]) | {"pin": got} if got else None
 
 
+def _plot_rows(ctx) -> list[dict]:
+    """The plot output templates Samanvaya holds (`policy` rows of kind `template`, product `plot`), in the order the defaults list them; rows the owner added come after, by name. A row marked `enabled: false` is not used."""
+    from . import plottemplatedata, policy
+
+    order = {r[0]: i for i, r in enumerate(plottemplatedata.ROWS)}
+    rows = [r for r in policy.rows(studio.studio_db(ctx), "template") if r["data"].get("product") == "plot" and r["data"].get("enabled", True) and r["data"].get("sections")]
+    return sorted(rows, key=lambda r: (order.get(r["id"], len(order)), r["name"]))
+
+
+def stage_template(ctx, stage: str) -> dict | None:
+    """The template of one stage, put together from its rows in Samanvaya (the Bible is many rows, one for each area). None when the stage has none."""
+    rows = [r for r in _plot_rows(ctx) if r["data"].get("stage") == stage]
+    if not rows:
+        return None
+    ref: dict = {}
+    for r in rows:
+        ref |= r["data"].get("refSyntax") or {}
+    sections = [s for r in rows for s in r["data"]["sections"]]
+    return {"template": {"sections": sections, "acceptance": [a for r in rows for a in r["data"].get("acceptance", [])]}, "refSyntax": ref,
+            "revision": _hash({"rows": [[r["id"], r["data"]] for r in rows]}), "bundle": "Samanvaya"}
+
+
+def revision(ctx) -> str:
+    """One hash over every plot template, for the places that say which templates a project worked from."""
+    return _hash({"rows": [[r["id"], r["data"]] for r in _plot_rows(ctx)]})
+
+
 def contract_for(ctx, project_id: str, stage: str) -> dict | None:
-    """The template of a stage in the project's bundle, with the bundle's reference patterns, or None when the project has no bundle or the stage has no template. `revision` is the hash of the content
-    that was read, so a node's ledger says which template text produced it."""
-    b = pinned(ctx, project_id)
-    t = b["stages"].get(stage) if b else None
-    return {"template": t, "refSyntax": b["refSyntax"], "revision": b["hash"], "bundle": b["bundle"]} if b and t else None
+    """The template of a stage, with its reference patterns, from Samanvaya, or None when the stage has none. `revision` is the hash of the content that was read, so a node's ledger says which template
+    text produced it. Every project uses the same templates."""
+    return stage_template(ctx, stage)
 
 
 # ---- commands
@@ -318,7 +343,15 @@ def list_cmd(ctx, req: dict) -> dict:
 
 
 def get_cmd(ctx, req: dict) -> dict:
-    return {"bundle": load(ctx, records.text(req, "bundle", required=True))}
+    name = records.text(req, "bundle", required=True)
+    if name == "Samanvaya":  # what the projects run on: the stage templates in Samanvaya, in the shape the stage views read
+        stages: dict = {}
+        for r in _plot_rows(ctx):
+            st = stages.setdefault(str(r["data"].get("stage")), {"layer": r["data"].get("layer", ""), "sections": [], "acceptance": []})
+            st["sections"] += r["data"]["sections"]
+            st["acceptance"] += r["data"].get("acceptance", [])
+        return {"bundle": {"stages": stages}}
+    return {"bundle": load(ctx, name)}
 
 
 def save_cmd(ctx, req: dict) -> dict:

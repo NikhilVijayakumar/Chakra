@@ -253,8 +253,8 @@ COMMANDS = {("studio", "command-list"): listing, ("studio", "command-decide"): d
 
 
 def rounds(ctx, p) -> int:
-    """How many rounds of lookups a task may take: a v2 project keeps to 2 (settings `lookupRounds`), a legacy one to `MAX_ROUNDS`."""
+    """How many rounds of lookups a task may take: a plot project keeps to 2 (settings `lookupRounds`), another project to `MAX_ROUNDS`."""
     from . import plotsettings
 
     cfg = plotsettings.get(ctx, p.id) or {}
-    return int(cfg.get("lookupRounds", 2)) if cfg.get("v2") else MAX_ROUNDS
+    return int(cfg.get("lookupRounds", 2)) if cfg else MAX_ROUNDS
