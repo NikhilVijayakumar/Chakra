@@ -232,3 +232,57 @@ def repair(ctx, p, stage: str, docs: list[dict]) -> list[str]:
                     _save(ctx, p, other, text2, who2)
                     notes.append(f"{_label(other)}: {who2} corrected {n2} entries on the request of {who}")
     return notes
+
+
+# ---- the graph's own checks (after the graph is built): the lead of the layer that wrote the part is called, once
+def _doc_with(docs: list[dict], title: str) -> dict | None:
+    k = _key(title.split("#")[0])
+    return next((d for d in docs if d.get("taskId") and any(_key(e["title"]) == k for sec in _split(d["text"]) for e in sec["entries"])), None)
+
+
+def graph_problems(stage: str, docs: list[dict], g, ck: dict) -> tuple[dict[str, list[dict]], dict[str, list[str]]]:
+    """What the graph checks found that the lead of this stage can correct: `entries` (a problem in an entry of a document: by document) and `needs` (a gap no one entry holds, said in words: by
+    document). A gap of a later layer waits for that layer's stage; an unknown name is put to the lead too (it corrects it, or leaves it and the name is approved for the project)."""
+    entries: dict[str, list[dict]] = {}
+    needs: dict[str, list[str]] = {}
+    for x in ck.get("expansionGaps", []):
+        if x["layer"] != stage:
+            continue
+        d = next((d for d in docs if d.get("taskId") and stage.lower() in _label(d).lower()), None)
+        if d:
+            needs.setdefault(d["taskId"], []).append(x["message"])
+    for x in ck.get("temporal", {}).get("errors", []):
+        node = g.nodes.get(x["node"])
+        d = _doc_with(docs, node["title"]) if node and node["stage"] == stage else None
+        if d:
+            entries.setdefault(d["taskId"], []).append({"section": "", "entity": g.nodes[x["node"]]["title"].split("#")[0], "field": "", "message": x["message"]})
+    for x in ck.get("unknownNames", []):
+        node = g.nodes.get(x["node"])
+        d = _doc_with(docs, node["title"]) if node and node["stage"] == stage else None
+        if d:
+            from . import plotregistry
+
+            entries.setdefault(d["taskId"], []).append({"section": "", "entity": node["title"].split("#")[0], "field": "", "message":
+                f"'{x['name']}' is not in the list of {x['registry']} ({', '.join(sorted(plotregistry.known(None, x['registry'])))}). Use one of them, or leave it as it is if the story needs a new name"})
+    return entries, needs
+
+
+def repair_graph(ctx, p, stage: str, docs: list[dict], g, ck: dict) -> list[str]:
+    """One round of corrections for `graph_problems`. Returns what was done; the documents hold the corrected text (the caller builds the graph again when it is not empty)."""
+    entries, needs = graph_problems(stage, docs, g, ck)
+    if not entries and not needs:
+        return []
+    tasks, team = _tasks(p), {e["id"]: e for e in planning._team(ctx, p)}
+    by_task = {d["taskId"]: d for d in docs if d.get("taskId")}
+    notes: list[str] = []
+    for tid in [*entries, *(t for t in needs if t not in entries)]:
+        d = by_task[tid]
+        extra = ("The graph checks found these gaps, which no single entry holds. Correct or add the entries that close them:\n" + "\n".join(f"- {m}" for m in needs.get(tid, []))) if needs.get(tid) else ""
+        who, reply = _store_lead_call(ctx, p, stage, docs, d, entries.get(tid, []), tasks, team, extra)
+        text, n = merge(d["text"], reply)
+        if n:
+            _save(ctx, p, d, text, who)
+            notes.append(f"{_label(d)}: {who} corrected {n} entries after the graph checks")
+        else:
+            notes.append(f"{_label(d)}: {who} gave no usable correction after the graph checks")
+    return notes

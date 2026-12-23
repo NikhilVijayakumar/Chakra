@@ -33,12 +33,14 @@ PREFIX = {"character": "CHAR", "place": "PLACE", "event": "EVT", "chapter": "CH"
 RELATIONS = {"MENTIONS": "names or uses", "ABOUT": "describes", "CAUSES": "is the cause of", "PRECEDES": "comes before in story time", "SETS_UP": "plants for a later payoff",
              "PAYS_OFF": "resolves what was planted", "REVEALS": "makes known", "BELONGS_TO": "is part of", "PARTICIPATES_IN": "takes part in", "LOCATED_AT": "happens at", "DEVELOPS": "carries forward", "EMBODIES": "is a person of",
              "USES": "makes use of", "EVIDENCES": "is evidence of", "LEARNS": "finds out", "INVOLVES": "involves", "CHANGES": "changes the state of", "ARC_IN": "has an arc stage in",
-             "CARRIES": "shows (emphasis 0-3 in the edge qualifier `weight`)", "KNOWS": "knows (a fact, a secret, a person)"}
+             "CARRIES": "shows (emphasis 0-3 in the edge qualifier `weight`)", "KNOWS": "knows (a fact, a secret, a person)",
+             "OWNS": "has as a part of its own (a child entry: a milestone, a fact, a setup)", "SUPPORTS": "supports", "CHALLENGES": "challenges", "REALIZES": "realizes", "INFLUENCES": "influences",
+             "CONTAINS": "is a place that holds", "DURING": "happens within the time of", "OVERLAPS": "overlaps in time", "SIMULTANEOUS_WITH": "happens at the same time as"}
 # a field label -> (relation, the node holding the field is the source of the edge, store the named things are looked up in)
 LABELS = {"cause": ("CAUSES", False, "plot"), "causes": ("CAUSES", False, "plot"), "origin": ("CAUSES", False, "plot"), "after": ("CAUSES", False, "plot"),
           "sets up": ("SETS_UP", True, "plot"), "pays off": ("PAYS_OFF", True, "plot"), "reveals": ("REVEALS", True, ""), "before": ("PRECEDES", True, "plot"),
           "chapter": ("BELONGS_TO", True, "plot"), "participants": ("PARTICIPATES_IN", False, "character"), "setting": ("LOCATED_AT", True, "setting"),
-          "location": ("LOCATED_AT", True, "setting"), "develops": ("DEVELOPS", True, "intent"), "embodies": ("EMBODIES", True, "intent"), "events": ("BELONGS_TO", False, "plot")}
+          "location": ("LOCATED_AT", True, "setting"), "develops": ("DEVELOPS", True, "intent"), "embodies": ("EMBODIES", True, "intent"), "events": ("BELONGS_TO", False, "plot"), "parent": ("CONTAINS", False, "setting")}
 # labels of the layered bundle (spec `plot-v2-layered-knowledge`): read only from an entry that a stage template produced, so free text in a legacy output is never turned into links
 LAYERED_LABELS = {"uses": ("USES", True, "technology"), "evidences": ("EVIDENCES", True, "crime"), "learns": ("LEARNS", True, "crime"), "interacts": ("INVOLVES", True, "relationship"),
                   "changes": ("CHANGES", True, ""), "arc": ("ARC_IN", False, "character"), "knows": ("KNOWS", True, "")}
@@ -150,7 +152,9 @@ def read_entries(documents: list[dict]) -> tuple[list[dict], list[str]]:
             parsed = plottemplates.parse_stage(text, d["contract"]["template"], d["contract"]["refSyntax"], d.get("step", ""))
             for e in parsed["entries"]:
                 span = spans.get(e["heading"]) or (0, len(text), _slug(e["name"]))
-                entries.append({**e, "stage": d["stage"], "artifact": d.get("artifact") or d["stage"], "revision": str(d.get("revision") or d["contract"].get("revision", "")),
+                sec = next((s for s in d["contract"]["template"]["sections"] if s["id"] == e.get("section")), None)
+                refs = [{"label": fn, "ref": f["ref"], "list": f["type"] == "reflist"} for fn, f in ((sec or {}).get("fields") or {}).items() if f["type"] in ("ref", "reflist")]  # what the template says is a reference
+                entries.append({**e, "refFields": refs, "stage": d["stage"], "artifact": d.get("artifact") or d["stage"], "revision": str(d.get("revision") or d["contract"].get("revision", "")),
                                 "owner": bool(d.get("owner")), "artifact_hash": _hash(text), "span": span, "section_hash": _hash(text[span[0]:span[1]])})
             continue
         for e in plotstores.parse(text):
@@ -199,7 +203,7 @@ def problems(documents: list[dict]) -> list[dict]:
             if (owner.get("taskId", ""), sec_id, slot["name"].lower(), fname) not in said:
                 out.append({"section": sec_id, "entity": slot["name"], "field": fname, "value": "", "message": f"{fname} is required (the {f['step']} step writes it)", "taskId": owner.get("taskId", "")})
     for stage, template in seen.items():
-        for sec in template["sections"]:
+        for sec in (s for s in template["sections"] if not s.get("parent")):
             lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
             n = len({k[2] for k in entities if k[0] == stage and k[1] == sec["id"]})
             if n < int(lo) or (hi != "n" and n > int(hi)):
@@ -208,6 +212,27 @@ def problems(documents: list[dict]) -> list[dict]:
 
 
 # ---- the build
+GENRE = "Psychological Thriller"  # the one genre of the one workflow; written by the app, never by a model (owner, 2026-12-24)
+
+
+def _ensure_genre(db, manifest: dict, taken: dict[str, int]) -> None:
+    """The genre is the first node of every project's graph, put there by the app: later stages weight it in `carries` and the genre analysis reads it."""
+    if any(db.execute("SELECT 1 FROM node WHERE id=? AND kind='genre'", (nid,)).fetchone() for nid in manifest["nodes"]):
+        return
+    row = db.execute("SELECT id FROM node WHERE kind='genre' LIMIT 1").fetchone()
+    nid = row[0] if row else _next_id(db, "genre", taken)
+    if not row:
+        db.execute("INSERT INTO node (id, store, kind, locked, derived_of, created) VALUES (?,?,?,?,?,?)", (nid, "intent", "genre", 0, "", int(time.time())))
+    fields = {"statement": f"The primary genre of the project is {GENRE}."}
+    body = "\n".join(f"{k}: {v}" for k, v in fields.items())
+    h = _hash(GENRE, body, fields, "Project", [])
+    db.execute("INSERT OR IGNORE INTO node_rev (node_id, hash, title, body, fields, stage, unresolved) VALUES (?,?,?,?,?,?,?)", (nid, h, GENRE, body, json.dumps(fields), "Project", "[]"))
+    db.execute("INSERT OR IGNORE INTO alias (store, key, node_id, title) VALUES (?,?,?,?)", ("intent", _slug(GENRE), nid, GENRE))
+    manifest["nodes"][nid] = h
+    if nid in manifest["removed"]:
+        manifest["removed"].remove(nid)
+
+
 def build(ctx, req: dict) -> dict:
     """`{projectId, stage, phase, documents: [{stage, text, artifact?, revision?, owner?}], accept?, into?}`. Returns the new candidate (or accepted) version, or says nothing changed or the build was blocked."""
     by, _ = knowfiles._author(req)
@@ -230,9 +255,10 @@ def build(ctx, req: dict) -> dict:
     taken: dict[str, int] = {}
     warnings: list[str] = []
     with db:  # one transaction: all of the candidate, or none
+        manifest = {"nodes": dict(base["nodes"]), "edges": [], "removed": list(base["removed"])}
+        _ensure_genre(db, manifest, taken)  # first, so a `carries` line can name it
         nodes, ids = _nodes(db, entries, taken)
         edges, unresolved = _edges(db, entries, ids)
-        manifest = {"nodes": dict(base["nodes"]), "edges": [], "removed": list(base["removed"])}
         written = set(ids.values())
         for nid, n in nodes.items():
             h = _hash(n["title"], n["body"], n["fields"], n["stage"], sorted(unresolved.get(nid, [])))
@@ -247,7 +273,7 @@ def build(ctx, req: dict) -> dict:
             manifest["nodes"].pop(nid, None)
         keep = [e for e in base["edges"] if not _edge_of(db, e, set(written) | set(gone)) ]
         for e in edges:
-            db.execute("INSERT OR IGNORE INTO edge (id, src, rel, dst, qualifiers, eff_from, eff_to) VALUES (?,?,?,?,?,?,?)", (e["id"], e["src"], e["rel"], e["dst"], json.dumps(e["qualifiers"]), "", ""))
+            db.execute("INSERT OR IGNORE INTO edge (id, src, rel, dst, qualifiers, eff_from, eff_to) VALUES (?,?,?,?,?,?,?)", (e["id"], e["src"], e["rel"], e["dst"], json.dumps(e["qualifiers"]), e["qualifiers"].get("valid from", ""), e["qualifiers"].get("valid until", "")))
         kept = {r["edge_id"] for r in db.execute("SELECT edge_id, src, dst, src_hash FROM link_model") if manifest["nodes"].get(r["src"]) == r["src_hash"] and r["dst"] in manifest["nodes"]}  # a model's link stays while the text it was made from is unchanged
         manifest["edges"] = sorted({*keep, *kept, *(e["id"] for e in edges)})
         manifest["edges"] = [e for e in manifest["edges"] if _live_edge(db, e, manifest)]
@@ -342,12 +368,23 @@ def _nodes(db, entries: list[dict], taken: dict[str, int]) -> tuple[dict[str, di
     """Give every entry its id (kept when it is a known entity, new otherwise); returns the node contents and (store, name key) -> id."""
     nodes: dict[str, dict] = {}
     ids: dict[tuple, str] = {}
+    parents: dict[tuple, str] = {}  # (section, parent name) -> node id: the children written under it take their id from it
     for e in entries:
+        if e.get("link"):
+            continue  # a link is an edge (made in `_edges`), not a node
         store, kind, name = e["store"], e["kind"], e["name"]
-        nid = _match(db, store, kind, name, e["fields"])
-        if nid is None:
-            nid = _next_id(db, kind, taken)
-            db.execute("INSERT INTO node (id, store, kind, locked, created) VALUES (?,?,?,?,?)", (nid, store, kind, int(e["owner"]), int(time.time())))
+        pid = parents.get((e["parentSection"], e["parent"].lower())) if e.get("parent") else None
+        if pid:  # a child: its id is its parent's id and its own identifier, so it keeps its id for as long as the parent does
+            nid = f"{pid}.{e['childId'].upper()}"
+            if not db.execute("SELECT 1 FROM node WHERE id=?", (nid,)).fetchone():
+                db.execute("INSERT INTO node (id, store, kind, locked, created) VALUES (?,?,?,?,?)", (nid, store, kind, int(e["owner"]), int(time.time())))
+        else:
+            nid = _match(db, store, kind, name, e["fields"])
+            if nid is None:
+                nid = _next_id(db, kind, taken)
+                db.execute("INSERT INTO node (id, store, kind, locked, created) VALUES (?,?,?,?,?)", (nid, store, kind, int(e["owner"]), int(time.time())))
+        if e.get("section") and not e.get("parent"):
+            parents[(e["section"], name.lower())] = nid
         body = "\n".join([*(f"{k}: {v}" for k, v in e["fields"].items()), *((f"{k}:\n" if k != "text" else "") + "\n".join(f"- {i}" for i in v) for k, v in e["items"].items())]) or e.get("line", "")
         locked = db.execute("SELECT locked FROM node WHERE id=?", (nid,)).fetchone()[0]
         if locked and not e["owner"] and nid in _current(db):  # the owner's text stays as supplied: later output adds a derived field, it does not replace
@@ -358,6 +395,9 @@ def _nodes(db, entries: list[dict], taken: dict[str, int]) -> tuple[dict[str, di
         for k in {_key(kind, name), *(_key(kind, x) for lab in RENAMED for x in re.split(r"[;,]", e["fields"].get(lab, "")) if x.strip())}:
             db.execute("INSERT OR REPLACE INTO alias (store, key, node_id, title) VALUES (?,?,?,?)", (store, k, nid, name))
         ids[(store, _key(kind, name))] = nid
+        if pid:  # a child has no derived emotion or pace of its own
+            nodes[nid]["fields"] = {**nodes[nid]["fields"], "parent": pid, "childId": e["childId"]}
+            continue
         for lab in ("emotion", "feels", "mood"):  # derived nodes, as in the legacy stores
             if e["fields"].get(lab) or (lab == "emotion" and (e["items"].get("arc") or e["fields"].get("emotion level"))):
                 dk = _slug("emotion of " + name)
@@ -405,7 +445,7 @@ def _current(db) -> dict[str, dict]:
 
 def _edges(db, entries: list[dict], ids: dict[tuple, str]) -> tuple[list[dict], dict[str, list[str]]]:
     """Edges of the entries: named things become MENTIONS, and a labelled field (`cause:`, `sets up:`, `chapter:` ...) becomes its relation. A name that is not there is listed on the node, not made an edge."""
-    names = {k[1]: nid for k, nid in ids.items() if k[0] in ("character", "setting", "crime", "technology")}
+    names = {k[1]: nid for k, nid in ids.items() if k[0] in ("character", "setting", "crime", "technology") and "." not in nid}  # a child is reached by its reference, not by a mention
     edges: dict[str, dict] = {}
     unresolved: dict[str, list[str]] = {}
 
@@ -414,9 +454,64 @@ def _edges(db, entries: list[dict], ids: dict[tuple, str]) -> tuple[list[dict], 
             eid = _hash(src, rel, dst, q)
             edges[eid] = {"id": eid, "src": src, "rel": rel, "dst": dst, "qualifiers": q}
 
+    pid_of = {(e["section"], e["name"].lower()): ids[(e["store"], _key(e["kind"], e["name"]))] for e in entries if e.get("section") and not e.get("parent") and not e.get("link")}
+    handled = {*LABELS, *LAYERED_LABELS, WEIGHTED[0]}  # the fields the tables know keep the relation they have; every other reference field the template declares is read from its type
+
+    def kind_of(nid: str) -> tuple[str, str]:
+        r = db.execute("SELECT store, kind FROM node WHERE id=?", (nid,)).fetchone()
+        return (r[0], r[1]) if r else ("", "")
+
+    def find(text: str, want: str) -> str | None:
+        """The node a reference names: a name, or `Parent#Id` for a child; `want` is the kind the template declares (a store, or a child kind such as milestone)."""
+        key = _slug(text if "#" in text else text.split(" - ")[0])  # a child reference is matched whole: `Ch1 - Open#B1` is not `Ch1`
+        fits = lambda nid: not want or want == "entity" or want in kind_of(nid)  # noqa: E731  (`entity`: an entry of any store, such as whatever a state change changes)
+        for hit in ([nid for (s, k), nid in ids.items() if k == key and fits(nid)], [nid for (s, k), nid in ids.items() if k.startswith(key + "-") and fits(nid)],
+                    [r[0] for r in db.execute("SELECT node_id FROM alias WHERE key=?", (key,)).fetchall() if fits(r[0])]):
+            if hit:
+                if "#" in text and len(set(hit)) > 1:
+                    return None  # `Anna#M2` names a milestone of the character and of the psychology entry: ambiguous, so it is listed as unresolved, never guessed
+                return hit[0]
+        return None
+
+    def rel_of(label: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_").upper()
+
     for e in entries:
+        if e.get("link"):  # one edge: the parent is the source, `to` the exact target, `type` the relation, every other field says why
+            f = e["fields"]
+            owner = pid_of.get((e["parentSection"], e["parent"].lower()))
+            src = owner
+            if f.get("from", "").strip():  # the link starts at a milestone the entry owns, not at the entry: `M3`, or `Anna#M3`
+                raw = f["from"].strip()
+                src = find(raw if "#" in raw else f"{e['parent']}#{raw}", next((r["ref"] for r in e.get("refFields") or [] if r["label"] == "from"), ""))
+                if not src and owner:
+                    unresolved.setdefault(owner, []).append(f"from: {raw}")
+                    continue
+            want = next((r["ref"] for r in e.get("refFields") or [] if r["label"] == "to"), "")
+            dst = find(f.get("to", "").strip(), want) if f.get("to", "").strip() else None
+            if src and dst:
+                add(src, rel_of(f.get("type", "") or "refers to"), dst, **{k: v for k, v in f.items() if k not in ("to", "type", "from") and v.strip()}, link=e["childId"])
+            elif src:
+                unresolved.setdefault(src, []).append(f"to: {f.get('to', '')}")
+            continue
         me = ids[(e["store"], _key(e["kind"], e["name"]))]
         f = e["fields"]
+        if e.get("parent"):
+            owner = pid_of.get((e["parentSection"], e["parent"].lower()))
+            if owner:
+                add(owner, "OWNS", me)
+        for rf in e.get("refFields") or []:  # a reference field the template declares, whatever its label
+            if rf["label"] in handled:
+                continue
+            value = f.get(rf["label"], "") or "; ".join(e["items"].get(rf["label"], []))
+            for ref in ([x.strip() for x in value.split(";") if x.strip()] if rf["list"] else [value.strip()]):  # a name may hold a comma or "and": only `;` separates
+                if not ref or ref.lower() in NO_REF:
+                    continue
+                hit = find(ref, rf["ref"])
+                if hit:
+                    add(me, rel_of(rf["label"]), hit)
+                else:
+                    unresolved.setdefault(me, []).append(f"{rf['label']}: {ref}")
         if e["store"] not in ("emotion", "pacing"):
             text = " ".join([f.get("participants", ""), f.get("operator", ""), f.get("setting", ""), f.get("evidence", ""), f.get("clues", ""), f.get("terms", ""), f.get("technology", ""), f.get("with", "")])
             low = text.lower()
@@ -459,6 +554,7 @@ def _alias_id(db, store: str, key: str) -> str | None:
 
 def _ledger(db, n: int, entries: list[dict], ids: dict[tuple, str], edges: list[dict], by: str) -> None:
     rows = []
+    entries = [e for e in entries if not e.get("link")]  # a link is an edge: its source is the parent entry, whose text it is written in
     for e in entries:
         nid = ids[(e["store"], _key(e["kind"], e["name"]))]
         ev = "owner_provided" if e["owner"] else "direct_extraction"
@@ -483,7 +579,7 @@ def _graph(db, manifest: dict) -> nx.MultiDiGraph:
     for eid in manifest["edges"]:
         r = db.execute("SELECT * FROM edge WHERE id=?", (eid,)).fetchone()
         if r and r["src"] in g and r["dst"] in g:
-            g.add_edge(r["src"], r["dst"], key=eid, rel=r["rel"], qualifiers=json.loads(r["qualifiers"]))
+            g.add_edge(r["src"], r["dst"], key=eid, rel=r["rel"], qualifiers=json.loads(r["qualifiers"]), eff_from=r["eff_from"], eff_to=r["eff_to"])
     return g
 
 
@@ -495,7 +591,7 @@ def project(g: nx.MultiDiGraph, *rels: str) -> nx.DiGraph:
     return p
 
 
-def _checks(g: nx.MultiDiGraph) -> dict:
+def _checks(g: nx.MultiDiGraph, folder: Path | None = None) -> dict:
     mentioned = {d for _, d, a in g.edges(data=True) if a["rel"] == "MENTIONS"} | {s for s, _, a in g.edges(data=True) if a["rel"] == "PARTICIPATES_IN"}
     orphans = [i for i, a in g.nodes(data=True) if a["kind"] == "character" and i not in mentioned]
     unused = [i for i, a in g.nodes(data=True) if a["kind"] in ("clue", "term") and i not in mentioned]
@@ -509,8 +605,18 @@ def _checks(g: nx.MultiDiGraph) -> dict:
     conflicts = [{"cause": s, "effect": d} for s, d in causal.edges if s in order and d in order and order[s] >= order[d]]  # CAUSES runs cause -> effect
     cycles = list(nx.simple_cycles(causal))[:10]
     no_hook = [i for i, a in g.nodes(data=True) if a["kind"] == "chapter" and not re.search(r"(?m)^(hook|ends?|closing|turn)\w*:\s*\S", a["body"], re.I)]
-    return {"counts": {"orphans": len(orphans), "unusedClues": len(unused), "timelineConflicts": len(conflicts) + len(cycles), "deadLinks": len(dead), "chaptersWithoutHook": len(no_hook)},
-            "orphans": orphans, "unusedClues": unused, "deadLinks": dead, "timelineConflicts": conflicts, "causeCycles": cycles, "chaptersWithoutHook": no_hook}
+    from . import plotexpand, plotplace, plottime
+
+    gaps = plotexpand.gaps(g)
+    when = plottime.problems(g)
+    where = plotplace.problems(g)
+    when = {"errors": when["errors"] + where["errors"], "warnings": when["warnings"] + where["warnings"]}  # time, place and state: one list, each row names its node
+    from . import plotregistry
+
+    names = plotregistry.unknown(g, folder)  # names no registry has, global or the project's own
+    return {"counts": {"orphans": len(orphans), "unusedClues": len(unused), "timelineConflicts": len(conflicts) + len(cycles), "deadLinks": len(dead), "chaptersWithoutHook": len(no_hook), "expansionGaps": len(gaps),
+                       "temporalErrors": len(when["errors"]), "temporalWarnings": len(when["warnings"]), "unknownNames": len(names)},
+            "orphans": orphans, "unusedClues": unused, "deadLinks": dead, "timelineConflicts": conflicts, "causeCycles": cycles, "chaptersWithoutHook": no_hook, "expansionGaps": gaps, "temporal": when, "unknownNames": names}
 
 
 # ---- accept, read, trace
@@ -542,8 +648,9 @@ def _write_mirror(folder: Path, db, n: int) -> None:
     keep = set()
     for nid, a in g.nodes(data=True):
         links = "; ".join(f"{e['rel']}>{d}" for _, d, e in g.out_edges(nid, data=True))
+        incoming = "; ".join(f"{s}>{e['rel']}" for s, _, e in g.in_edges(nid, data=True))  # the other end of each edge, derived: a relation is stored once, by the entry that declares it
         tmp = out / f"{nid}.md.tmp"
-        tmp.write_text(f"---\nid: {nid}\nstore: {a['store']}\nkind: {a['kind']}\ntitle: {a['title']}\nstage: {a['stage']}\nlinks: {links}\n---\n{a['body']}\n", encoding="utf-8")
+        tmp.write_text(f"---\nid: {nid}\nstore: {a['store']}\nkind: {a['kind']}\ntitle: {a['title']}\nstage: {a['stage']}\nlinks: {links}\nincoming: {incoming}\n---\n{a['body']}\n", encoding="utf-8")
         os.replace(tmp, out / f"{nid}.md")
         keep.add(f"{nid}.md")
     for f in out.glob("*.md"):
@@ -590,7 +697,7 @@ def checks(folder: Path, version: int | None = None) -> dict:
     db = open_db(folder)
     v = _version_row(db, version)
     m = json.loads(v["manifest"])
-    return {"version": v["n"], **_checks(_graph(db, m))}
+    return {"version": v["n"], **_checks(_graph(db, m), folder)}
 
 
 def trace(folder: Path, target: str, target_type: str = "node") -> dict:
