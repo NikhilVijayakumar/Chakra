@@ -120,7 +120,7 @@ def start(ctx, req: dict, wf: dict, question: str, scope: list[str], actor: str,
             rec["review_sheet"] = s["sheet"]
         if s.get("template"):
             rec["output_template"] = s["template"]
-            rec["output_schema"] = evolve.with_template(ctx, rec.get("output_schema") or t["output_schema"], s["template"])
+            rec["output_schema"] = evolve.with_template(ctx, rec.get("output_schema") or t["output_schema"], s["template"], project_id=pid)
         ids[s["key"]] = studioprojects.task_add(ctx, base | {"fromTemplateId": t["id"], "record": rec})["task"]["id"]
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": list(ids.values())})
     run = dhi.save(ctx, KIND, rid, {"workflow": wf["name"], "workflow_id": wf["id"], "section": section, "question": question, "scope": scope, "project_id": pid,

@@ -227,7 +227,7 @@ def _make_tasks(ctx, base: dict, steps: list[dict], templates: dict, who: dict, 
                   **({"review_sheet": s["sheet"]} if s.get("sheet") else {})}  # the step names the questionnaire its output is reviewed with
         if s.get("template"):  # the output's fixed structure (a `template` policy row) goes into the task's output description
             record["output_template"] = s["template"]
-            record["output_schema"] = evolve.with_template(ctx, record.get("output_schema") or t.get("output_schema", ""), s["template"], s["key"])
+            record["output_schema"] = evolve.with_template(ctx, record.get("output_schema") or t.get("output_schema", ""), s["template"], s["key"], base.get("projectId"))
         if brainstorm_workflow_id:
             record |= {"brainstorm_workflow_id": brainstorm_workflow_id, "workflow_step_key": s["key"]}
         if resume_step:

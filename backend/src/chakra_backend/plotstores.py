@@ -70,7 +70,7 @@ def parse(text: str) -> list[dict]:
             cur = None
             open_list = ""
             if level >= 3:
-                cur = {"path": [t for _, t in path[:-1]], "name": title, "fields": {}, "items": {}}
+                cur = {"path": [t for _, t in path[:-1]], "name": title, "fields": {}, "items": {}, "level": level}
                 entries.append(cur)
             continue
         if not line.strip():

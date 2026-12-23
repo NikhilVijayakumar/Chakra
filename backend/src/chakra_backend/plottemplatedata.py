@@ -9,9 +9,12 @@ The Bible (Psychological thriller) has one template for each area, each done by 
 """
 from __future__ import annotations
 
+CHILD = r"^[^#;\n]{1,80}#[A-Za-z0-9][\w.-]{0,23}$"  # a child of an entry, from another entry: `Anna#M3` (the parent's name, `#`, the identifier that is unique inside that parent)
 REF = {"event": r"^E\d+$", "chapter": r"^(CH|Ch)\d+$", "character": r"^[A-Za-z][\w .'-]{1,60}$", "setting": r"^[A-Za-z][\w .'-]{1,60}$", "intent": r"^[A-Za-z][\w .'-]{1,80}$",
        "technology": r"^[A-Za-z][\w .'-]{1,60}$", "crime": r"^[A-Za-z][\w .'-]{1,80}$", "relationship": r"^[A-Za-z][\w .'-]{1,80}$", "evidence": r"^[A-Za-z][\w .'-]{1,80}$",
-       "psychological": r"^[A-Za-z][\w .'-]{1,80}$", "sequence": r"^[^;\n]{2,120}$"}  # a sequence is named like "Act one: the night shift", so its name may hold more than a character's
+       "psychological": r"^[A-Za-z][\w .'-]{1,80}$", "sequence": r"^[^;\n]{2,120}$", "entity": r"^[^;\n]{1,80}$"}  # a sequence is named like "Act one: the night shift", so its name may hold more than a character's
+CHILD_KINDS = ("milestone", "fact", "setup", "beat", "motif", "capability", "constraint", "transition", "knowledge", "explanation", "dependency")  # the children the owner named (plot-template-engine, E2)
+REF.update({k: CHILD for k in CHILD_KINDS})
 STATUS = ["planned", "established", "unknown", "proposed", "disputed", "withheld", "superseded"]
 ROLES = ["protagonist", "villain", "other"]
 
@@ -219,3 +222,19 @@ ROWS = [
         "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False),
     row("plot-structure-evaluation", "Plot: Plot structure evaluation", "Plot structure", "evaluation", EVAL_STRUCTURE, ["each stretch says what is felt, how fast it moves and what the reader waits for, each with its reason"],
         "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False)]
+
+
+# A shared field group (task 6.0): defined once here, included by a section with `Include: <name>` on its Store line. `{kind}` is the including section's own kind (an event is ordered against events).
+GROUPS = {
+    "temporal": [
+        ("precision", "required", {"type": "enum", "values": ["exact", "approximate", "range", "unknown"], "hint": "How well the time is known. exact: the time is as written. approximate: close to what is written. range: somewhere from `day` to `end day`. unknown: the story does not say; then say what it comes before or after, when its place in time matters."}),
+        ("day", {"state": "conditional", "when": "precision=exact|approximate|range"}, {"type": "number", "min": -10000, "max": 10000, "hint": "The story day. Day 1 is the first day of the story, Day 0 the day before it, Day -1 the day before that, and so on."}),
+        ("time of day", "optional", {"type": "text", "hint": "The time on that day as HH:MM, when it matters."}),
+        ("end day", "optional", {"type": "number", "min": -10000, "max": 10000, "hint": "The last story day, when this lasts more than one day or is a range."}),
+        ("end time of day", "optional", {"type": "text", "hint": "The end time as HH:MM, when it matters."}),
+        ("before", "optional", {"type": "reflist", "ref": "{kind}", "hint": "What this comes before, as written for that kind, separated by `;`. Write it only where the times above do not already give the order."}),
+        ("during", "optional", {"type": "reflist", "ref": "{kind}", "hint": "What this happens within, separated by `;`."}),
+        ("overlaps", "optional", {"type": "reflist", "ref": "{kind}", "hint": "What this overlaps in time, separated by `;`. Write it on one of the two only."}),
+        ("simultaneous with", "optional", {"type": "reflist", "ref": "{kind}", "hint": "What happens at the same time, separated by `;`. Write it on one of the two only."}),
+    ],
+}

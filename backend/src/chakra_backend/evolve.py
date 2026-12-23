@@ -279,6 +279,14 @@ def _template(ctx, name: str):
     return next((r for r in policy.rows(studio.studio_db(ctx), "template") if r["name"] == name), None)
 
 
+def _layout_template(ctx, name: str, project_id: str | None = None):
+    """The template a writer is shown. A plot template has one row for each saved version; the layout is built from the version the project started with (decisions 72 to 75), the newest when no
+    project is given, never from the base row alone (that ignored every saved version). Other templates, and a name no plot row has, are looked up as before."""
+    from . import plottemplates
+
+    return next((r for r in plottemplates._plot_rows(ctx, project_id) if r["name"] == name), None) or _template(ctx, name)
+
+
 def retrieve(sctx, p, names: list[str], task: dict | None = None) -> str:
     """The text of the named tools (`tool` rows, tools.py) for a project and task. Plain code: no model, nothing written."""
     from . import tools
@@ -306,8 +314,13 @@ def task_info(ctx, p, task: dict) -> str:
 def _fill_of(f: dict) -> str:
     """What to write for one field of a plot template, in words a model follows."""
     t, hint = f.get("type"), f.get("hint") or ""
-    how = {"text": "plain text on one line", "number": f"a whole number from {f.get('min', 1)} to {f.get('max', 5)}", "ref": f"the exact name of one {f.get('ref')} written elsewhere",
-           "reflist": f"the exact names of {f.get('ref')} items, separated by ;", "weights": f"every {f.get('ref')} name with a number 0 to 3, like `Name 2; Other 3`",
+    from . import plottemplatedata
+
+    child = f.get("ref") in plottemplatedata.CHILD_KINDS  # a part of another entry is named by its owner and its identifier
+    one = f"the exact reference of one {f.get('ref')} written elsewhere, as `Entry name#Identifier`" if child else f"the exact name of one {f.get('ref')} written elsewhere"
+    many = f"the exact references of {f.get('ref')} items, as `Entry name#Identifier`, separated by ;" if child else f"the exact names of {f.get('ref')} items, separated by ;"
+    how = {"text": "plain text on one line", "number": f"a whole number from {f.get('min', 1)} to {f.get('max', 5)}", "ref": one, "reflist": many,
+           "importance": "one of primary, major, minor, contextual", "relation": "a relation name, in words, for example REALIZES", "registered": "a name from the project's list, in words", "weights": f"every {f.get('ref')} name with a number 0 to 3, like `Name 2; Other 3`",
            "enum": "one of " + ", ".join(f.get("values") or [])}.get(str(t), "text")
     return f"<fill: {hint} ({how}{'' if f.get('state') == 'required' else '; leave it out if nothing applies'})>"
 
@@ -321,12 +334,26 @@ def _plot_skeleton(row: dict, step: str) -> str:
              "Write nothing before the first heading or after the last entry.", ""]
     steps = {f.get("step") for s in d["sections"] for f in s["fields"].values() if f.get("step")}
     mine = step if step in steps else ""
+    kids = {}
     for s in d["sections"]:
+        if s.get("parent"):
+            kids.setdefault(s["parent"], []).append(s)
+    for s in d["sections"]:
+        if s.get("parent"):
+            continue  # a child is written inside its parent's entry
         card = str(s.get("cardinality", "0..n"))
         many = card.endswith("n")
         lines += [f"## {s['heading']}", s.get("hint", ""), "Write one entry." if not many else ("Write one `###` entry for each one, at least one." if card.startswith("1") else "Write one `###` entry for each one; none if none applies."), "",
                   f"### <short name of this {s['kind']}>"]
         lines += [f"{n}: {_fill_of(f)}" for n, f in s["fields"].items() if not mine or f.get("step") in (None, mine)]
+        for c in kids.get(s["id"], []):
+            cf = [(n, f) for n, f in c["fields"].items() if not mine or f.get("step") in (None, mine)]
+            if not cf:
+                continue  # another step writes this child
+            ccard = str(c.get("cardinality", "0..n"))
+            lines += ["", f"After the fields above and still inside this entry, write {'one `####` entry' if not ccard.endswith('n') else 'a `####` entry for each one' + (', at least one' if ccard.startswith('1') else '; none if none applies')}, headed `#### {c['heading']}: <identifier>` "
+                      f"(an identifier such as {'P1' if c.get('link') else 'M1'}, unique inside this entry). {c.get('hint', '')}".strip(),
+                      f"#### {c['heading']}: <identifier>", *[f"{n}: {_fill_of(f)}" for n, f in cf]]
         lines.append("")
     if d.get("acceptance"):
         lines += ["It is accepted when: " + "; ".join(d["acceptance"]) + "."]
@@ -335,7 +362,7 @@ def _plot_skeleton(row: dict, step: str) -> str:
 
 def skeleton(ctx, req: dict) -> dict:
     """`{name}`: the template as text for a model: fixed parts given, slots marked to fill. `step` (the workflow step's key) picks the fields of a plot template written in more than one step."""
-    row = _template(ctx, str(req.get("name") or ""))
+    row = _layout_template(ctx, str(req.get("name") or ""), req.get("projectId"))
     if not row:
         raise ChakraError("not_found", f"no template '{req.get('name')}'")
     if row["data"].get("product") == "plot" and any(s.get("fields") for s in row["data"].get("sections", [])):
@@ -350,14 +377,14 @@ def skeleton(ctx, req: dict) -> dict:
     return {"text": "\n".join(x for x in lines if x is not None).strip()}
 
 
-def with_template(ctx, base: str, name: str, step: str = "") -> str:
+def with_template(ctx, base: str, name: str, step: str = "", project_id: str | None = None) -> str:
     """The task's output description plus the template's structure (a missing template leaves it as it was)."""
     from . import lmstudio
-    row = _template(ctx, name)
+    row = _layout_template(ctx, name, project_id)
     if lmstudio._json_schema(base) or re.search(r"json", base, re.I) or (row and row["data"].get("format") == "json"):
         return base  # a JSON answer follows its schema; a markdown skeleton would break it
     try:
-        return (base.rstrip() + "\n\n" + skeleton(ctx, {"name": name, "step": step})["text"]).strip()
+        return (base.rstrip() + "\n\n" + skeleton(ctx, {"name": name, "step": step, "projectId": project_id})["text"]).strip()
     except ChakraError:
         return base
 

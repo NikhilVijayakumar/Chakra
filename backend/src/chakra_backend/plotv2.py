@@ -481,7 +481,8 @@ def analysis_sprint(ctx, req: dict, p, work: dict) -> dict | None:
 
     prev = next((n for _, n in kickoff._stages(ctx, p) if n != stage and any(s["name"].endswith(f"· {n}") and s["status"] == "closed" for s in p.rows("Sprints"))), "")
     a = add(f"Analyse the graph before {stage}", ANALYSE, manager, "Build the graph from the accepted stage output and run the checks. Plain code; no model.", f"Stage: {prev or stage}\nFor: {stage}", [], runtimes="deterministic")
-    r = add(f"Roster of {stage}", "consult", lead, f"List what {stage} will hold: for each of {', '.join(kinds)} give a name and a brief. Say how many there should be and why; do not list more than the story needs.",
+    r = add(f"Roster of {stage}", "consult", lead, f"List what {stage} will hold: for each of {', '.join(kinds)} give a name and a brief. List every one that the layer above needs: every part of it, and every milestone it placed for this layer, must be carried out by at least one entry. "
+            "Each brief says what the entry carries out from the layer above (the part, the milestone) and what it does. There is no number to reach and none to stay under: the count is what the layer above needs, and none of its parts is left out.",
             f"Stage: {stage}\nKinds: {', '.join(kinds)}\nThe analysis of the earlier stages is in the task you wait for.", [a], output_schema=ROSTER_SCHEMA)
     x = add(f"Make the stories and tasks of {stage}", EXPAND, manager, "Check the roster and make its stories and tasks. Plain code; no model.", f"Stage: {stage}\nKinds: {', '.join(kinds)}", [r], runtimes="deterministic")
     studioprojects._via(projects.task_plan)(ctx, base | {"sprintId": sprint["id"], "taskIds": [a, r, x]})
@@ -519,6 +520,19 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
         if out.get("blocked"):
             raise ChakraError("validation_failed", "The graph was not built, the last accepted version stays: " + "; ".join(out["failures"]))
         version = plotissues.db_of(plotgraph.folder_of(ctx, p.id)).execute("SELECT MAX(n) FROM version").fetchone()[0]
+        folder = plotgraph.folder_of(ctx, p.id)  # the graph's own checks (a gap in the layers, a contradiction in time, place or state, an unknown name): the lead is called once, and the graph built again
+        g, _n = plotgraph.load(folder, version)
+        again = plotrepair.repair_graph(ctx, p, stage, docs, g, plotgraph._checks(g, folder))
+        if again:
+            repaired += again
+            out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2"})
+            if out.get("blocked"):
+                raise ChakraError("validation_failed", "The graph was not built after the lead's correction, the last accepted version stays: " + "; ".join(out["failures"]))
+            version = plotissues.db_of(folder).execute("SELECT MAX(n) FROM version").fetchone()[0]
+            g, _n = plotgraph.load(folder, version)
+        from . import plotregistry
+
+        plotregistry.approve_unknown(folder, g)  # a name the lead left is the project's own from now on
     try:
         res = plotanalysis.analyse(ctx, {"projectId": p.id, "stage": stage, "full": full, **({"version": version} if version else {})})
     except ChakraError as e:
