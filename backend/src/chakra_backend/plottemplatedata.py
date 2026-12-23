@@ -112,8 +112,12 @@ BIBLE_ACCEPT = {"character": ["every character has a role and a want"], "psychol
                 "crime design": ["every crime says what, how and when"], "crime evidence": ["every piece of evidence names its crime"],
                 "crime investigation": ["every investigation names the evidence it connects"], "technology": ["every technology says what it can do"]}
 
-STRUCTURE = [sec("sequence", "sequence", "plot", "1..n", "Write the whole journey in order, from the opening to the end, as stretches of story. Each stretch is one entry. Use as many as the story needs.", {
+JOURNEY = ["ordinary world", "call to adventure", "refusal of the call", "meeting the mentor", "crossing the first threshold", "tests allies and enemies", "approach to the inmost cave", "ordeal",
+           "reward", "the road back", "resurrection", "return with the elixir"]  # the stages of the Hero's Journey, as the product knowledge "Craft: Plot structure: Hero s journey" names them
+STRUCTURE = [sec("sequence", "sequence", "plot", "1..n", "Write the whole journey in order, from the opening to the end, shaped as the Hero's Journey: one or more stretches of story for each stage, in the order of the journey. "
+                 "Each stretch is one entry. Use as many as the story needs; a stage the story skips is still named by one short stretch that says how the story passes it.", {
     "order": f("required", "number", "1, 2, 3 ... in story order."),
+    "journey stage": f("required", "enum", "which stage of the Hero's Journey this stretch is: " + ", ".join(JOURNEY) + ".", values=JOURNEY),
     "purpose": f("required", "text", "what this stretch does to the story: what has changed by its end."),
     "develops": f("optional", "reflist", "the themes this stretch works on, by name, separated by `;`.", ref="intent"),
     "events": f("deferred", "reflist", "filled in later from the events.", ref="event"),
@@ -201,8 +205,8 @@ ROWS = [
     row("core-idea", "Plot: Core idea", "Core idea", "concept", CORE, ["one premise", "at least one theme, protagonist and villain"],
         "Written whole by the Core idea lead. If no idea was given, make an original one from the genre knowledge and state it plainly."),
     *(row("bible-" + a.replace(" ", "-"), f"Plot: Bible, {a}", "Bible", "world", [BIBLE[a]], BIBLE_ACCEPT[a], f"Written by the {a} specialist, one entry at a time, after listing every entry first.", area=a) for a in BIBLE),
-    row("plot-structure", "Plot: Plot structure", "Plot structure", "structure", STRUCTURE, ["every theme is developed by a sequence or beat"],
-        "The journey, written whole in one step by the Plot structure lead."),
+    row("plot-structure", "Plot: Plot structure", "Plot structure", "structure", STRUCTURE, ["every theme is developed by a sequence or beat", "every stage of the Hero's Journey has at least one stretch, in the order of the journey"],
+        "The journey, written whole in one step by the Plot structure lead, shaped as the Hero's Journey."),
     row("chapters", "Plot: Chapters", "Chapters", "chapters", CHAPTERS, ["every chapter ends on a hook", "every chapter declares what it carries"],
         "The Chapters lead lists all the chapters from the plot summary, then writes them one by one."),
     row("events", "Plot: Events", "Events", "events", EVENTS, ["every event has a cause or is marked as a start", "every event declares what it carries"],
