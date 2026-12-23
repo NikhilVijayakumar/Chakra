@@ -52,6 +52,8 @@ def _type(f: dict) -> str:
 
 def render(name: str, d: dict) -> str:
     out = [f"# {name}", "", str(d.get("guidance") or "").strip(), "", f"Stage: {d.get('stage')}{DOT}Layer: {d.get('layer')}", ""]
+    for n in d.get("notes") or []:  # guidance for the writer in the owner's own headings (execution steps, how a stage reads): free text, not a section
+        out += [f"## {n['title']}", "", str(n.get("text") or "").strip(), ""]
     for s in d.get("sections", []):
         out += [f"## {s['heading']}", f"Store: {s['store']}{DOT}Kind: {s['kind']}{DOT}Entries: {s.get('cardinality', '0..n')}", ""]
         if s.get("hint"):
@@ -99,6 +101,20 @@ def _field(state: str, rest: list[str], hint: str, at: str, bad) -> dict | None:
     return f
 
 
+def _take_notes(text: str) -> tuple[str, list[dict]]:
+    """A `##` block that is not a section (no Store line, no field with a state and a type) is guidance for the writer: it is kept as a note with its text as written, `###` lines and all, and taken out
+    of the text the template parser reads (its lines stay, empty, so line numbers in a problem still point at the document)."""
+    lines, notes = text.splitlines(), []
+    heads = [i for i, ln in enumerate(lines) if ln.startswith("## ")] + [len(lines)]
+    for a, b in zip(heads, heads[1:]):
+        title, body = lines[a][3:].strip(), lines[a + 1:b]
+        if title.lower() == "acceptance" or any(ln.startswith("Store:") for ln in body) or any(re.match(r"(Required|Optional|Deferred)\b", ln) for ln in body):
+            continue
+        notes.append({"title": title, "text": "\n".join(body).strip()})
+        lines[a:b] = [""] * (b - a)
+    return "\n".join(lines), notes
+
+
 def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
     """The row data the document says, keeping what the document does not carry (app, product, stage, area, optional, enabled, refSyntax). Plus its problems, each with a line."""
     errs: list[dict] = []
@@ -106,7 +122,7 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
     def bad(line: int | str, msg: str) -> None:
         errs.append({"path": f"line {line}" if isinstance(line, int) else line, "message": msg})
 
-    d = {k: v for k, v in base.items() if k not in ("sections", "acceptance", "acceptanceGroups", "guidance", "layer")}
+    d = {k: v for k, v in base.items() if k not in ("sections", "acceptance", "acceptanceGroups", "guidance", "layer", "notes")}
     d["refSyntax"] = {**plottemplatedata.REF, **(d.get("refSyntax") or {})}  # a kind added since a version was saved still has its pattern
     secs: list[dict] = []
     guidance: list[str] = []
@@ -119,6 +135,7 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
     hint: list[str] = []
     mode = "head"
     sec_base = {s["heading"]: s for s in base.get("sections", [])}
+    text, notes = _take_notes(text)
 
     def close_field() -> None:
         nonlocal cur_f, pend_meta, hint
@@ -187,6 +204,8 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
             groups[-1]["items"].append(line[2:].strip())
     close_field()
     d["guidance"] = " ".join(guidance)
+    if notes:
+        d["notes"] = notes
     d["sections"] = secs
     d["acceptance"] = accept
     if any(g["title"] for g in groups):
