@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
 from hashlib import sha256
@@ -16,7 +17,7 @@ from typing import Callable
 
 import networkx as nx
 
-from . import plotdomains, plotgraph, plottemplates, records
+from . import plotdomains, plotgraph, plotplace, plottemplates, plottime, records
 from .errors import ChakraError
 
 STAGES = plotdomains.STAGE_ORDER
@@ -383,20 +384,263 @@ def _unused(code: str, store: str, rel: str, label: str, severity: str = "warnin
 
 
 for _id, _dom, _store, _rel, _label in (("technology.unused", "technology", "technology", "USES", "never used by an event"), ("crime.fact-unused", "crime", "crime", "EVIDENCES", "never shown as evidence in an event"),
-                                         ("relationship.unused", "relationship", "relationship", "INVOLVES", "never played out in an event"), ("setting.unused", "setting", "setting", "LOCATED_AT", "the place of no event")):
+                                         ("relationship.unused", "relationship", "relationship", "INVOLVES", "never played out in an event")):
     analyzer(_id, 1, (_dom,), (), (_rel,), due="Events")(_unused(_id.split(".")[1], _store, _rel, _label))
 
 
-@analyzer("layer.traces-up", 1, ("plot",), ("event", "sequence", "beat"), ("BELONGS_TO",), due="Events")
+@analyzer("setting.unused", 2, ("setting",), ("place",), ("LOCATED_AT", "PLACE", "CONTAINS"), due="Events")
+def _place_unused(g, stage):
+    """A place nobody is at and no event happens in. A place counts as used when an event is set there, a participant is placed there, or a place inside it is used; a world rule or an atmosphere is not a place."""
+    if not any(e["rel"] in ("LOCATED_AT", "PLACE") for _, _, e in g.edges(data=True)):
+        return []
+    used = {d for _, d, e in g.edges(data=True) if e["rel"] in ("LOCATED_AT", "PLACE")}
+    used |= {up for p in list(used) for up in plotplace.inside(g, p)}
+    return [_f("unused", "warning", f"{a['title']} is the place of no event", [i]) for i, a in g.nodes(data=True) if a["store"] == "setting" and a["kind"] == "place" and i not in used]
+
+
+@analyzer("layer.traces-up", 2, ("plot",), ("event", "chapter", "sequence", "beat"), ("BELONGS_TO", "OUTLINE"), due="Events")
 def _traces_up(g, stage):
-    """Each layer realises the one above: an event sits in a sequence or beat of the structure, and a sequence is realised by at least one event. Silent for a project with no structure."""
+    """Each layer realises the one above. A sequence beat is realised by a chapter whose `outline` names it, a chapter beat by an event whose `outline` names it. A project with no outline links keeps the older rule:
+    an event sits in a sequence or beat, and a sequence is realised by at least one event. Silent for a project with no structure."""
     parts = {i for i, a in g.nodes(data=True) if a["kind"] in ("sequence", "beat")}
     if not parts:
         return []
+    out = []
+    if any(e["rel"] == "OUTLINE" for _, _, e in g.edges(data=True)):
+        taken = {d for _, d, e in g.edges(data=True) if e["rel"] == "OUTLINE"}
+        for i, a in g.nodes(data=True):
+            if a["kind"] != "beat":
+                continue
+            owner = next((s for s, _, e in g.in_edges(i, data=True) if e["rel"] == "OWNS"), None)
+            layer = g.nodes[owner]["kind"] if owner else ""
+            if layer in ("sequence", "chapter") and i not in taken:
+                out.append(_f("sequence-unrealised", "warning", f"{a['title']} is realised by no {'chapter' if layer == 'sequence' else 'event'}", [i]))
+        out += [_f("chapter-outside-structure", "warning", f"{a['title']} outlines no beat of the plot structure", [i]) for i, a in g.nodes(data=True)
+                if a["kind"] == "chapter" and not any(e["rel"] == "OUTLINE" for _, _, e in g.out_edges(i, data=True))]
+        return out
     inside = {s for s, d, e in g.edges(data=True) if e["rel"] == "BELONGS_TO" and d in parts}
     held = {d for s, d, e in g.edges(data=True) if e["rel"] == "BELONGS_TO" and d in parts}
     out = [_f("event-outside-structure", "warning", f"{a['title']} is in no sequence or beat of the plot structure", [i]) for i, a in _events(g) if i not in inside]
     out += [_f("sequence-unrealised", "warning", f"{g.nodes[p]['title']} is realised by no event", [p]) for p in sorted(parts) if p not in held]
+    return out
+
+
+# ---- content: what each stage must hold, and whether it reaches the story. Deterministic; counts and links, never a length to reach.
+STOP = set("the a an of to and is was were in on at by for with as it its his her their that this who from but not no be been has have had he she they them him into than then so out up".split())
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z']{4,}", (text or "").lower()) if w not in STOP}
+
+
+def _beats_of(g, i: str) -> list[str]:
+    return [d for _, d, e in g.out_edges(i, data=True) if e["rel"] == "OWNS" and g.nodes[d]["kind"] == "beat"]
+
+
+@analyzer("layer.restates", 1, ("plot",), ("sequence", "chapter", "event", "beat"), ("OWNS", "OUTLINE", "BELONGS_TO"), due="Chapters")
+def _restates(g, stage):
+    """A summary that only repeats the line that planned it. A sequence `summary` against its `purpose` and beats, a chapter `detail` against its `purpose` and event beats, an event `detail` against the beat it realises.
+    It is the one-line expansion: the next layer must add something (who, where, what changes), and a text made only of the earlier words adds nothing."""
+    out = []
+    for i, a in g.nodes(data=True):
+        if a["kind"] not in ("sequence", "chapter", "event"):
+            continue
+        key = "summary" if a["kind"] == "sequence" else "detail"
+        text = a["fields"].get(key, "")
+        if not text.strip():
+            continue
+        if a["kind"] == "event":
+            base = " ".join(g.nodes[d]["fields"].get("intent", "") for _, d, e in g.out_edges(i, data=True) if e["rel"] == "OUTLINE")
+        else:
+            base = a["fields"].get("purpose", "") + " " + " ".join(g.nodes[b]["fields"].get("intent", "") for b in _beats_of(g, i))
+        mine, theirs = _words(text), _words(base) | _words(a["title"])
+        if base.strip() and len(mine) and len(mine - theirs) / len(mine) < 0.2:
+            out.append(_f("restates-its-plan", "warning", f"{a['title']}'s {key} says nothing the layer above did not already say", [i], field=key))
+    return out
+
+
+@analyzer("bible.never-used", 1, ("plot", "character", "setting", "psychology", "crime"), (), (), due="Events")
+def _bible_never_used(g, stage):
+    """A Bible entry nothing in the story uses: no sequence, chapter, event or participant points at it, and no event realises one of its milestones. Characters and places have their own checks."""
+    plot_kinds = {"sequence", "chapter", "event", "beat", "participant", "transition"}
+    used: set[str] = set()
+    for s, d, e in g.edges(data=True):
+        if g.nodes[s]["store"] == "plot" and g.nodes[s]["kind"] in plot_kinds:
+            used.add(d)
+    for i, a in g.nodes(data=True):  # a used milestone uses its owner
+        if a["kind"] == "milestone" and i in used:
+            used |= {s for s, _, e in g.in_edges(i, data=True) if e["rel"] == "OWNS"}
+    owned = {d for _, d, e in g.edges(data=True) if e["rel"] == "OWNS"}
+    out = []
+    for i, a in g.nodes(data=True):
+        if a["stage"] != "Bible" or i in owned or i in used or a["kind"] in ("character", "place", "milestone", "fact", "participant", "transition"):
+            continue
+        if a["store"] in ("plot", "intent", "emotion", "pacing"):
+            continue
+        mine = [m for _, m, e in g.out_edges(i, data=True) if e["rel"] == "OWNS" and g.nodes[m]["kind"] == "milestone"]
+        out.append(_f("bible-entry-never-reaches-story", "warning", f"{a['title']} is in the Bible and no sequence, chapter or event uses it" + (f"; its {len(mine)} milestone(s) are realised by no event" if mine else "; it has no milestone either"),
+                      [i], importance=a["fields"].get("importance", "").strip().lower(), milestones=len(mine), domains=_dom_of(g, i)))
+    return out
+
+
+@analyzer("bible.primary-depth", 1, ("character", "psychology", "crime"), (), ("OWNS",), due="Bible")
+def _primary_depth(g, stage):
+    """An entry marked primary that carries milestones elsewhere in the project has fewer than two: it has a start and no development."""
+    parents = {s for s, d, e in g.edges(data=True) if e["rel"] == "OWNS" and g.nodes[d]["kind"] == "milestone"}
+    kinds = {(g.nodes[p]["store"], g.nodes[p]["kind"]) for p in parents}
+    out = []
+    for i, a in g.nodes(data=True):
+        if (a["store"], a["kind"]) not in kinds or a["fields"].get("importance", "").strip().lower() != "primary":
+            continue
+        n = sum(1 for _, d, e in g.out_edges(i, data=True) if e["rel"] == "OWNS" and g.nodes[d]["kind"] == "milestone")
+        if n < 2:
+            out.append(_f("primary-without-development", "warning", f"{a['title']} is primary and has {n} milestone(s): it has no development to follow", [i], domains=_dom_of(g, i)))
+    return out
+
+
+@analyzer("idea.crime-anchor", 1, ("crime",), ("premise", "crime"), (), due="Bible")
+def _crime_anchor(g, stage):
+    """The premise names a crime anchor and the Bible designs no crime."""
+    prem = [(i, a) for i, a in g.nodes(data=True) if a["kind"] == "premise" and a["fields"].get("crime anchor", "").strip()]
+    if prem and not any(a["store"] == "crime" and a["kind"] == "crime" for _, a in g.nodes(data=True)):
+        return [_f("crime-anchor-without-crime", "warning", "the premise names a crime anchor and no crime is designed", [prem[0][0]])]
+    return []
+
+
+@analyzer("chapter.viewpoint-present", 1, ("plot", "character"), ("chapter", "event"), ("VIEWPOINT", "BELONGS_TO", "PARTICIPATES_IN"), due="Events")
+def _viewpoint(g, stage):
+    """A chapter told from a character who takes part in none of its events."""
+    out = []
+    for c, a in g.nodes(data=True):
+        if a["kind"] != "chapter":
+            continue
+        vp = [d for _, d, e in g.out_edges(c, data=True) if e["rel"] == "VIEWPOINT"]
+        evs = [s for s, _, e in g.in_edges(c, data=True) if e["rel"] == "BELONGS_TO" and g.nodes[s]["kind"] == "event"]
+        here = {p for ev in evs for p, _, e in g.in_edges(ev, data=True) if e["rel"] == "PARTICIPATES_IN"}
+        for v in vp:
+            if evs and v not in here:
+                out.append(_f("viewpoint-absent", "warning", f"{a['title']} is told from {g.nodes[v]['title']}, who takes part in none of its events", [c, v]))
+    return out
+
+
+@analyzer("chapter.setting-used", 1, ("plot", "setting"), ("chapter", "event"), ("LOCATED_AT", "BELONGS_TO", "CONTAINS"), due="Events")
+def _chapter_setting(g, stage):
+    """A chapter set in a place where none of its events happens (a place holding, or held by, the chapter's counts)."""
+    out = []
+    for c, a in g.nodes(data=True):
+        if a["kind"] != "chapter":
+            continue
+        want = [d for _, d, e in g.out_edges(c, data=True) if e["rel"] == "LOCATED_AT"]
+        evs = [s for s, _, e in g.in_edges(c, data=True) if e["rel"] == "BELONGS_TO" and g.nodes[s]["kind"] == "event"]
+        got = {d for ev in evs for _, d, e in g.out_edges(ev, data=True) if e["rel"] == "LOCATED_AT"}
+        if not (want and got):
+            continue
+        near = lambda p: {p, *plotplace.inside(g, p)} | {q for q in got for q2 in [q] if p in plotplace.inside(g, q2)}  # noqa: E731
+        for p in want:
+            if not (near(p) & got):
+                out.append(_f("chapter-place-unused", "warning", f"{a['title']} is set in {g.nodes[p]['title']}, and none of its events happens there", [c, p]))
+    return out
+
+
+# ---- time, place and state (specs `plot-template-engine` E15 to E27): the same checks the explorer shows, as findings that are cached and carry a severity
+@analyzer("time.contradiction", 1, ("timeline",), (), ("PRECEDES", "DURING", "OVERLAPS", "SIMULTANEOUS_WITH", "CAUSES"), due="Events")
+def _time_contradiction(g, stage):
+    """A stored time relation the times disprove, a loop in BEFORE, a cause after its effect. A confirmed contradiction (both times exact) is an error; the same with an approximate time is a warning."""
+    pr = plottime.problems(g)
+    return [_f("time-" + ("error" if sev == "errors" else "warning"), "error" if sev == "errors" else "warning", row["message"], [row["node"], *([row["other"]] if row.get("other") else [])])
+            for sev in ("errors", "warnings") for row in pr[sev]]
+
+
+@analyzer("time.untimed", 1, ("timeline",), ("event",), (), due="Events")
+def _untimed(g, stage):
+    """An event the app cannot place in the story's own time: no day, or a time it cannot read. It is placed by a relation or it is not placed."""
+    ts = plottime.timed(g)
+    placed = lambda i: (i in ts and ts[i]["start"] is not None) or any(e["rel"] in plottime.STORED for _, _, e in [*g.in_edges(i, data=True), *g.out_edges(i, data=True)])  # noqa: E731
+    return [_f("no-story-time", "warning", f"{a['title']} has no story time", [i]) for i, a in _events(g) if not placed(i)]
+
+
+@analyzer("place.contradiction", 1, ("setting", "character", "timeline"), (), ("LOCATED_AT", "PLACE", "CONTAINS", "CHARACTER"), due="Events")
+def _place_contradiction(g, stage):
+    """A place that holds itself, a person in two separate places at once, a place link that ends before it starts, a state change whose previous value is not the state the entity was in."""
+    pr = plotplace.problems(g)
+    return [_f("place-" + ("error" if sev == "errors" else "warning"), "error" if sev == "errors" else "warning", row["message"], [x for x in (row.get("node"), row.get("other")) if x])
+            for sev in ("errors", "warnings") for row in pr[sev]]
+
+
+def _realised_by(g) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for s, d, e in g.edges(data=True):
+        if e["rel"] == "REALIZES" and g.nodes[s]["kind"] == "event":
+            out.setdefault(d, []).append(s)
+    return out
+
+
+@analyzer("crime.fact-discovery", 1, ("crime", "timeline"), (), ("REALIZES", "FACTS"), due="Events")
+def _fact_discovery(g, stage):
+    """A milestone that cites a crime fact is realised by an event; that event cannot show the fact before the fact happens. Both exact is an error, otherwise a warning (a foreshadowing may be meant)."""
+    ts, real, out = plottime.timed(g), _realised_by(g), []
+    for m, evs in real.items():
+        for _, f, e in g.out_edges(m, data=True):
+            if e["rel"] != "FACTS" or f not in ts or ts[f]["start"] is None:
+                continue
+            timed_ = [ev for ev in evs if ev in ts and ts[ev]["start"] is not None]
+            if timed_ and all(ts[ev]["end"] < ts[f]["start"] for ev in timed_):  # a milestone over a whole night is realised by several events: it is shown once one of them reaches the fact
+                both = ts[f]["precision"] == "exact" and all(ts[ev]["precision"] == "exact" for ev in timed_)
+                out.append(_f("fact-shown-before-it-happens", "error" if both else "warning", f"{g.nodes[m]['title']} cites {g.nodes[f]['title']}, but every event that realises it ({', '.join(g.nodes[ev]['title'] for ev in timed_)}) is before that fact happens", [*timed_, m, f]))
+    return out
+
+
+@analyzer("crime.fact-uncovered", 1, ("crime",), ("fact",), ("REALIZES", "FACTS"), due="Events")
+def _fact_uncovered(g, stage):
+    """A canonical crime fact no event ever shows: no milestone that cites it is realised by an event."""
+    real = _realised_by(g)
+    cited = {f for m, evs in real.items() for _, f, e in g.out_edges(m, data=True) if e["rel"] == "FACTS"}
+    facts = [(i, a) for i, a in g.nodes(data=True) if a["store"] == "crime" and a["kind"] == "fact"]
+    if not any(e["rel"] == "FACTS" for _, _, e in g.edges(data=True)):
+        return []
+    return [_f("fact-never-shown", "warning", f"{a['title']} is never shown by any event", [i]) for i, a in facts if i not in cited]
+
+
+def _dom_of(g, i: str) -> list[str]:
+    """The domain of the view a node's finding belongs to: where its store lives."""
+    return [{"character": "character", "relationship": "relationship", "psychological": "psychology", "setting": "setting", "crime": "crime"}.get(g.nodes[i]["store"], "plot")]
+
+
+def _owner_of(g, i: str) -> str | None:
+    return next((x for x, _, e in g.in_edges(i, data=True) if e["rel"] == "OWNS"), None)
+
+
+def _placed_by(g, i: str) -> list[str]:
+    """The sequences and chapters that carry a milestone (the plot planned it) as against the events that realise it."""
+    return [s for s, _, e in g.in_edges(i, data=True) if e["rel"] == "REALIZES" and g.nodes[s]["kind"] in ("sequence", "chapter")]
+
+
+@analyzer("milestone.unrealised", 2, ("character", "psychology", "relationship", "setting", "crime"), ("milestone",), ("REALIZES",), due="Events")
+def _milestone_unrealised(g, stage):
+    """A development a Bible entry plans (a character, relationship, psychology, atmosphere, manipulation, obsession, perception, crime or investigation milestone) that no event realises. Each finding says whether the plot
+    ever placed it, and how important its owner is: a milestone the plot placed and no event carries out is a broken chain, one the plot never placed is a plan the story dropped."""
+    if not any(e["rel"] == "REALIZES" for _, _, e in g.edges(data=True)):
+        return []
+    done = set(_realised_by(g))
+    out = []
+    for i, a in g.nodes(data=True):
+        if a["kind"] != "milestone" or i in done:
+            continue
+        own = _owner_of(g, i)
+        imp = (g.nodes[own]["fields"].get("importance", "") if own else "").strip().lower()
+        by = _placed_by(g, i)
+        out.append(_f("milestone-never-realised", "warning", f"{a['title']} is planned and no event realises it" + (f" (the plot placed it in {', '.join(g.nodes[x]['title'] for x in by)})" if by else " (the plot never placed it either)"),
+                      [i, *by], importance=imp, placed=bool(by), domains=_dom_of(g, i)))
+    return out
+
+
+@analyzer("suspense.reveal-hook-tension", 1, ("suspense", "pacing"), ("chapter",), (), due="Chapters")
+def _reveal_hook_tension(g, stage):
+    """A chapter that ends on a revelation, at a suspense level of 2 or less: the turn lands with no tension behind it."""
+    out = []
+    for i, a in g.nodes(data=True):
+        if a["kind"] == "chapter" and "reveal" in a["fields"].get("hook type", "").lower() and (t := _level(a, "suspense level")) is not None and t <= 2:
+            out.append(_f("reveal-at-low-tension", "warning", f"{a['title']} ends on a revelation at suspense level {t}", [i]))
     return out
 
 
@@ -449,6 +693,77 @@ def run_all(g: nx.MultiDiGraph, stage: str, db, full: bool = False, domains: tup
     return {"stage": stage, "full": full, "analyzers": len(REGISTRY), "ran": ran, "cached": hit, "counts": counts, "findings": findings, "rulesets": {a.id: a.revision for a in REGISTRY.values()}}
 
 
+# ---- stage profile: what the stage's own template asks for against what the graph holds
+def _section_nodes(g: nx.MultiDiGraph, secs: list[dict], sec: dict) -> list[tuple[str, dict]]:
+    """The nodes a template section wrote. A link section writes edges, not nodes. A child section is told from its siblings by the kind of the entry that owns it (a milestone of a psychology entry, of an obsession entry)."""
+    if sec.get("link"):
+        return []
+    rows = [(i, a) for i, a in g.nodes(data=True) if a["store"] == sec["store"] and a["kind"] == sec["kind"]]
+    if sec.get("parent"):
+        par = next((p for p in secs if p["id"] == sec["parent"]), None)
+        if par:
+            own = lambda i: next((s for s, _, e in g.in_edges(i, data=True) if e["rel"] == "OWNS"), None)  # noqa: E731
+            return [(i, a) for i, a in rows if (o := own(i)) and g.nodes[o]["store"] == par["store"] and g.nodes[o]["kind"] == par["kind"]]
+    return [(i, a) for i, a in rows if not any(e["rel"] == "OWNS" for _, _, e in g.in_edges(i, data=True))]
+
+
+def profile(ctx, project: str, g: nx.MultiDiGraph) -> dict:
+    """Per stage and per section of its template: entries found against the cardinality, required fields filled, and for an enum field with many values how many of them the story uses (the Hero's Journey stages).
+    Counts only: nothing here is a length or a score."""
+    stages = []
+    for stage in STAGES:
+        try:
+            c = plottemplates.contract_for(ctx, project, stage) if ctx is not None else None
+        except sqlite3.OperationalError:  # a context with no project documents (a script): the newest saved versions
+            c = plottemplates.contract_for(ctx, None, stage)
+        secs = ((c or {}).get("template") or {}).get("sections") or []
+        if not secs:
+            continue
+        rows, gaps = [], []
+        for sec in secs:
+            nodes = _section_nodes(g, secs, sec)
+            twins = [t for t in secs if t is not sec and not t.get("link") and not t.get("parent") and t["store"] == sec["store"] and t["kind"] == sec["kind"]]
+            if twins:  # two sections write the same kind (a protagonist and a villain are both characters): each takes the entries whose `role` is its own name
+                nodes = [(i, a) for i, a in nodes if a["fields"].get("role", "").strip().lower() == sec["id"]]
+            lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
+            low, high = int(lo or 0), (None if hi in ("n", "") else int(hi))
+            ok = len(nodes) >= low and (high is None or len(nodes) <= high)
+            req = [n for n, f in sec["fields"].items() if f.get("state") == "required" and not f.get("included")]
+            empty = [(i, n) for i, a in nodes if a["stage"] == stage for n in req if not str(a["fields"].get(n, "")).strip() and n not in a["fields"]]  # a later stage that enriched the entry wrote its own fields: only this stage's own entries are held to this stage's template
+            enums = []
+            for n, f in sec["fields"].items():
+                if f.get("type") == "enum" and len(f.get("values") or []) >= 5 and nodes and not sec.get("parent"):
+                    used = {str(a["fields"].get(n, "")).strip().lower() for _, a in nodes}
+                    miss = [v for v in f["values"] if v.lower() not in used]
+                    enums.append({"field": n, "used": len(f["values"]) - len(miss), "of": len(f["values"]), "missing": miss})
+            rows.append({"section": sec["id"], "found": len(nodes), "cardinality": sec.get("cardinality"), "ok": ok, "requiredEmpty": len(empty), "enums": enums})
+            if not ok:
+                gaps.append(_f("section-count", "warning", f"{stage}: section {sec['id']} has {len(nodes)} entries and the template asks for {sec.get('cardinality')}", [], stage=stage))
+            if empty:
+                gaps.append(_f("required-empty", "warning", f"{stage}: {len(empty)} required field(s) of {sec['id']} are empty ({', '.join(sorted({n for _, n in empty})[:4])})", [i for i, _ in empty][:6], stage=stage))
+            for en in enums:
+                if en["missing"] and en["of"] >= 10 and sec["fields"][en["field"]].get("state") == "required" and "order" in sec["fields"]:  # a required choice of ten or more values on an ordered section is a structure (the Hero's Journey): every value is covered, or skipped with a reason
+                    gaps.append(_f("enum-coverage", "warning", f"{stage}: {sec['id']} uses {en['used']} of {en['of']} {en['field']} values; none for {', '.join(en['missing'][:6])}", [], stage=stage))
+        stages.append({"stage": stage, "sections": rows, "findings": gaps})
+    return {"label": "counts against the template, not quality", "stages": stages}
+
+
+# ---- the views (the story engineering UI): each analyzer's domains say which views its findings belong to; one pass over all of them against the plot
+VIEWS = (("graph", "Knowledge graph", "Entities, milestones and dependencies.", ("plot", "intent")), ("timeline", "Story timeline", "Canonical chronology and narrative presentation.", ("timeline",)),
+         ("spatial", "Spatial graph", "Locations, hierarchy and character associations.", ("setting",)), ("character", "Character timeline", "Activities, relationships and development.", ("character", "relationship")),
+         ("psychology", "Psychological timeline", "Beliefs, perceptions and state changes.", ("psychology",)), ("crime", "Crime timeline", "Incidents, evidence and discoveries.", ("crime",)),
+         ("knowledge", "Knowledge timeline", "Who knows what, and when.", ("suspense",)), ("narrative", "Narrative analytics", "Emotion, pacing, suspense and effectiveness.", ("emotion", "pacing", "suspense", "intent")))
+
+
+def views(findings: list[dict]) -> list[dict]:
+    out = []
+    for vid, title, about, doms in VIEWS:
+        mine = [f for f in findings if set(f.get("domains", [])) & set(doms) or (vid == "graph" and f["analyzer"] == "stage.profile")]
+        out.append({"id": vid, "title": title, "about": about, "domains": list(doms), "analyzers": sorted({f["analyzer"] for f in mine}), "error": sum(f["severity"] == "error" for f in mine),
+                    "warning": sum(f["severity"] == "warning" for f in mine), "deferred": sum(f["severity"] == "deferred" for f in mine), "findings": mine})
+    return out
+
+
 # ---- weakness report
 def _section_for(ctx, project: str, kind: str, stage: str) -> str:
     c = plottemplates.contract_for(ctx, project, stage) if ctx is not None and project else None
@@ -490,6 +805,16 @@ def analyse(ctx, req: dict) -> dict:
     stage = str(req.get("stage") or "Events")
     res = run_all(g, stage, db, bool(req.get("full")), tuple(req.get("domains") or ()))
     res |= {"version": n, "metrics": metrics(g), "weakness": weakness(g, stage, ctx if not req.get("into") else None, str(req.get("projectId") or ""))}
+    try:
+        res["profile"] = profile(ctx if not req.get("into") else None, str(req.get("projectId") or ""), g)
+    except Exception:  # a trial folder with no project has no template to hold the graph against
+        res["profile"] = {"label": "counts against the template, not quality", "stages": []}
+    late = lambda st: STAGES.index(stage) < STAGES.index(st)  # noqa: E731
+    for st in res["profile"]["stages"]:
+        for f in st["findings"]:
+            res["findings"].append({"analyzer": "stage.profile", "revision": 1, "domains": ["plot"], **f, **({"severity": "deferred", "dueStage": st["stage"]} if late(st["stage"]) else {})})
+    res["counts"] = {k: sum(f["severity"] == k for f in res["findings"]) for k in ("error", "warning", "deferred")}
+    res["views"] = views(res["findings"])
     db.execute("INSERT OR REPLACE INTO analysis_run VALUES (?,?,?,?,?)", (n, res["stage"], int(res["full"]), time.strftime("%Y-%m-%d %H:%M:%S"), json.dumps(res, ensure_ascii=False)))
     db.commit()
     return res
