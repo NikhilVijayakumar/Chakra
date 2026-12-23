@@ -173,10 +173,9 @@ def build(ctx, p, task: dict, budget: int = LOCAL) -> str:
     """The pack as Markdown under `budget` characters, or empty for a project that is not an agile plot project."""
     if not plotsettings.get(ctx, p.id):
         return ""
-    if plotsettings.get(ctx, p.id).get("v2"):  # a v2 project has its own evidence block (plotevidence)
-        from . import plotevidence
+    from . import plotevidence
 
-        return plotevidence.build(ctx, p, task, budget, local=budget <= LOCAL)
+    return plotevidence.build(ctx, p, task, budget, local=budget <= LOCAL)
     stage = next((s["name"] for s in studio._rows(ctx, "stages") if s["id"] == task.get("stage")), "")
     story = _story(ctx, p)
     cards, full, checks = _project_cards(ctx, p, stage, task)

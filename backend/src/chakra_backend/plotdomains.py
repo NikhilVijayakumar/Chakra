@@ -99,8 +99,7 @@ def _load(ctx, req: dict):
     project = records.text(req, "projectId", required=True)
     folder = Path(req["into"]) if req.get("into") else plotgraph.folder_of(ctx, project)
     g, n = plotgraph.load(folder, int(req["version"]) if req.get("version") else None)
-    pin = plottemplates.pinned(ctx, project) if not req.get("into") else None
-    return g, n, tuple((pin or {}).get("pin", {}).get("notApplicable", []))
+    return g, n, ()  # every domain applies to the Psychological thriller
 
 
 def domain_cmd(ctx, req: dict) -> dict:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 from .errors import ChakraError
+from .plottemplatedata import ROWS as PLOT_TEMPLATES
 
 ACTIONS = ("view", "comment", "review", "edit", "approve_plan", "assign", "manage_members")  # what the code can ask `can` about
 KINDS = ("handover", "notice", "questionnaire", "aspect", "roleset", "checklist", "difficulty", "template", "graph", "view", "analysis", "tool", "toolset", "alignment", "access", "advice", "schedule", "planning")  # notice: any message template; aspect: an operational project; roleset: the roles a new project starts with; checklist: what a workflow should contain (the audit); difficulty: score weights; template: the fixed and filled-in parts of an output (`evolve.py`)
@@ -189,6 +190,7 @@ DEFAULTS = [
         ("Resource allocation", "monthly", "advise", "Monthly company plan", "Recommend this month's allocation across product, R&D, marketing and operations."),
         ("Strategy review", "quarterly", "advise", "Monthly company plan", "Review the business strategy."),
         ("Vision review", "annually", "remind", "", "Time for the annual review of the company vision."))),
+    *PLOT_TEMPLATES,  # the plot stages' output templates (plottemplatedata.py): seeded once, then Samanvaya owns them
     ("roleset:default", "roleset", "default", {"roles": [
         {"name": "Editor", "actions": ["view", "comment", "review", "edit", "approve_plan", "assign"]},
         {"name": "Reviewer", "actions": ["view", "comment", "review", "approve_plan"]},
@@ -258,6 +260,12 @@ def check(db, kind: str, data: dict) -> None:
             raise ChakraError("validation_failed", f"a role set needs roles with a name and actions from {', '.join(ACTIONS)}")
     if kind == "template" and (not isinstance(data.get("sections"), list) or not data["sections"] or any(not isinstance(s, dict) or not s.get("heading") for s in data["sections"])):
         raise ChakraError("validation_failed", "a template needs sections, each with a heading")
+    if kind == "template" and any("fields" in s for s in data["sections"]):  # a plot stage template: the entry fields code reads (types, links) must be well formed
+        from . import plottemplates
+
+        bad = plottemplates.validate_contract({"refSyntax": data.get("refSyntax") or {}, "stages": {str(data.get("stage") or "stage"): {"sections": data["sections"]}}})
+        if bad:
+            raise ChakraError("validation_failed", "; ".join(f"{b['path'].split('.', 2)[-1]}: {b['message']}" for b in bad[:6]))
     if kind == "template" and any(s.get("action") and s["action"] not in SLOT_ACTIONS for s in data["sections"]):
         raise ChakraError("validation_failed", f"a slot action is one of {', '.join(SLOT_ACTIONS)}")
     if kind == "template":

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 
-from . import planning, projects, studio, studioprojects, vfs
+from . import planning, plotsettings, projects, studio, studioprojects, vfs
 
 PREFIX = "kickoff:"
 _TEXT = {"type": "string"}
@@ -83,7 +83,7 @@ def _gate(p) -> list[str]:
 
 
 def begin(ctx, base: dict, genre: str, brief: str) -> None:
-    from . import plotflow, plotsettings  # the agile genres start with their own setup and a scored brainstorm
+    from . import plotflow  # the agile genres start with their own setup and a scored brainstorm
 
     if plotsettings.uses_agile(genre):
         return plotflow.begin(ctx, base, genre, brief)
@@ -211,7 +211,7 @@ def advance(ctx, base: dict, plan_for: str) -> None:
     p.put("Backlog", p.find("Backlog", final["id"]) | {"review_status": "approved"})  # agreed by the team; also stops a second advance
     if key.startswith("stage:"):  # a stage's plan is agreed: its work waits for it and nothing else follows from it
         return
-    from . import plotflow, plotsettings
+    from . import plotflow
 
     if key == "intake":  # the owner's material is tagged: the plan follows, with the stages it covers handed over
         plotflow.after_intake(ctx, studioprojects._p(ctx, base), owner, planning._read(ctx, owner, final))
@@ -265,10 +265,9 @@ def _sprints(ctx, p, base: dict) -> None:
 
     first = True
     for sid, stage in _stages(ctx, p):
-        if stage in plotv2.skipped(ctx, p.id):  # v2 starts at Core idea: a skipped stage's tasks are in no sprint and never run
-            continue
         milestones = [m for m in p.rows("Milestones") if m["name"].split(":", 1)[0] == stage]
-        tasks = [t for t in planning._tasks(p) if t.get("stage") == sid and t.get("kind", "") not in (*planning.KINDS, "consult_up")]
+        tasks = [t for t in planning._tasks(p) if t.get("stage") == sid and t.get("kind", "") not in (*planning.KINDS, "consult_up")
+                 and ((plotsettings.get(ctx, p.id) or {}).get("qa", True) or not str(t.get("kind", "")).startswith("qa"))]  # a project that turned QA off has none of its tasks
         order = {m["id"]: i for i, m in enumerate(milestones)}
         of = {t["id"]: order[m] for t in tasks if (m := epics.get(items.get(t.get("item_id", ""), {}).get("epic_id", ""), {}).get("milestone_id")) in order}
         at = placement(tasks, of, max(len(milestones) - 1, 0))
@@ -285,26 +284,18 @@ def _sprints(ctx, p, base: dict) -> None:
             ids = {t["id"] for t in mine}
             planned: list[str] = []
             departments = list(dict.fromkeys(people[t["assignee_id"]]["department"] for t in mine if t["assignee_id"] in people))
-            from . import plotflow, plotsettings
+            from . import plotflow
 
             if stage in ((plotsettings.get(ctx, p.id) or {}).get("handover") or []):  # the owner's own text stands for the stage's work: no plan, no rewrite, it starts at QA
                 plotflow.hand_over(ctx, p, base, stage, mine)
                 planned, departments = [], []  # no team plan either
-            elif (plotsettings.get(ctx, p.id) or {}).get("v2"):  # v2: the stage's structure is made by code, no model plan
+            elif plotsettings.get(ctx, p.id):  # the stage's structure is made by code, no model plan
                 planned, departments = [], []
                 if first:
                     plotv2.seed_idea(ctx, p, mine)
                 first = False
                 if i == max(at.values()):  # the stage's last sprint also holds its graph check, QA ordering and audit
                     planned += plotv2.checkpoint_tasks(ctx, p, base, sid, stage, mine)
-            elif plotsettings.get(ctx, p.id):  # one plan for the stage, made by the people involved; its work and sign-off wait for it
-                added, gate = plotflow.stage_plan(ctx, p, base, sid, stage, mine, previous, brief)
-                for t in mine:
-                    row = p.find("Backlog", t["id"])
-                    inside = [d for d in _after(row) if d in ids]
-                    if not inside or row.get("kind") == "qa_signoff":
-                        p.put("Backlog", row | {"depends_on": ";".join(dict.fromkeys([*_after(row), *gate]))})
-                planned, departments = added, []
             for dept in departments:
                 group = [t for t in mine if people.get(t["assignee_id"], {}).get("department") == dept]
                 steps = [(templates.get(t.get("task_template_id"), {}) | {"title": t["title"], "objective": t["objective"], "output_schema": t.get("output_schema", "")}, people[t["assignee_id"]]) for t in group]

@@ -148,6 +148,7 @@ def begin(ctx, base: dict, genre: str, brief: str) -> None:
     """The agile start of a project: settings, linked leads, the setup epic and the scored brainstorm."""
     p = studioprojects._p(ctx, base)
     plotsettings.ensure(ctx, p.id)
+    working_title(ctx, p)
     add_linked(ctx, p, base)
     p = studioprojects._p(ctx, base)
     setup_epic(ctx, p, base)
@@ -297,7 +298,7 @@ def hand_over(ctx, p, base: dict, stage: str, tasks: list[dict]) -> None:
         path = f"{t['id']}/owner-{stage.lower().replace(' ', '-')}.md"
         studioprojects.artifact_save(ctx, base | {"taskId": t["id"], "path": path, "content": text, "reason": "the owner's own text, kept as written"})
         studioprojects.task_update(ctx, base | {"taskId": t["id"], "record": {"status": "done", "output_ref": path, "runtime": "owner", "model": "handed over"}})
-    if title and stage == HANDED[0] and str(p.row["name"]).startswith(AUTO_NAME):
+    if title and stage == HANDED[0] and is_working(ctx, p):
         try:
             studioprojects._via(projects.update)(ctx, base | {"name": title[:80]})
         except ChakraError:
@@ -332,9 +333,29 @@ def idea_title(answer: str, strict: bool = False) -> str:
     return ""
 
 
+def is_working(ctx, p) -> bool:
+    """True while the project still has the name it was started with (the automatic name, or the code name made for it); a name the owner chose is not."""
+    name = str(p.row["name"])
+    return name.startswith(AUTO_NAME) or name == (plotsettings.get(ctx, p.id) or {}).get("workingTitle")
+
+
+def working_title(ctx, p) -> str:
+    """A project started with the automatic name gets a made-up code name (`plotnames`), kept in its settings as the working title; the Core idea's title replaces it. Returns the name, or ''."""
+    if not str(p.row["name"]).startswith(AUTO_NAME):
+        return ""
+    from . import plotnames
+
+    name = plotnames.working_title(ctx, {r["name"].strip() for r in studio._rows(ctx, "studio_projects") if r["id"] != p.id})
+    if not name:
+        return ""
+    writes.store(ctx, ctx.registry.get("studio_projects"), {**p.row, "name": name})
+    plotsettings.update(ctx, p.id, {"workingTitle": name})
+    return name
+
+
 def name_project(ctx, p, answer: str, strict: bool = False) -> str:
-    """The project made without a name is named for the plot once the brainstorm is agreed. A project the owner named is left alone. Returns the new name, or ''."""
-    if not p.row["name"].startswith(AUTO_NAME):
+    """A project that still has its working name is named for the plot once its idea is made. A project the owner named is left alone. Returns the new name, or ''."""
+    if not is_working(ctx, p):
         return ""
     title = idea_title(answer, strict)
     if not title:

@@ -173,15 +173,11 @@ def record_signoff(ctx, p, task: dict, answer: str, run: dict) -> dict:
         from . import plotbuild
 
         plotbuild.refresh(ctx, p, task.get("stage", ""), f"qa-{rounds}")
-    v2 = bool(cfg and cfg.get("v2"))  # v2: a rework is never turned into a pass, and its problems wait for the correction sprint instead of being added to this one
+    v2 = bool(cfg)  # a plot project: a rework is never turned into a pass, and its problems wait for the correction sprint instead of being added to this one
     if v2 and verdict != "pass":
         from . import plotv2
 
         plotv2.note_findings(ctx, p, task.get("stage", ""), "qa", problems)
-    if cfg and cfg.get("carryLeftovers") and not v2 and verdict != "pass" and rounds >= int((cfg.get("limits") or {}).get("qaRounds", MAX_QA_ROUNDS)):
-        plotsettings.add_leftovers(ctx, p.id, task.get("stage", ""), "qa", rounds, problems)
-        row.update({"verdict": "pass", "carried": problems, "summary": ("Gaps carried after the last round: " + row["summary"])[:1200]})
-        verdict = "pass"
     vfs.write_json(ctx, _signoffs_file(ctx, p), rows)
     _problems_to_feedback(ctx, p, problems, emp, run, "QA lead", rework=verdict != "pass", only_new=True)
     return row | ({"reopened": _reopen_checks(p, task, problems)} if verdict != "pass" and rounds < MAX_QA_ROUNDS and not v2 else {})

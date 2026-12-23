@@ -14,7 +14,7 @@ def collect(ctx, p, stage_id: str) -> list[dict]:
     names = {s["id"]: s["name"] for s in studio._rows(ctx, "stages")}
     docs = []
     for t in sorted([*p.rows("Archive"), *p.rows("Backlog")], key=lambda t: t["id"]):
-        if t.get("stage") != stage_id or t.get("kind", "") in SKIP or t["status"] != "done" or not t.get("output_ref"):
+        if t.get("stage") != stage_id or t.get("kind", "") in SKIP or t["status"] != "done" or not t.get("output_ref") or t.get("runtimes") == "deterministic":  # a code step's report is not stage output
             continue
         me = {"projectId": p.id, "actorId": t["assignee_id"]}
         try:
@@ -22,8 +22,7 @@ def collect(ctx, p, stage_id: str) -> list[dict]:
         except Exception:  # an output that cannot be read now is left out of this version
             continue
         doc = {"stage": names.get(stage_id, stage_id), "text": text}
-        if (plotsettings.get(ctx, p.id) or {}).get("v2"):  # a v2 ledger names the file a section came from, so a patch can find it
-            doc |= {"artifact": t["output_ref"], "taskId": t["id"]}
+        doc |= {"artifact": t["output_ref"], "taskId": t["id"]}  # the ledger names the file a section came from, so a patch can find it
         docs.append(doc)
     return docs
 
