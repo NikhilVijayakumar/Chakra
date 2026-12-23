@@ -40,6 +40,10 @@ def code(stage: str, key: str, title: str, objective: str, after: list[str] | No
     return add(stage, key, f"[code] {title}", "code", objective, after=after, optional=optional, code=True)
 
 
+REVIEW_OUT = ("A review in plain markdown, with these headings in this order: `## Code findings` (what the code measures and the graph analysis found, each with the entry it is in), "
+              "`## Judgement` (each problem you find yourself: name the entry, say what is wrong, say what to change), `## Verdict` (one line: pass, or rework with the entries to rework). "
+              "A final audit also gives each score from 1 to 5 under `## Scores`, one per line as `name: score`. Do not write entries of the template.")
+REVIEW_OK = "Each problem names the entry it is in and what to change; nothing is invented; the review ends with a verdict."
 READ = "Read the output by its template and list every problem; one repair call goes to the person for the parts that have a problem."
 GRAPH = ("Build the candidate graph from the output and run the analyzers. Then a separate model call links the items by meaning, removes aliases and duplicates, identifies and corrects entities; "
          "code checks each link and verifies the result against the ledger. Accept the version.")
@@ -169,9 +173,11 @@ def apply(ctx) -> dict:
             req = {"actor": "plotv2", "title": s["title"], "roleTemplateId": roles["QA Lead"]["id"], "stage": [ST[s["stage"]]], "genres": [GENRE], "runtimes": ["deterministic"], "objective": s["objective"],
                    "source": f"{MARK}{WF}", "outputSchema": "A report from code.", "kind": ""}
         else:
+            review = s["title"].startswith(("QA:", "Final audit:"))  # a review is not an entry of a template
             req = {"actor": "plotv2", "title": s["title"], "roleTemplateId": roles[s["who"]]["id"], "stage": [ST[s["stage"]]], "genres": [GENRE], "objective": s["objective"], "runtimes": [],
-                   "source": f"{MARK}{WF}", "inputSpec": "The idea, the analysis data of the stage before and the knowledge pack.", "outputSchema": "The entries of the output template, one section for each.",
-                   "acceptance": "Every required field of the template is filled, in the layout the template gives.", "kind": ""}
+                   "source": f"{MARK}{WF}", "inputSpec": "The idea, the analysis data of the stage before and the knowledge pack.", "kind": "",
+                   "outputSchema": REVIEW_OUT if review else "The entries of the output template, one section for each.",
+                   "acceptance": REVIEW_OK if review else "Every required field of the template is filled, in the layout the template gives."}
         if s["title"] in have:
             t = studio._simple_update("task_templates")(ctx, {"id": have[s["title"]]["id"], **req})["task_template"]
         else:

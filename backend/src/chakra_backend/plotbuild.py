@@ -10,11 +10,11 @@ SKIP = ("qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "consult
 
 
 def collect(ctx, p, stage_id: str) -> list[dict]:
-    """The finished outputs of the writing tasks of a stage, as `{stage, text}`."""
+    """The finished outputs of the writing tasks of a stage, as `{stage, text}`. A task writes stage output when its step has an output template: a plan, a QA review and an audit have none, so they are not read as entries."""
     names = {s["id"]: s["name"] for s in studio._rows(ctx, "stages")}
     docs = []
     for t in sorted([*p.rows("Archive"), *p.rows("Backlog")], key=lambda t: t["id"]):
-        if t.get("stage") != stage_id or t.get("kind", "") in SKIP or t["status"] != "done" or not t.get("output_ref") or t.get("runtimes") == "deterministic":  # a code step's report is not stage output
+        if t.get("stage") != stage_id or t.get("kind", "") in SKIP or t["status"] != "done" or not t.get("output_ref") or t.get("runtimes") == "deterministic" or not t.get("output_template"):  # a code step's report is not stage output
             continue
         me = {"projectId": p.id, "actorId": t["assignee_id"]}
         try:
@@ -22,7 +22,7 @@ def collect(ctx, p, stage_id: str) -> list[dict]:
         except Exception:  # an output that cannot be read now is left out of this version
             continue
         doc = {"stage": names.get(stage_id, stage_id), "text": text}
-        doc |= {"artifact": t["output_ref"], "taskId": t["id"]}  # the ledger names the file a section came from, so a patch can find it
+        doc |= {"artifact": t["output_ref"], "taskId": t["id"], "template": t["output_template"]}  # the ledger names the file a section came from, so a patch can find it
         docs.append(doc)
     return docs
 

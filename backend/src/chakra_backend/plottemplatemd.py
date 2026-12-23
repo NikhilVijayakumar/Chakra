@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
 from . import plottemplatedata, plottemplates, policy, studio
 from .errors import ChakraError
@@ -184,10 +185,22 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
     return d, errs
 
 
-def _row(ctx, rid: str) -> dict:
-    row = next((r for r in policy.rows(studio.studio_db(ctx), "template") if r["id"] == rid and r["data"].get("product") == "plot"), None)
-    if row is None:
+def _versions(ctx, base: str) -> list[dict]:
+    """Every saved version of one template, oldest first (the base id is the id of version 1)."""
+    rows = sorted((r for r in plottemplates._all_rows(ctx) if plottemplates.base_of(r) == base), key=plottemplates.version_of)
+    if not rows:
         raise ChakraError("not_found", "no such plot template")
+    return rows
+
+
+def _row(ctx, rid: str, version: int = 0) -> dict:
+    """A version of the template `rid` (a base id): the one asked for, else the newest."""
+    rows = _versions(ctx, rid)
+    if not version:
+        return rows[-1]
+    row = next((r for r in rows if plottemplates.version_of(r) == version), None)
+    if row is None:
+        raise ChakraError("not_found", f"this template has no version {version}")
     return row
 
 
@@ -195,47 +208,79 @@ def _original(rid: str) -> tuple[str, dict] | None:
     return next(((r[2], r[3]) for r in plottemplatedata.ROWS if r[0] == rid), None)
 
 
+def _same(a: dict, b: dict) -> bool:
+    drop = ("version", "base", "savedAt")
+    return json.dumps({k: v for k, v in a.items() if k not in drop}, sort_keys=True) == json.dumps({k: v for k, v in b.items() if k not in drop}, sort_keys=True)
+
+
+def _new_version(ctx, base: str, name: str, data: dict) -> int:
+    """Nothing is changed in place (decision 74): every save is the next version, which new projects start on and a started project never takes (decisions 73, 75)."""
+    n = plottemplates.version_of(_versions(ctx, base)[-1]) + 1
+    policy.save(ctx, {"kind": "template", "id": f"{base}@{n}", "name": name, "data": {**data, "version": n, "base": base, "savedAt": time.strftime("%Y-%m-%d %H:%M:%S")}, "dataSource": "virtual"})
+    return n
+
+
+def _users(ctx, base: str, version: int) -> int:
+    """How many projects read this version (for the editor to say so)."""
+    from . import plotsettings, studio as _studio
+
+    n = 0
+    for pr in _studio._rows(ctx, "studio_projects"):
+        cfg = plotsettings.get(ctx, pr["id"]) or {}
+        if cfg and int((cfg.get("templateVersions") or {}).get(base, 1)) == version:
+            n += 1
+    return n
+
+
 def list_cmd(ctx, req: dict) -> dict:
-    rows = [r for r in policy.rows(studio.studio_db(ctx), "template") if r["data"].get("product") == "plot"]
     order = {r[0]: i for i, r in enumerate(plottemplatedata.ROWS)}
-    rows.sort(key=lambda r: (order.get(r["id"], len(order)), r["name"]))
+    bases: dict[str, list[dict]] = {}
+    for r in plottemplates._all_rows(ctx):
+        bases.setdefault(plottemplates.base_of(r), []).append(r)
     out = []
-    for r in rows:
-        o = _original(r["id"])
-        out.append({"id": r["id"], "name": r["name"], "stage": r["data"].get("stage"), "layer": r["data"].get("layer"), "area": r["data"].get("area") or "",
-                    "edited": o is not None and json.dumps(o[1], sort_keys=True) != json.dumps(r["data"], sort_keys=True), "original": o is not None})
+    for base, rs in sorted(bases.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[1][0]["name"])):
+        rs.sort(key=plottemplates.version_of)
+        last, first = rs[-1], rs[0]
+        o = _original(base)
+        out.append({"id": base, "name": last["name"], "stage": last["data"].get("stage"), "layer": last["data"].get("layer"), "area": last["data"].get("area") or "",
+                    "version": plottemplates.version_of(last), "versions": len(rs), "edited": len(rs) > 1 or (o is not None and not _same(o[1], first["data"])), "original": o is not None})
     return {"templates": out}
 
 
 def get_cmd(ctx, req: dict) -> dict:
-    r = _row(ctx, str(req.get("id") or ""))
-    o = _original(r["id"])
-    return {"id": r["id"], "name": r["name"], "markdown": render(r["name"], r["data"]), "original": render(o[0], o[1]) if o else "",
-            "edited": o is not None and json.dumps(o[1], sort_keys=True) != json.dumps(r["data"], sort_keys=True)}
+    base = str(req.get("id") or "")
+    r = _row(ctx, base, int(req.get("version") or 0))
+    o = _original(base)
+    vs = _versions(ctx, base)
+    return {"id": base, "name": r["name"], "version": plottemplates.version_of(r), "newest": plottemplates.version_of(vs[-1]), "markdown": render(r["name"], r["data"]),
+            "original": render(o[0], o[1]) if o else "", "edited": len(vs) > 1 or (o is not None and not _same(o[1], vs[0]["data"])),
+            "versions": [{"version": plottemplates.version_of(x), "savedAt": x["data"].get("savedAt", ""), "projects": _users(ctx, base, plottemplates.version_of(x))} for x in vs]}
 
 
 def check_cmd(ctx, req: dict) -> dict:
-    r = _row(ctx, str(req.get("id") or ""))
+    r = _row(ctx, str(req.get("id") or ""), int(req.get("version") or 0))
     _, errs = parse(str(req.get("markdown") or ""), r["data"])
     return {"errors": errs}
 
 
 def save_cmd(ctx, req: dict) -> dict:
-    r = _row(ctx, str(req.get("id") or ""))
+    """`{id, markdown, version?}`: the text becomes the next version of the template (it is read against the version it was edited from, the newest when none is given)."""
+    base = str(req.get("id") or "")
+    r = _row(ctx, base, int(req.get("version") or 0))
     data, errs = parse(str(req.get("markdown") or ""), r["data"])
     if errs:
         raise ChakraError("validation_failed", "; ".join(f"{e['path']}: {e['message']}" for e in errs[:6]))
-    policy.save(ctx, {"kind": "template", "id": r["id"], "name": r["name"], "data": data, "dataSource": "virtual"})
-    return {"saved": True}
+    return {"saved": True, "version": _new_version(ctx, base, r["name"], data)}
 
 
 def reset_cmd(ctx, req: dict) -> dict:
-    rid = str(req.get("id") or "")
-    r, o = _row(ctx, rid), _original(rid)
+    """The original text, as a new version (assumed from decision 74: nothing is changed in place)."""
+    base = str(req.get("id") or "")
+    o = _original(base)
     if o is None:
         raise ChakraError("not_found", "this template has no original to go back to")
-    policy.save(ctx, {"kind": "template", "id": r["id"], "name": o[0], "data": o[1], "dataSource": "virtual"})
-    return {"reset": True}
+    _row(ctx, base)
+    return {"reset": True, "version": _new_version(ctx, base, o[0], o[1])}
 
 
 COMMANDS = {("studio", "plot-tpl-list"): list_cmd, ("studio", "plot-tpl-get"): get_cmd, ("studio", "plot-tpl-check"): check_cmd, ("studio", "plot-tpl-save"): save_cmd, ("studio", "plot-tpl-reset"): reset_cmd}

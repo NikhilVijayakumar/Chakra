@@ -176,8 +176,8 @@ def parse_stage(text: str, template: dict, ref_syntax: dict[str, str]) -> dict:
     entries, errors = [], []
     seen: dict[str, int] = {s["id"]: 0 for s in secs}
     for e in plotstores.parse(text):
-        heads = [h.lower() for h in [*e["path"], e["name"]]]
-        sec = next((s for s in secs if any(s["heading"] in h for h in reversed(heads))), None)
+        heads = [h.lower() for h in [*reversed(e["path"]), e["name"]]]  # the section heading above an entry first: an entry called "The third character" is not the character section
+        sec = next((s for h in heads for s in secs if s["heading"] in h), None)
         if not sec:
             continue
         name = LABEL.sub("", e["name"]).strip()
@@ -299,18 +299,54 @@ def pinned(ctx, project_id: str) -> dict | None:
     return load(ctx, got["bundle"]) | {"pin": got} if got else None
 
 
-def _plot_rows(ctx) -> list[dict]:
+def version_of(row: dict) -> int:
+    return int(row["data"].get("version") or 1)
+
+
+def base_of(row: dict) -> str:
+    """The id of the template a row is a version of: version 1 is the row itself, a later version names its base."""
+    return str(row["data"].get("base") or row["id"])
+
+
+def newest(ctx) -> dict[str, int]:
+    """The newest saved version of every plot template, by base id: what a new project pins (decision 73)."""
+    out: dict[str, int] = {}
+    for r in _all_rows(ctx):
+        out[base_of(r)] = max(out.get(base_of(r), 0), version_of(r))
+    return out
+
+
+def _all_rows(ctx) -> list[dict]:
+    from . import policy
+
+    return [r for r in policy.rows(studio.studio_db(ctx), "template") if r["data"].get("product") == "plot" and r["data"].get("sections")]
+
+
+def _plot_rows(ctx, project_id: str | None = None) -> list[dict]:
     """The plot output templates Samanvaya holds (`policy` rows of kind `template`, product `plot`), in the order the defaults list them; rows the owner added come after, by name. A row marked `enabled: false` is not used."""
     from . import plottemplatedata, policy
 
     order = {r[0]: i for i, r in enumerate(plottemplatedata.ROWS)}
-    rows = [r for r in policy.rows(studio.studio_db(ctx), "template") if r["data"].get("product") == "plot" and r["data"].get("enabled", True) and r["data"].get("sections")]
-    return sorted(rows, key=lambda r: (order.get(r["id"], len(order)), r["name"]))
+    pin = None
+    if project_id:  # a started project keeps the versions it took at its start; one made before versions existed has only version 1 (decisions 72, 75)
+        from . import plotsettings
+
+        pin = (plotsettings.get(ctx, project_id) or {}).get("templateVersions") or {}
+    chosen: dict[str, dict] = {}
+    for r in _all_rows(ctx):
+        b = base_of(r)
+        if pin is None:
+            if b not in chosen or version_of(r) > version_of(chosen[b]):
+                chosen[b] = r
+        elif version_of(r) == int(pin.get(b, 1)):
+            chosen[b] = r
+    rows = [r for r in chosen.values() if r["data"].get("enabled", True)]
+    return sorted(rows, key=lambda r: (order.get(base_of(r), len(order)), r["name"]))
 
 
-def stage_template(ctx, stage: str) -> dict | None:
+def stage_template(ctx, stage: str, project_id: str | None = None) -> dict | None:
     """The template of one stage, put together from its rows in Samanvaya (the Bible is many rows, one for each area). None when the stage has none."""
-    rows = [r for r in _plot_rows(ctx) if r["data"].get("stage") == stage]
+    rows = [r for r in _plot_rows(ctx, project_id) if r["data"].get("stage") == stage]
     if not rows:
         return None
     ref: dict = {}
@@ -321,15 +357,15 @@ def stage_template(ctx, stage: str) -> dict | None:
             "revision": _hash({"rows": [[r["id"], r["data"]] for r in rows]}), "bundle": "Samanvaya"}
 
 
-def revision(ctx) -> str:
-    """One hash over every plot template, for the places that say which templates a project worked from."""
-    return _hash({"rows": [[r["id"], r["data"]] for r in _plot_rows(ctx)]})
+def revision(ctx, project_id: str | None = None) -> str:
+    """One hash over the plot templates a project reads (the newest when no project is given), for the places that say which templates a project worked from."""
+    return _hash({"rows": [[r["id"], r["data"]] for r in _plot_rows(ctx, project_id)]})
 
 
 def contract_for(ctx, project_id: str, stage: str) -> dict | None:
     """The template of a stage, with its reference patterns, from Samanvaya, or None when the stage has none. `revision` is the hash of the content that was read, so a node's ledger says which template
     text produced it. Every project uses the same templates."""
-    return stage_template(ctx, stage)
+    return stage_template(ctx, stage, project_id)
 
 
 # ---- commands
