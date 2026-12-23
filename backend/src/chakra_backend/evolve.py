@@ -316,7 +316,8 @@ def _plot_skeleton(row: dict, step: str) -> str:
     """The answer layout of a plot template (what `plotstores.parse` reads): a `##` heading for the section, a `###` heading for each entry, one `field: value` line for each field. A step
     (plan, hook, detail, order) asks only for the fields of that step."""
     d = row["data"]
-    lines = [d.get("guidance", "").strip(), "", "Answer in exactly this layout: a `##` heading for each section, a `###` heading with a short name for each entry, then one `field: value` line for each field. "
+    notes = [f"{n['title'].upper()}\n" + re.sub(r"(?m)^#{3,6}\s+", "- ", str(n.get("text") or "")) for n in d.get("notes") or []]  # guidance blocks the owner wrote: plain text, so they are not read as sections of the answer
+    lines = [d.get("guidance", "").strip(), "", *[x for n in notes for x in (n, "")], "Answer in exactly this layout: a `##` heading for each section, a `###` heading with a short name for each entry, then one `field: value` line for each field. "
              "Write nothing before the first heading or after the last entry.", ""]
     steps = {f.get("step") for s in d["sections"] for f in s["fields"].values() if f.get("step")}
     mine = step if step in steps else ""
