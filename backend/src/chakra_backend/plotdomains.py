@@ -72,6 +72,28 @@ def suspense(g: nx.MultiDiGraph) -> dict:
     return {"questions": out, "open": sum(q["open"] for q in out), "method": "a reveal that repeats the clue's words, at a later event"}
 
 
+def _implied(g: nx.MultiDiGraph, i: str, a: dict) -> set[str]:
+    """What the graph implies but no single edge says. An intent entry: the characters who take part in the events that carry it, the viewpoint of the chapters that carry it. A character: the chapters their events are in
+    and the sequences of those chapters. A character is never implied for a weight of zero."""
+    out: set[str] = set()
+    if a["kind"] in ("theme", "subgenre", "genre"):
+        for s, _, e in g.in_edges(i, data=True):
+            if e["rel"] != "CARRIES" or int(e.get("qualifiers", {}).get("weight", 0)) <= 0:
+                continue
+            if g.nodes[s]["kind"] == "event":
+                out |= {c for c, _, x in g.in_edges(s, data=True) if x["rel"] == "PARTICIPATES_IN" and g.nodes[c]["kind"] == "character"}
+            elif g.nodes[s]["kind"] == "chapter":
+                out |= {c for _, c, x in g.out_edges(s, data=True) if x["rel"] == "VIEWPOINT"}
+    elif a["kind"] == "character":
+        for _, ev, e in g.out_edges(i, data=True):
+            if e["rel"] == "PARTICIPATES_IN" and g.nodes[ev]["kind"] == "event":
+                for _, ch, x in g.out_edges(ev, data=True):
+                    if x["rel"] == "BELONGS_TO" and g.nodes[ch]["kind"] == "chapter":
+                        out.add(ch)
+                        out |= {sq for _, sq, y in g.out_edges(ch, data=True) if y["rel"] == "SEQUENCE"}
+    return out
+
+
 def intent(g: nx.MultiDiGraph, stage: str) -> dict:
     """Each theme, subgenre, protagonist and villain: what is linked to it, what the stage `stage` should already show, and where it is weak (and which stage fixes it)."""
     want = EXPECT.get(stage, EXPECT["Events"])
@@ -80,6 +102,7 @@ def intent(g: nx.MultiDiGraph, stage: str) -> dict:
         role = a["fields"].get("role", "").strip().lower()
         if a["kind"] in ("theme", "subgenre", "genre") or (a["kind"] == "character" and role in ("protagonist", "villain")):
             near = {n for n in [*g.predecessors(i), *g.successors(i)] if any(e["rel"] in SERVING for e in [*(g.get_edge_data(n, i) or {}).values(), *(g.get_edge_data(i, n) or {}).values()])}
+            near |= _implied(g, i, a)  # the people, chapters and sequences the events it is carried by (or it takes part in) imply
             links: dict[str, int] = {}
             for n in near:
                 k = g.nodes[n]["kind"]

@@ -318,9 +318,10 @@ def _users(ctx, base: str, version: int) -> int:
     from . import plotsettings, studio as _studio
 
     n = 0
+    latest = plottemplates.newest(ctx).get(base)
     for pr in _studio._rows(ctx, "studio_projects"):
         cfg = plotsettings.get(ctx, pr["id"]) or {}
-        if cfg and int((cfg.get("templateVersions") or {}).get(base, 1)) == version:
+        if cfg and int((cfg.get("templateVersions") or {}).get(base, latest or 0)) == version:  # a template the project did not pin reads the latest
             n += 1
     return n
 

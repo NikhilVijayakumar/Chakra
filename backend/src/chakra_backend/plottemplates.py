@@ -399,20 +399,19 @@ def _plot_rows(ctx, project_id: str | None = None) -> list[dict]:
 
     order = {r[0]: i for i, r in enumerate(plottemplatedata.ROWS)}
     pin = None
-    if project_id:  # a started project keeps the versions it took at its start; one made before versions existed has only version 1 (decisions 72, 75)
+    if project_id:  # a started project keeps the versions it took at its start (decisions 72, 73); a template it did not pin, and a project with no pins at all, read the latest saved version
         from . import plotsettings
 
-        pin = (plotsettings.get(ctx, project_id) or {}).get("templateVersions") or {}
+        pin = ((plotsettings.get(ctx, project_id) or {}).get("templateVersions")) or None
     chosen: dict[str, dict] = {}
     for r in _all_rows(ctx):
         b = base_of(r)
-        if pin is None:
-            if b not in chosen or version_of(r) > version_of(chosen[b]):
+        if pin is not None and b in pin:
+            if version_of(r) == int(pin[b]):
                 chosen[b] = r
-        elif version_of(r) == int(pin.get(b, 1)):
+        elif b not in chosen or version_of(r) > version_of(chosen[b]):
             chosen[b] = r
-    if pin is None:  # the newest of each template; a deprecated one is left out
-        chosen = {b: r for b, r in chosen.items() if not r["data"].get("deprecated")}
+    chosen = {b: r for b, r in chosen.items() if (pin is not None and b in pin) or not r["data"].get("deprecated")}  # the newest of an unpinned template; a deprecated one is left out
     rows = [r for r in chosen.values() if r["data"].get("enabled", True)]
     return sorted(rows, key=lambda r: (order.get(base_of(r), len(order)), r["name"]))
 
