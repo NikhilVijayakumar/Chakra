@@ -169,7 +169,7 @@ def _split(value: str) -> list[str]:
     return [x.strip() for x in re.split(r"[;,]|\band\b", value) if x.strip()]
 
 
-def parse_stage(text: str, template: dict, ref_syntax: dict[str, str]) -> dict:
+def parse_stage(text: str, template: dict, ref_syntax: dict[str, str], step: str = "") -> dict:
     """Entries of a stage's output by its template, and every problem found. `template` is one stage of a bundle. A deferred field is never a problem; a reference that is well-formed but names
     something not there yet is left to the graph (it is recorded as unresolved there)."""
     secs = template["sections"]
@@ -187,6 +187,8 @@ def parse_stage(text: str, template: dict, ref_syntax: dict[str, str]) -> dict:
         for fname, f in sec["fields"].items():
             have = _present(fields, fname) or bool(e["items"].get(fname))
             if _applies(f, fields) and not have:
+                if step and f.get("step") and f["step"] != step:
+                    continue  # another step of the stage writes this field: it is not missing from this step's output
                 errors.append({**where, "field": fname, "value": "", "message": f"{fname} is required" + (f" when {f['when']}" if f["state"] == "conditional" else "")})
                 continue
             if not have or f["state"] == "deferred":

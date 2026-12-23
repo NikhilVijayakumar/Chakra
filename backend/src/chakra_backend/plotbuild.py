@@ -21,7 +21,7 @@ def collect(ctx, p, stage_id: str) -> list[dict]:
             text = studioprojects.artifact_read(ctx, me | {"path": t["output_ref"]})["content"]
         except Exception:  # an output that cannot be read now is left out of this version
             continue
-        doc = {"stage": names.get(stage_id, stage_id), "text": text}
+        doc = {"stage": names.get(stage_id, stage_id), "text": text, "step": (str(t.get("title") or "").rsplit(":", 1)[-1].split() or [""])[-1].lower()}  # "Chapters: hook" is the `hook` step
         doc |= {"artifact": t["output_ref"], "taskId": t["id"], "template": t["output_template"]}  # the ledger names the file a section came from, so a patch can find it
         docs.append(doc)
     return docs

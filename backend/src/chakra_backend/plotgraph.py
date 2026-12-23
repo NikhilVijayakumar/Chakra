@@ -124,28 +124,34 @@ def _sections(text: str) -> dict[str, tuple[int, int, str]]:
     return out
 
 
+def _merged(entries: list[dict]) -> list[dict]:
+    """The same entry written by several steps (one chapter by its plan, hook and detail) is one entry: its fields are put together, a later step's value wins, and it names the file of the last step."""
+    out: dict = {}
+    for e in entries:
+        key = (e["stage"], e["section"], e["name"].lower()) if e.get("section") else id(e)
+        if key in out:
+            m = out[key]
+            m["fields"] = {**m["fields"], **{k: v for k, v in e["fields"].items() if str(v).strip()}}
+            m["items"] = {**m["items"], **e["items"]}
+            m.update({k: e[k] for k in ("artifact", "artifact_hash", "span", "section_hash")})
+        else:
+            out[key] = dict(e)
+    return list(out.values())
+
+
 def read_entries(documents: list[dict]) -> tuple[list[dict], list[str]]:
     """Entries of every document with the range each came from. A document that yields none is a failure, not a node."""
     entries, failures = [], []
-    seen: dict[str, tuple[dict, dict[str, int]]] = {}  # a stage's documents are one answer: how many entries a section has is counted across them, not in each
     for d in documents:
         text = d["text"]
         spans = _sections(text)
         got = 0
-        if d.get("contract"):  # read by the stage's template: its problems are named exactly and block the build
-            parsed = plottemplates.parse_stage(text, d["contract"]["template"], d["contract"]["refSyntax"])
-            count = seen.setdefault(d["stage"], (d["contract"]["template"], {}))[1]
-            for e in parsed["entries"]:
-                count[e["section"]] = count.get(e["section"], 0) + 1
-            parsed["errors"] = [e for e in parsed["errors"] if e["entity"] or e["field"] or not e["section"] or " entries; found " not in e["message"]]
+        if d.get("contract"):  # read by the stage's template: its problems are named exactly and block the build (`problems`)
+            parsed = plottemplates.parse_stage(text, d["contract"]["template"], d["contract"]["refSyntax"], d.get("step", ""))
             for e in parsed["entries"]:
                 span = spans.get(e["heading"]) or (0, len(text), _slug(e["name"]))
                 entries.append({**e, "stage": d["stage"], "artifact": d.get("artifact") or d["stage"], "revision": str(d.get("revision") or d["contract"].get("revision", "")),
                                 "owner": bool(d.get("owner")), "artifact_hash": _hash(text), "span": span, "section_hash": _hash(text[span[0]:span[1]])})
-            if parsed["errors"]:
-                failures.append(f"{d['stage']}: " + plottemplates.correction_request(parsed["errors"]))
-            elif not parsed["entries"] and text.strip():
-                failures.append(f"{d['stage']}: no section of the template could be read")
             continue
         for e in plotstores.parse(text):
             route = plotstores._route(e["path"]) or plotstores._route([e["name"]])
@@ -157,37 +163,45 @@ def read_entries(documents: list[dict]) -> tuple[list[dict], list[str]]:
             got += 1
         if not got and text.strip():
             failures.append(f"{d['stage']}: no entry could be read")
-    for stage, (template, count) in seen.items():  # the stage as a whole: each section has as many entries as its template asks for
-        lacking = []
-        for sec in template["sections"]:
-            lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
-            n = count.get(sec["id"], 0)
-            if n < int(lo) or (hi != "n" and n > int(hi)):
-                lacking.append({"section": sec["id"], "entity": "", "field": "", "value": str(n), "message": f"{sec['id']} needs {sec.get('cardinality')} entries; found {n}"})
-        if lacking:
-            failures.append(f"{stage}: " + plottemplates.correction_request(lacking))
-    return entries, failures
+    by_stage: dict[str, list[dict]] = {}
+    for e in problems(documents):
+        by_stage.setdefault(next((d["stage"] for d in documents if d.get("taskId") == e["taskId"]), documents[0]["stage"] if documents else ""), []).append(e)
+    failures += [f"{stage}: " + plottemplates.correction_request(errs) for stage, errs in by_stage.items()]
+    return _merged(entries), failures
 
 
 def problems(documents: list[dict]) -> list[dict]:
-    """What is wrong with a stage's documents against its template, one dict for each: `{taskId, section, entity, field, message}`. The rules are those of `read_entries`; this keeps the place of each problem
-    (the task that wrote it) so the right person can be asked to fix it. A count that is wrong for the stage as a whole has no `taskId`: the section's writer is found by its template."""
-    out, seen = [], {}
+    """What is wrong with a stage's documents against its template, one dict for each: `{taskId, section, entity, field, message}`. A stage written in several steps (a chapter has a plan, a hook and a
+    detail) is several documents about the same entries: each document is checked for the fields of its own step, then the entries are put together and a required field that no document has is reported
+    against the document of the step that writes it. A count that is wrong for the stage as a whole has no `taskId`."""
+    out, seen, entities, by_step = [], {}, {}, {}
     for d in documents:
         c = d.get("contract")
         if not c:
             continue
-        parsed = plottemplates.parse_stage(d["text"], c["template"], c["refSyntax"])
-        count = seen.setdefault(d["stage"], (c["template"], {}))[1]
+        parsed = plottemplates.parse_stage(d["text"], c["template"], c["refSyntax"], d.get("step", ""))
+        seen.setdefault(d["stage"], c["template"])
+        by_step[(d["stage"], d.get("step", ""))] = d
         for e in parsed["entries"]:
-            count[e["section"]] = count.get(e["section"], 0) + 1
+            slot = entities.setdefault((d["stage"], e["section"], e["name"].lower()), {"name": e["name"], "fields": {}, "docs": []})
+            slot["fields"].update({k: v for k, v in e["fields"].items() if str(v).strip()})
+            slot["docs"].append(d)
         out += [{**e, "taskId": d.get("taskId", "")} for e in parsed["errors"] if e["entity"] or e["field"] or not e["section"] or " entries; found " not in e["message"]]
         if not parsed["entries"] and not parsed["errors"] and d["text"].strip():
             out.append({"section": "", "entity": "", "field": "", "value": "", "message": "no section of the template could be read", "taskId": d.get("taskId", "")})
-    for stage, (template, count) in seen.items():
+    said = {(e["taskId"], e["section"], e["entity"].lower(), e["field"]) for e in out}
+    for (stage, sec_id, _), slot in entities.items():
+        sec = next(s for s in seen[stage]["sections"] if s["id"] == sec_id)
+        for fname, f in sec["fields"].items():
+            if f["state"] != "required" or not f.get("step") or plottemplates._present(slot["fields"], fname):
+                continue
+            owner = by_step.get((stage, f["step"])) or slot["docs"][-1]
+            if (owner.get("taskId", ""), sec_id, slot["name"].lower(), fname) not in said:
+                out.append({"section": sec_id, "entity": slot["name"], "field": fname, "value": "", "message": f"{fname} is required (the {f['step']} step writes it)", "taskId": owner.get("taskId", "")})
+    for stage, template in seen.items():
         for sec in template["sections"]:
             lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
-            n = count.get(sec["id"], 0)
+            n = len({k[2] for k in entities if k[0] == stage and k[1] == sec["id"]})
             if n < int(lo) or (hi != "n" and n > int(hi)):
                 out.append({"section": sec["id"], "entity": "", "field": "", "value": str(n), "message": f"{sec['id']} needs {sec.get('cardinality')} entries; found {n}", "taskId": ""})
     return out
