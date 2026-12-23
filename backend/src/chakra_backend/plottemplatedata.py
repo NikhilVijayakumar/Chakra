@@ -168,22 +168,23 @@ EVENTS = [sec("event", "event", "plot", "1..n", "First list every event from the
     "interacts": f("optional", "ref", "the relationship it plays out, by name.", ref="relationship"),
     "changes": f("optional", "reflist", "the relationships it changes, by name.", ref="relationship")})]
 
-# optional, skipped for now: the lead explains in its own words; a number goes with the explanation
-FEELING = [sec("emotion", "emotion", "emotion", "0..n", "One entry for a chapter or an event. Say what the reader feels and why, in a few sentences.", {
-    "about": f("required", "text", "the chapter or event this is about."),
-    "feeling": f("required", "text", "what the reader feels here, and how it differs from the item before."),
-    "because": f("required", "text", "what in the item makes the reader feel it: a line, an action, a loss."),
-    "level": num("optional", "1 to 5, with the reason in `because`.")})]
-PACE = [sec("pacing", "pace", "pacing", "0..n", "One entry for a chapter or an event. Say how fast it moves and why.", {
-    "about": f("required", "text", "the chapter or event this is about."),
-    "movement": f("required", "text", "how fast the story moves here, and what slows or speeds it."),
-    "because": f("required", "text", "why this pace suits this place in the story."),
-    "level": num("optional", "1 to 5, with the reason in `because`.")})]
-SUSPENSE = [sec("suspense", "suspense", "suspense", "0..n", "One entry for a chapter or an event. Say what the reader waits for and why.", {
-    "about": f("required", "text", "the chapter or event this is about."),
-    "question": f("required", "text", "the open question the reader is holding here."),
-    "because": f("required", "text", "what keeps it open: a clue withheld, a threat, a delay."),
-    "level": num("optional", "1 to 5, with the reason in `because`.")})]
+# optional, skipped for now: the lead explains in its own words; a number goes with the explanation. One template for each level (the chapters, the events, the plot structure) holds what the reader
+# feels, how fast it moves and what the reader waits for, each with its reason (they were three templates: emotion, pacing, suspense)
+def _evaluation(unit: str, what: str) -> list[dict]:
+    return [sec(f"{unit} evaluation", "evaluation", "evaluation", "0..n", f"One entry for each {what}. Say what the reader feels, how fast it moves and what the reader waits for, each with its reason, in a few sentences.", {
+        "about": f("required", "text", f"the {what} this is about."),
+        "emotion": f("required", "text", "what the reader feels here, and how it differs from the one before."),
+        "emotion because": f("required", "text", "what makes the reader feel it: a line, an action, a loss."),
+        "emotion level": num("optional", "1 to 5, with the reason in `emotion because`."),
+        "pace": f("required", "text", "how fast the story moves here, and what slows or speeds it."),
+        "pace because": f("required", "text", "why this pace suits this place in the story."),
+        "pace level": num("optional", "1 to 5, with the reason in `pace because`."),
+        "suspense": f("required", "text", "the open question the reader is holding here."),
+        "suspense because": f("required", "text", "what keeps it open: a clue withheld, a threat, a delay."),
+        "suspense level": num("optional", "1 to 5, with the reason in `suspense because`.")})]
+
+
+EVAL_CHAPTER, EVAL_EVENT, EVAL_STRUCTURE = _evaluation("chapter", "chapter"), _evaluation("event", "event"), _evaluation("sequence", "stretch of the plot structure")
 
 
 # which step of its stage writes each field of a chapter or an event (the steps of the owner's design, decisions 41 and 42); a field with no step is written by the stage's only step
@@ -212,6 +213,9 @@ ROWS = [
         "The Chapters lead lists all the chapters from the plot summary, then writes them one by one."),
     row("events", "Plot: Events", "Events", "events", EVENTS, ["every event has a cause or is marked as a start", "every event declares what it carries"],
         "The Events lead lists all the events from the chapters, then writes them one by one."),
-    row("emotion", "Plot: Emotion", "Chapters", "emotion", FEELING, ["each entry says what is felt and what causes it"], "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False),
-    row("pacing", "Plot: Pacing", "Chapters", "pacing", PACE, ["each entry says how fast it moves and why"], "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False),
-    row("suspense", "Plot: Suspense", "Chapters", "suspense", SUSPENSE, ["each entry says what the reader waits for and why"], "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False)]
+    row("chapter-evaluation", "Plot: Chapter evaluation", "Chapters", "evaluation", EVAL_CHAPTER, ["each chapter says what is felt, how fast it moves and what the reader waits for, each with its reason"],
+        "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False),
+    row("event-evaluation", "Plot: Event evaluation", "Events", "evaluation", EVAL_EVENT, ["each event says what is felt, how fast it moves and what the reader waits for, each with its reason"],
+        "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False),
+    row("plot-structure-evaluation", "Plot: Plot structure evaluation", "Plot structure", "evaluation", EVAL_STRUCTURE, ["each stretch says what is felt, how fast it moves and what the reader waits for, each with its reason"],
+        "Optional, skipped for now. The lead explains in its own words.", optional=True, enabled=False)]
