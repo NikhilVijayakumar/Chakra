@@ -15,7 +15,7 @@ from . import plotgraph, records
 from .errors import ChakraError
 
 SEED = {
-    "relations": {"SUPPORTS": "gives strength to", "CHALLENGES": "puts under pressure", "REALIZES": "carries out", "INFLUENCES": "shapes", "REVEALS": "makes known", "CHANGES": "changes",
+    "relations": {"LEADS_TO": "leads to the next", "SUPPORTS": "gives strength to", "CHALLENGES": "puts under pressure", "REALIZES": "carries out", "INFLUENCES": "shapes", "REVEALS": "makes known", "CHANGES": "changes",
                   "CORROBORATES": "backs up with an independent source", "DEPENDS_ON": "cannot happen or be understood without",
                   "LIVES_AT": "lives at", "WORKS_AT": "works at", "OWNS_PLACE": "owns", "CONTROLS": "controls access to", "VISITS": "goes to now and then", "PRESENT_AT": "is there, in person"},
     "state types": {"location": "where the entity is", "knowledge": "what the entity knows", "belief": "what the entity believes", "condition": "the physical or mental condition", "status": "the standing or role",

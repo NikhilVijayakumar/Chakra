@@ -212,6 +212,56 @@ def problems(documents: list[dict]) -> list[dict]:
 
 
 # ---- the build
+def _late(ctx, db, project: str, manifest: dict, have: set[str]) -> list[dict]:
+    """A reference an earlier stage left open (a character the Bible has not written yet) is looked for again after every build: found, it becomes an edge and leaves the node's unresolved list.
+    The field's relation and kind come from the template of the node's own (store, kind); only reference fields are looked at."""
+    from . import plottemplates
+
+    secs: dict[tuple[str, str], dict] = {}
+    try:
+        rows = plottemplates._plot_rows(ctx, project)  # the versions the project pinned
+    except sqlite3.OperationalError:  # a context with no project documents (a script): the newest
+        rows = plottemplates._plot_rows(ctx, None)
+    for r in rows:
+        for sec in r["data"]["sections"]:
+            secs.setdefault((sec["store"], sec["kind"]), sec)
+    out: list[dict] = []
+    for nid, h in list(manifest["nodes"].items()):
+        rev = db.execute("SELECT title, body, fields, stage, unresolved FROM node_rev WHERE node_id=? AND hash=?", (nid, h)).fetchone()
+        open_ = json.loads(rev["unresolved"]) if rev else []
+        if not open_:
+            continue
+        k = db.execute("SELECT store, kind FROM node WHERE id=?", (nid,)).fetchone()
+        sec = secs.get((k["store"], k["kind"])) if k else None
+        left = []
+        for item in open_:
+            label, _, ref = item.partition(": ")
+            spec = next((f for n, f in (sec or {}).get("fields", {}).items() if n.lower() == label.lower()), None)
+            hit = _find_late(db, ref, spec["ref"]) if spec and spec.get("type") in ("ref", "reflist") else None
+            if not hit or hit == nid:
+                left.append(item)
+                continue
+            rel, me_is_src = (LABELS.get(label.lower()) or LAYERED_LABELS.get(label.lower()) or (re.sub(r"[^A-Za-z0-9]+", "_", label).strip("_").upper(), True))[:2]
+            src, dst = (nid, hit) if me_is_src else (hit, nid)
+            eid = _hash(src, rel, dst, {})
+            if eid not in have:
+                out.append({"id": eid, "src": src, "rel": rel, "dst": dst, "qualifiers": {}})
+                have.add(eid)
+        if len(left) != len(open_):
+            fields = json.loads(rev["fields"])
+            nh = _hash(rev["title"], rev["body"], fields, rev["stage"], sorted(left))
+            db.execute("INSERT OR IGNORE INTO node_rev (node_id, hash, title, body, fields, stage, unresolved) VALUES (?,?,?,?,?,?,?)", (nid, nh, rev["title"], rev["body"], rev["fields"], rev["stage"], json.dumps(sorted(left))))
+            manifest["nodes"][nid] = nh
+    return out
+
+
+def _find_late(db, text: str, want: str) -> str | None:
+    key = _slug(text if "#" in text else text.split(" - ")[0])
+    rows = db.execute("SELECT node_id FROM alias WHERE key=? OR key LIKE ?", (key, key + "-%")).fetchall()
+    fits = [r[0] for r in rows if (lambda kd: not want or want == "entity" or want in (kd[0], kd[1]))(tuple(db.execute("SELECT store, kind FROM node WHERE id=?", (r[0],)).fetchone() or ("", "")))]
+    return fits[0] if len(set(fits)) == 1 or (fits and "#" not in text) else None
+
+
 GENRE = "Psychological Thriller"  # the one genre of the one workflow; written by the app, never by a model (owner, 2026-12-24)
 
 
@@ -271,6 +321,7 @@ def build(ctx, req: dict) -> dict:
         for nid in gone:  # an output that no longer holds an entity: a tombstone, with its history kept
             manifest["removed"].append(nid)
             manifest["nodes"].pop(nid, None)
+        edges += _late(ctx, db, project, manifest, {e["id"] for e in edges})  # what an earlier stage could not name yet, named now that this stage exists
         keep = [e for e in base["edges"] if not _edge_of(db, e, set(written) | set(gone)) ]
         for e in edges:
             db.execute("INSERT OR IGNORE INTO edge (id, src, rel, dst, qualifiers, eff_from, eff_to) VALUES (?,?,?,?,?,?,?)", (e["id"], e["src"], e["rel"], e["dst"], json.dumps(e["qualifiers"]), e["qualifiers"].get("valid from", ""), e["qualifiers"].get("valid until", "")))
@@ -530,9 +581,12 @@ def _edges(db, entries: list[dict], ids: dict[tuple, str]) -> tuple[list[dict], 
                     unresolved.setdefault(me, []).append(f"{label}: {part}")
         for label, (rel, me_is_src, store) in {**LABELS, **(LAYERED_LABELS if e.get("section") else {})}.items():
             value = f.get(label, "")
+            if e.get("section") and "refFields" in e and label not in {r["label"] for r in e["refFields"] or []}:
+                continue  # a template-made entry: a field the template declares as text (the premise's `setting`) is text, never a list of names
             for ref in [x.strip() for x in re.split(r"[;,]|\band\b", value) if x.strip() and x.strip().lower() not in NO_REF]:  # "start" or "none" says there is nothing to refer to
                 key = _slug(ref.split(" - ")[0])
-                hit = next((nid for (s, k), nid in ids.items() if (k == key or k.startswith(key + "-")) and (not store or s == store)), None) or _alias_id(db, store, key)  # `Ch1` finds `Ch1 - Open`
+                decl = next((r["ref"] for r in e.get("refFields") or [] if r["label"] == label), "") if e.get("section") else ""
+                hit = find(ref, decl) if decl else (next((nid for (s, k), nid in ids.items() if (k == key or k.startswith(key + "-")) and (not store or s == store)), None) or _alias_id(db, store, key))  # `Ch1` finds `Ch1 - Open`; a field the template declares is looked up by its own kind (a fact's `before` is a fact, not a plot entry)
                 if hit:
                     add(me, rel, hit) if me_is_src else add(hit, rel, me)
                 else:
