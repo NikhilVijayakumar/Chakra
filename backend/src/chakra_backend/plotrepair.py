@@ -136,6 +136,18 @@ def _failing_text(d: dict, errs: list[dict]) -> str:
     return "\n".join(out).strip() or "(nothing yet: the entries are missing)"
 
 
+def _field_hints(d: dict, errs: list[dict]) -> str:
+    """What each failing field must hold, in the template's own words, so the lead is not left to guess from a field's name (a field called `carries` is not what the lead may think it is)."""
+    secs = {s["id"]: s for s in ((d.get("contract") or {}).get("template") or {}).get("sections", [])}
+    seen, out = set(), []
+    for e in errs:
+        f = (secs.get(e.get("section", "")) or {}).get("fields", {}).get(e.get("field", ""))
+        if f and (e["section"], e["field"]) not in seen:
+            seen.add((e["section"], e["field"]))
+            out.append(f"- {e['field']}: {f.get('hint', '')}")
+    return "\n".join(out)
+
+
 def _others(docs: list[dict], me: dict) -> str:
     lines = []
     for d in docs:
@@ -170,6 +182,7 @@ def _store_lead_call(ctx, p, stage: str, docs: list[dict], d: dict, errs: list[d
     who, role = _person(team, lead)
     refs = "\n".join(f"- {k}: {v}" for k, v in (d.get("contract") or {}).get("refSyntax", {}).items())
     head = (f"Code checked the {stage} output against its template and found problems in your part, {_label(d)}.\n\n{_problem_lines(errs)}\n\nYour text for the entries that have problems:\n{_failing_text(d, errs)}"
+            + (f"\n\nWhat these fields must hold:\n{_field_hints(d, errs)}" if _field_hints(d, errs) else "")
             if errs else f"Another lead needs a change in your part, {_label(d)}, of the {stage} output.\n\nYour part as it is:\n{d['text'][:6000]}")
     user = (head + "\n\n"
             f"What the other parts of {stage} hold, so your fix fits them:\n{_others(docs, d)}\n\n"
