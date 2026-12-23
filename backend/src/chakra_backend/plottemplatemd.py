@@ -107,6 +107,7 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
         errs.append({"path": f"line {line}" if isinstance(line, int) else line, "message": msg})
 
     d = {k: v for k, v in base.items() if k not in ("sections", "acceptance", "acceptanceGroups", "guidance", "layer")}
+    d["refSyntax"] = {**plottemplatedata.REF, **(d.get("refSyntax") or {})}  # a kind added since a version was saved still has its pattern
     secs: list[dict] = []
     guidance: list[str] = []
     accept: list[str] = []

@@ -351,7 +351,9 @@ def stage_template(ctx, stage: str, project_id: str | None = None) -> dict | Non
     rows = [r for r in _plot_rows(ctx, project_id) if r["data"].get("stage") == stage]
     if not rows:
         return None
-    ref: dict = {}
+    from . import plottemplatedata
+
+    ref: dict = dict(plottemplatedata.REF)  # the patterns of today; a saved version's own patterns win
     for r in rows:
         ref |= r["data"].get("refSyntax") or {}
     sections = [s for r in rows for s in r["data"]["sections"]]

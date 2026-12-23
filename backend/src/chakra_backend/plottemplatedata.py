@@ -10,7 +10,8 @@ The Bible (Psychological thriller) has one template for each area, each done by 
 from __future__ import annotations
 
 REF = {"event": r"^E\d+$", "chapter": r"^(CH|Ch)\d+$", "character": r"^[A-Za-z][\w .'-]{1,60}$", "setting": r"^[A-Za-z][\w .'-]{1,60}$", "intent": r"^[A-Za-z][\w .'-]{1,80}$",
-       "technology": r"^[A-Za-z][\w .'-]{1,60}$", "crime": r"^[A-Za-z][\w .'-]{1,80}$", "relationship": r"^[A-Za-z][\w .'-]{1,80}$", "evidence": r"^[A-Za-z][\w .'-]{1,80}$"}
+       "technology": r"^[A-Za-z][\w .'-]{1,60}$", "crime": r"^[A-Za-z][\w .'-]{1,80}$", "relationship": r"^[A-Za-z][\w .'-]{1,80}$", "evidence": r"^[A-Za-z][\w .'-]{1,80}$",
+       "psychological": r"^[A-Za-z][\w .'-]{1,80}$", "sequence": r"^[^;\n]{2,120}$"}  # a sequence is named like "Act one: the night shift", so its name may hold more than a character's
 STATUS = ["planned", "established", "unknown", "proposed", "disputed", "withheld", "superseded"]
 ROLES = ["protagonist", "villain", "other"]
 
