@@ -60,7 +60,13 @@ def render(name: str, d: dict) -> str:
             meta = NAMES.get(f.get("state"), str(f.get("state"))) + DOT + _type(f) + (f"{DOT}Step: {f['step']}" if f.get("step") else "")
             out += [f"### {fname}", meta, "", str(f.get("hint") or "").strip(), ""]
     if d.get("acceptance"):
-        out += ["## Acceptance", *[f"- {a}" for a in d["acceptance"]], ""]
+        out += ["## Acceptance"]
+        groups = d.get("acceptanceGroups")
+        if groups and [i for g in groups for i in g["items"]] == list(d["acceptance"]):  # the owner grouped the lines under ### headings: they come back grouped
+            for g in groups:
+                out += ([f"### {g['title']}", ""] if g.get("title") else []) + [f"- {a}" for a in g["items"]] + [""]
+        else:
+            out += [*[f"- {a}" for a in d["acceptance"]], ""]
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -100,10 +106,11 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
     def bad(line: int | str, msg: str) -> None:
         errs.append({"path": f"line {line}" if isinstance(line, int) else line, "message": msg})
 
-    d = {k: v for k, v in base.items() if k not in ("sections", "acceptance", "guidance", "layer")}
+    d = {k: v for k, v in base.items() if k not in ("sections", "acceptance", "acceptanceGroups", "guidance", "layer")}
     secs: list[dict] = []
     guidance: list[str] = []
     accept: list[str] = []
+    groups: list[dict] = []  # the acceptance lines under their ### headings, kept so the document comes back as it was written
     cur_s: dict | None = None
     cur_f: dict | None = None
     cur_name = ""
@@ -129,7 +136,9 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
 
     for i, raw in enumerate(text.splitlines(), 1):
         line = raw.rstrip()
-        if line.startswith("### "):
+        if line.startswith("### ") and mode == "accept":
+            groups.append({"title": line[4:].strip(), "items": []})  # a heading inside Acceptance names a group of lines; it is not a field
+        elif line.startswith("### "):
             close_field()
             if cur_s is None:
                 bad(i, "a field comes after a section heading (##)")
@@ -172,10 +181,15 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
                 hint.append(line.strip())
         elif mode == "accept" and line.startswith("- "):
             accept.append(line[2:].strip())
+            if not groups:
+                groups.append({"title": "", "items": []})
+            groups[-1]["items"].append(line[2:].strip())
     close_field()
     d["guidance"] = " ".join(guidance)
     d["sections"] = secs
     d["acceptance"] = accept
+    if any(g["title"] for g in groups):
+        d["acceptanceGroups"] = groups
     if not secs:
         bad("document", "a template has at least one section (##)")
     for s in secs:
