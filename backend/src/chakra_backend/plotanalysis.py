@@ -647,7 +647,7 @@ def _reveal_hook_tension(g, stage):
 @analyzer("enrich.model-links", 1, ("plot",), (), (), due="Chapters")
 def _model_links(g, stage):
     """Links only a model proposed (the text does not state them): they count in every analysis, and QA is told to read them. One finding, not one per link."""
-    mine = [(s, d, e) for s, d, e in g.edges(data=True) if e.get("qualifiers", {}).get("source") == "model"]
+    mine = [(s, d, e) for s, d, e in g.edges(data=True) if e.get("qualifiers", {}).get("source") == "model" and e["rel"] != "CARRIES"]  # an emphasis weight is always a reader's judgement
     if not mine:
         return []
     return [_f("model-only-links", "warning", f"{len(mine)} link(s) come from a model and are not stated in the text: " + "; ".join(f"{g.nodes[s]['title']} {e['rel']} {g.nodes[d]['title']}" for s, d, e in mine[:6]) + (" ..." if len(mine) > 6 else ""),
