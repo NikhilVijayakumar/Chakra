@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import audit, audittrail, commandapproval, ctxwatch, runbeat, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
+from . import audit, audittrail, calllog, commandapproval, ctxwatch, runbeat, researchsteps, brainstorming, briefs, delivery, harness, knowflow, modellist, promptnotes, hr, messages, planframe, planning, qa, studio, studiodocs, studioprojects, vani_dialogue, vani_production, vani_quality, vfs
 from .errors import ChakraError
 
 RUNTIME = "lmstudio"
@@ -26,7 +26,7 @@ DEFAULT_URL = "http://127.0.0.1:47831/v1"  # Strata, which holds one model
 
 def _stream_reply(response) -> dict:
     content, event = [], []
-    model, finish, usage, stats = "", "", {}, {}
+    model, finish, usage, stats, timings = "", "", {}, {}, {}
     for line in response:
         runbeat.touch()  # a background run: a model that is still talking is not stuck, however long the answer takes
         line = line.rstrip(b"\r\n")
@@ -44,6 +44,7 @@ def _stream_reply(response) -> dict:
         model = chunk.get("model") or model
         usage = chunk.get("usage") or usage
         stats = chunk.get("stats") or stats
+        timings = chunk.get("timings") or timings
         choices = chunk.get("choices") or []
         if choices:
             choice = choices[0]
@@ -52,7 +53,7 @@ def _stream_reply(response) -> dict:
             finish = choice.get("finish_reason") or finish
     if not finish:
         raise ChakraError("runtime_error", "Manas ended the stream before the reply was complete")
-    return {"model": model, "usage": usage, "stats": stats,
+    return {"model": model, "usage": usage, "stats": stats, "timings": timings,
             "choices": [{"message": {"content": "".join(content)}, "finish_reason": finish}]}
 
 
@@ -72,18 +73,22 @@ def _post(url: str, body: dict, timeout: float) -> dict:
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 reply = _stream_reply(r) if r.headers.get_content_type() == "text/event-stream" else json.loads(r.read())
+                calllog.write(url, body, reply, "", time.monotonic() - sent)
                 runbeat.touch()  # a background run: the model answered, so the run is not stuck
                 return reply
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
+            calllog.write(url, body, None, f"{e.code}: {detail}", time.monotonic() - sent)
             if e.code in TRANSIENT and wait is not None and time.monotonic() - sent < 60:  # one that came after a long wait is a timeout, not a restart: sending the same call again would only wait again
                 runbeat.touch()
                 time.sleep(wait)
                 continue
             raise ChakraError("runtime_error", f"Manas answered {e.code}: {detail}") from e
         except (TimeoutError, socket.timeout) as e:
+            calllog.write(url, body, None, f"no answer within {timeout:.0f}s", time.monotonic() - sent)
             raise ChakraError("runtime_error", f"Manas did not answer within {timeout:.0f}s") from e
         except (urllib.error.URLError, OSError, ValueError) as e:
+            calllog.write(url, body, None, str(getattr(e, "reason", e))[:300], time.monotonic() - sent)
             if isinstance(e, urllib.error.URLError) and isinstance(e.reason, (TimeoutError, socket.timeout)):
                 raise ChakraError("runtime_error", f"Manas did not answer within {timeout:.0f}s") from e
             if wait is not None and not isinstance(e, ValueError):  # refused or reset: the server is restarting
@@ -201,9 +206,19 @@ def _run_deterministic(ctx, p, task: dict, req: dict) -> dict:
     return {"taskId": task["id"], "runId": run_id, "outcome": "success", "status": "done", "attempts": 0, "model": "qa-measures", "outputRef": path, "findings": [], "tokens": 0, "promptVersion": "", "warnings": []}
 
 
+def _label_calls(ctx, p, task: dict) -> None:
+    """What `calllog` writes beside every model call made while this task runs."""
+    who = next((e for e in studio._rows(ctx, "virtual_employees") if e["id"] == task.get("assignee_id")), {})
+    stage = next((s["name"] for s in studio._rows(ctx, "stages") if s["id"] == task.get("stage")), "")
+    calllog.note(ctx=ctx, project=p.id, workflow=vfs.read_json(ctx, f"projects/{p.id}/story.json", {}).get("workflowId", ""), stage=stage, sprint=task.get("sprint_id", ""),
+                 step=task.get("workflow_step_key") or task.get("task_template_id", ""), taskId=task["id"], task=task["title"], item="", kind=task.get("kind", ""),
+                 purpose="task", attempt=1, employee=who.get("id", ""), employeeName=who.get("name", ""), role=who.get("role") or who.get("role_id", ""), context=None)
+
+
 def run_task(ctx, req: dict) -> dict:
     p = studioprojects._p(ctx, req)
     task = studioprojects._own_task(p, req.get("taskId"))
+    _label_calls(ctx, p, task)
     if task["status"] == "done":
         raise ChakraError("validation_failed", f"task {task['id']} is already done")
     planning.need_agreed(p, task)
@@ -290,6 +305,7 @@ def run_task(ctx, req: dict) -> dict:
                     body["max_tokens"] = session_run["remaining"]["tokens"] - prompt_tokens
                 if fmt:
                     body["response_format"] = {"type": "json_schema", "json_schema": {"name": "output", "strict": True, "schema": promptnotes.schema(fmt)}}
+                calllog.note(attempt=n, context=brief["contextTokens"])
                 reply = _post(f"{base}/chat/completions", body, timeout)
                 used = reply.get("model") or model
                 usage = reply.get("usage") or {}

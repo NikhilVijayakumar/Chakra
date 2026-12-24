@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 
 from nikhi.adhara_sutra import Application, ApplicationContext, ProtocolError
 
+from . import calllog
 from . import __version__, appfeatures
 from .commands import COMMANDS
 from .errors import ChakraError
@@ -44,7 +45,9 @@ def _invoke(handler: Callable[[Any, dict[str, Any]], Any],
             payload: dict[str, Any], context: ApplicationContext) -> Any:
     try:
         ctx = context.get_service("chakra_context")
-        return handler(ctx, appfeatures.resolve_app(ctx, payload))
+        req = appfeatures.resolve_app(ctx, payload)
+        calllog.note(ctx=ctx, project=str(req.get("projectId") or ""), purpose=handler.__name__)  # a task run narrows this
+        return handler(ctx, req)
     except ChakraError as error:  # domain failure: stable lowercase code, safe message
         raise ProtocolError(error.code, error.message) from error
 
