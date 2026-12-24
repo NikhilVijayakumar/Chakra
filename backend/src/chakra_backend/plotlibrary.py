@@ -1,40 +1,41 @@
 """The plot knowledge as documents to read, in two groups, creative direction and research, one store each, with its own graph (spec `plot-knowledge-viewer`).
 
-The documents are markdown files in the data folder; nothing here writes to them. `plot-library-import` copies the NaradaSutra kit documents in (files are only added)."""
+The documents are what NaradaSutra shows: its creative direction, exported with `naradasutra creative export` into `<knowledge>/library/naradasutra`, and its product and genre knowledge documents.
+Nothing here writes to any of them."""
 from __future__ import annotations
 
-import shutil
+import glob
+import re
 from pathlib import Path
 
-from . import knowgraph, plotdocs, plotknowledge, studio
+from . import knowgraph, plotdocs, plotknowledge, stores, studio
 from .errors import ChakraError
 
 APP = plotknowledge.APP
-RESEARCH_NOTES = ("06-", "12-", "14-")  # the genre notes that are research; the other notes are direction
-# folder of the NaradaSutra kit -> folder under <knowledge>/library
-KIT = {"direction/documents/common": "direction/common", "direction/documents/product-connections": "direction/product-connections",
-       "direction/documents/novel": "direction/novel", "knowledge/craft/novel": "craft/novel"}
 
 
 def _md(*folders: Path) -> list[Path]:
     return [f for d in folders if d.is_dir() for f in sorted(d.rglob("*.md"))]
 
 
+def _genre_knowledge(ctx, genre: str) -> list[Path]:
+    root = next(iter(stores.store_dirs(ctx, "naradasutra")), None)
+    if not root:
+        return []
+    title = re.compile(rf"(?m)^title:.*\| {re.escape(genre)} \| Genre knowledge")
+    return [Path(f) for f in sorted(glob.glob(str(root / "data" / "*.md"))) if title.search(Path(f).read_text(encoding="utf-8", errors="replace")[:2000])]
+
+
 def _stores(ctx, genre: str) -> list[dict]:
     root = plotknowledge.data_dir(ctx)
-    lib = root / "library"
-    slug, notes = plotknowledge.GENRES[genre]
-    genre_notes = _md(root / "genres" / notes)
-    research = [f for f in genre_notes if f.name.startswith(RESEARCH_NOTES)]
-    market = root.parent.parent / "naradasutra" / "research" / "novel"
+    export = root / "library" / "naradasutra"
+    slug = plotknowledge.GENRES[genre][0]
+    mine = export / "genres" / slug / "documents"
     rows = [
-        ("common", "creative", "Common creative direction", _md(lib / "direction" / "common", lib / "direction" / "product-connections")),
-        ("novel-direction", "creative", "Novel creative direction", _md(lib / "direction" / "novel")),
-        ("novel-craft", "creative", "Novel writing craft", _md(lib / "craft" / "novel")),
-        ("plot-product", "creative", "Plot product knowledge", [Path(f) for f in plotknowledge._product_sources(ctx)]),
-        (f"direction-{slug}", "creative", f"Genre direction: {genre}", [f for f in genre_notes if f not in research] + _md(root / "narada-kit" / slug, root / "kit" / slug)),
-        (f"research-{slug}", "research", f"Genre research: {genre}", research),
-        ("novel-market", "research", "Novel market research", _md(market)),
+        (f"common-{slug}", "creative", "Common direction", _md(export / "documents" / "common", export / "documents" / "shared" / "common", mine / "genre")),
+        (f"plot-{slug}", "creative", "Plot direction", _md(mine / "plot")),
+        ("plot-product", "research", "Product knowledge: Plot", [Path(f) for f in plotknowledge._product_sources(ctx)]),
+        (f"genre-{slug}", "research", f"Genre knowledge: {genre}", _genre_knowledge(ctx, genre)),
     ]
     return [{"key": k, "group": g, "title": t, "files": f} for k, g, t, f in rows]
 
@@ -47,12 +48,14 @@ def _store(ctx, req: dict) -> dict:
 
 
 def _name(f: Path) -> str:
-    return f"{f.parent.name}/{f.name}"
+    """The document's own title, as NaradaSutra lists it (without the scope after the bar); else its file name."""
+    m = re.search(r'(?m)\A---\s*\n(?:.*\n)*?title:\s*(.+)$', f.read_text(encoding="utf-8", errors="replace")[:2000])
+    return m.group(1).strip().strip("\"'").split(" | ")[0] if m else f.name
 
 
 def listing(ctx, req: dict) -> dict:
     """`{genre?}`: every store with its documents. A document is named by its number in its store."""
-    return {"stores": [{"key": s["key"], "group": s["group"], "title": s["title"], "documents": [{"id": i, "title": _name(f)} for i, f in enumerate(s["files"])]}
+    return {"stores": [{"key": s["key"], "group": s["group"], "title": s["title"], "documents": [{"id": i, "title": _name(f), "file": f"{f.parent.name}/{f.name}"} for i, f in enumerate(s["files"])]}
                        for s in _stores(ctx, plotknowledge._genre(req))]}
 
 
@@ -79,24 +82,4 @@ def graph(ctx, req: dict) -> dict:
     return {"built": True} | knowgraph.map_(ctx, {"company": APP, "id": f"store.{plotdocs._slug(store)}", "hops": 2})
 
 
-def import_kit(ctx, req: dict) -> dict:
-    """`{kit}`: copy the NaradaSutra kit documents these stores read into the data folder. A file already there stays; the source is only read."""
-    kit = Path(str(req.get("kit") or ""))
-    if not req.get("kit") or not kit.is_dir():
-        raise ChakraError("not_found", "name the NaradaSutra kit folder as `kit`")
-    lib, got = plotknowledge.data_dir(ctx) / "library", {}
-    for src, dest in KIT.items():
-        copied = kept = 0
-        for f in _md(kit / src):
-            to = lib / dest / f.relative_to(kit / src)
-            if to.exists():
-                kept += 1
-                continue
-            to.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, to)
-            copied += 1
-        got[dest] = {"copied": copied, "kept": kept}
-    return got
-
-
-COMMANDS = {("studio", "plot-library"): listing, ("studio", "plot-library-doc"): doc, ("studio", "plot-library-graph"): graph, ("studio", "plot-library-import"): import_kit}
+COMMANDS = {("studio", "plot-library"): listing, ("studio", "plot-library-doc"): doc, ("studio", "plot-library-graph"): graph}
