@@ -356,6 +356,7 @@ export const OPS = {
   'studio.plotLibrary': ['studio', 'plot-library'],
   'studio.plotLibraryDoc': ['studio', 'plot-library-doc'],
   'studio.plotLibraryGraph': ['studio', 'plot-library-graph'],
+  'studio.plotLibraryCheck': ['studio', 'plot-library-check'],
   'studio.plotKnowledgeStatus': ['studio', 'plot-knowledge-status'],
   'studio.plotKnowledgeBuild': ['studio', 'plot-knowledge-build'],
   'studio.plotKnowledgeRefresh': ['studio', 'plot-knowledge-refresh'],
