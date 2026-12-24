@@ -241,11 +241,18 @@ def build(ctx, p, task: dict, req: dict, *, resolve_private=False, full_source_w
         if key in plotflow.SKILLS and plotsettings.get(ctx, p.id):
             title, text = plotflow.SKILLS[key]
             skill_texts.append([title, (vfs.read(ctx, skill_file(ctx, key)) or text).strip(), key])
-    if plotsettings.get(ctx, p.id):  # a plot project: the skills of this step only
-        from . import plotguide, plotskills
+    cfg = plotsettings.get(ctx, p.id)
+    if cfg:  # a plot project: the skills of this step only
+        from . import plotguide, plotknowledge, plotlibrary, plotskills
 
         skill_texts[:] = [s for s in skill_texts if s[0] != plotguide.NAME]
         skill_texts.extend(plotskills.for_task(ctx, p, task))
+        off = plotsettings.off_topics(cfg, stage)
+        step_rules = plotlibrary.for_step(ctx, plotknowledge.genre_of(div["name"]), str(task.get("output_template") or ""), off, cfg.get("ideaTags") or [], p.id)
+        rules_text = plotlibrary.plot_text(rules_text)  # the content ceiling is for what gets shown, not for the plot
+        skill_texts[:] = [[s[0], plotlibrary.plot_text(s[1]), *s[2:]] for s in skill_texts]
+        if step_rules:
+            skill_texts.append(["Rules for this step", step_rules, "plot-rules"])
 
     lookup = ""  # a harness that can run commands is told how to look things up; the local model cannot call anything
     if (req.get("runtime") or task.get("runtime") or "") in toolsets.HARNESSES:

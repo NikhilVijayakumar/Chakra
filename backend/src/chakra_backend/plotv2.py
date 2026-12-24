@@ -515,6 +515,7 @@ def _analyse(ctx, p, task: dict, me: dict) -> dict:
             plotflow.name_project(ctx, p, docs[0].get("text", ""), strict=True)
         if not docs:
             return {"score": 100, "failures": 0, "checked": 0, "failed": [], "summary": f"No finished output of {stage} to build a graph from yet."}
+        plotissues.from_review(ctx, p, stage, "system", plotbuild.off_topic(docs, plotsettings.off_topics(plotsettings.get(ctx, p.id) or {}, stage)))
         repaired = plotrepair.repair(ctx, p, stage, docs) if plotgraph.problems(docs) else []  # the lead of each failing store is called to correct it (decision 77)
         out = plotgraph.build(ctx, {"projectId": p.id, "stage": stage, "phase": "implementation", "documents": docs, "actor": "plotv2"})
         if out.get("blocked"):
@@ -664,13 +665,15 @@ def _expand(ctx, p, task: dict, me: dict) -> dict:
     made_tasks: list[str] = []
     swapped: dict[str, list[str]] = {}
     for kind in kinds:
-        fits = next((t for t in stage_tasks if kind in (t["title"] + " " + t.get("objective", "")).lower() and t["id"] not in swapped), None)
+        word = {"setting": "location"}.get(kind, kind)  # the roster calls a place a setting; the step and its template call it a location
+        fits = next((t for t in stage_tasks if word in (t["title"] + " " + t.get("objective", "")).lower() and t["id"] not in swapped), None)
         if not fits and kind in EXTRA_KINDS:  # no task template names it: the stage's first writer takes it, as the story is told for them
             fits = next((t for t in stage_tasks if t["id"] in swapped), None) or (stage_tasks[0] if stage_tasks else None)
         for e in [e for e in entries if e["kind"] == kind]:
             item = studioprojects.item_save(sctx, base | {"title": f"{kind.title()}: {e['name']}"[:200], "description": e["brief"] or f"The {kind} {e['name']}.", "epicId": epic["id"] if epic else ""})["item"]
             if fits:
                 rec = {"assignee_id": fits["assignee_id"], "title": f"{fits['title']} · {e['name']}"[:200], "stage": sid, "item_id": item["id"], "depends_on": [d for d in fits.get("depends_on", "").split(";") if d],
+                       **{k: fits[k] for k in ("output_template", "output_schema") if fits.get(k)},  # the entry's task fills the same template as the step it replaces
                        "inputs": f"{fits.get('inputs', '')}\n\nThis task is for the {kind} '{e['name']}'.\n{e['brief']}".strip()}
                 new = studioprojects.task_add(ctx, base | {"fromTemplateId": fits["task_template_id"], "record": rec})["task"]["id"]
                 swapped.setdefault(fits["id"], []).append(new)

@@ -2,11 +2,53 @@
 new global version. A failure is written to `projects/<id>/plot/store-errors.json` and never stops the work. Only projects with plot settings are built."""
 from __future__ import annotations
 
+import re
 import time
 
-from . import plotsettings, plotstores, records, studio, studioprojects, vfs
+from . import plotsettings, plotstores, plottemplates, records, studio, studioprojects, vfs
 
 SKIP = ("qa_check", "qa_review", "qa_signoff", "audit", "audit_report", "consult", "consult_up", "plan", "plan_final", "plan_approval", "fix", "correction", "verification")
+
+
+def step_of(task: dict) -> str:
+    """"Chapters: hook" is the `hook` step."""
+    return (str(task.get("title") or "").rsplit(":", 1)[-1].split() or [""])[-1].lower()
+
+
+def _off_hits(entry: dict, off: list[str]) -> list[str]:
+    """The left-out topics an entry says it holds (its `content` field)."""
+    return sorted({x.strip().lower() for x in re.split(r"[;,]", str(entry["fields"].get("content", "")))} & set(off))
+
+
+def off_topic(docs: list[dict], off: list[str]) -> list[dict]:
+    """Written entries holding a topic the plot leaves out, as review problems."""
+    out = []
+    for d in docs if off else []:
+        c = d.get("contract")
+        for e in plottemplates.parse_stage(d["text"], c["template"], c["refSyntax"], d.get("step", ""))["entries"] if c else []:
+            if hit := _off_hits(e, off):
+                out.append({"taskId": d.get("taskId", ""), "entity": e["name"], "severity": "medium", "what": f"{e['name']} holds {', '.join(hit)}, which this plot leaves out.", "fix": "Rewrite it without."})
+    return out
+
+
+def answer_problems(ctx, p, task: dict, answer: str) -> list[str]:
+    """What a plot step's answer is wrong in, right after the call: unreadable against its template, a required field missing, or a left-out topic. Empty for anything else; the stage's own repair comes after."""
+    cfg = plotsettings.get(ctx, p.id)
+    if not cfg or not task.get("output_template"):
+        return []
+    try:
+        stage = next((s["name"] for s in studio._rows(ctx, "stages") if s["id"] == task.get("stage")), "")
+        contract = plottemplates.contract_for(ctx, p.id, stage)
+        if not contract:
+            return []
+        parsed = plottemplates.parse_stage(answer, contract["template"], contract["refSyntax"], step_of(task))
+        if not parsed["entries"]:
+            return ["no section of the template could be read: write the headings and fields as the output format gives them"]
+        out = [f"{e['entity']}: {e['message']}" for e in parsed["errors"] if e["field"] and " is required" in e["message"]]
+        out += [f"{e['name']}: holds {', '.join(hit)}, which this plot leaves out; write it without" for e in parsed["entries"] if (hit := _off_hits(e, plotsettings.off_topics(cfg, stage)))]
+        return out[:10]
+    except Exception:  # a check that cannot run never stops a step
+        return []
 
 
 def collect(ctx, p, stage_id: str) -> list[dict]:
@@ -21,7 +63,7 @@ def collect(ctx, p, stage_id: str) -> list[dict]:
             text = studioprojects.artifact_read(ctx, me | {"path": t["output_ref"]})["content"]
         except Exception:  # an output that cannot be read now is left out of this version
             continue
-        doc = {"stage": names.get(stage_id, stage_id), "text": text, "step": (str(t.get("title") or "").rsplit(":", 1)[-1].split() or [""])[-1].lower()}  # "Chapters: hook" is the `hook` step
+        doc = {"stage": names.get(stage_id, stage_id), "text": text, "step": step_of(t)}
         doc |= {"artifact": t["output_ref"], "taskId": t["id"], "template": t["output_template"]}  # the ledger names the file a section came from, so a patch can find it
         docs.append(doc)
     return docs

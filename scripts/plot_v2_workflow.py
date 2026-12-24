@@ -58,25 +58,22 @@ code("Core idea", "core-graph", "Build, link and accept the Core idea graph", GR
 # ---- Bible
 B = "Bible"
 code(B, "bible-analyse", "Analyse the accepted graph", "Analyse the Core idea graph and hand the analysis data to the Bible.", after=["core-graph"])
-# character: the plan, then three separate steps added together
-add(B, "character-plan", "Character plan", "Character Lead", "List every character the story needs, from the idea and its analysis data: one line each with the role and why the story needs them. Do not write the characters.", "", "whole")
-add(B, "character-details", "Characters: details and arc", "Character Arc Specialist", "For each character on the plan, one at a time: who they are and how they change across the story.", "template:plot:bible-character", "items")
+# no plan steps: the lead's roster already lists the characters and places. `after` follows the required references of the templates
+add(B, "character-details", "Characters: details and arc", "Character Arc Specialist", "For each character the story needs, one at a time: who they are and how they change across the story.", "template:plot:bible-character", "items", after=["bible-analyse"])
 add(B, "character-psychology", "Characters: psychology", "Psychology Specialist", "For each character, one at a time: their psychology, based on the idea and the character details.", "template:plot:bible-psychology", "items")
 add(B, "character-relationship", "Characters: relationships", "Relationship Specialist", "List the bonds between the characters, then write each one at a time, based on the idea and what is known of each person.", "template:plot:bible-relationship", "items")
-# setting: the plan, then three separate steps
-add(B, "setting-plan", "Setting plan", "Setting Lead", "List every location the story takes place in, from the core idea, for example an office, then a home, then a garage. Only the places the story uses. Do not write them.", "", "whole", after=["bible-analyse"])
-add(B, "location", "Locations", "Location Specialist", "For each location on the plan, one at a time: what the place is and why the story needs it.", "template:plot:bible-location", "items")
+add(B, "location", "Locations", "Location Specialist", "For each location the story takes place in, one at a time: what the place is and why the story needs it.", "template:plot:bible-location", "items", after=["bible-analyse"])
 add(B, "world-rules", "Locations: world rules", "World Rules Specialist", "For each location, one at a time: the world of that place, based on the story. What kind of place it is and what it needs to work.", "template:plot:bible-world-rules", "items")
 add(B, "atmosphere", "Locations: atmosphere", "Atmosphere Specialist", "For each location, one at a time: how it feels, according to its world rules and the story.", "template:plot:bible-atmosphere", "items")
 # psychological craft
-add(B, "manipulation", "Manipulation", "Manipulation Specialist", "List the holds one person has over another, then write each one at a time.", "template:plot:bible-manipulation", "items", after=["bible-analyse"])
-add(B, "obsession", "Obsession", "Obsession Specialist", "List the obsessions that drive the story, then write each one at a time.", "template:plot:bible-obsession", "items", after=["bible-analyse"])
-add(B, "perception", "Perception", "Perception Specialist", "List the distorted views people hold, then write each one at a time.", "template:plot:bible-perception", "items", after=["bible-analyse"])
+add(B, "manipulation", "Manipulation", "Manipulation Specialist", "List the holds one person has over another, then write each one at a time.", "template:plot:bible-manipulation", "items", after=["bible-analyse", "character-details"])
+add(B, "obsession", "Obsession", "Obsession Specialist", "List the obsessions that drive the story, then write each one at a time.", "template:plot:bible-obsession", "items", after=["bible-analyse", "character-psychology"])
+add(B, "perception", "Perception", "Perception Specialist", "List the distorted views people hold, then write each one at a time.", "template:plot:bible-perception", "items", after=["bible-analyse", "character-psychology"])
 # crime: three teams in order, each building on the one before
-add(B, "crime-design", "Crime: design", "Crime Designer", "List the crimes, then design each one at a time: how it happens, what happens and when it happens.", "template:plot:bible-crime-design", "items", after=["bible-analyse"])
+add(B, "crime-design", "Crime: design", "Crime Designer", "List the crimes, then design each one at a time: how it happens, what happens and when it happens.", "template:plot:bible-crime-design", "items", after=["bible-analyse", "location"])
 add(B, "crime-evidence", "Crime: evidence", "Evidence Specialist", "For each crime design, make the evidence in detail, one piece at a time, and how it leads to the crime.", "template:plot:bible-crime-evidence", "items")
 add(B, "crime-investigation", "Crime: investigation", "Investigation Specialist", "For each crime, work out how it is solved: connect the evidence and detail out the whole crime in depth, on top of the design and the evidence. This is the final crime output.",
-    "template:plot:bible-crime-investigation", "items")
+    "template:plot:bible-crime-investigation", "items", after=["crime-evidence", "character-details"])
 add(B, "technology", "Technology", "Technology Specialist", "List the technology the plot depends on, then write each one at a time.", "template:plot:bible-technology", "items", after=["bible-analyse"])
 work = [s["key"] for s in STEPS if s["stage"] == B and not s["code"]]
 code(B, "bible-read", "Read the Bible output", READ, after=work)
