@@ -364,6 +364,10 @@ def run_task(ctx, req: dict) -> dict:
                 findings = [*findings, "the run exceeded the remaining brainstorming budget"]
             if not findings and not deviated and task.get("kind") == "audit_report" and vani_quality.is_project(ctx, p):
                 findings = vani_quality.findings(ctx, p, task, answer)
+            if not findings and not deviated and not cut and n == 1 and task.get("output_template"):  # once only: what is still wrong is the stage repair's work, the run goes on
+                from . import plotbuild
+
+                findings = plotbuild.answer_problems(ctx, p, task, answer)
             if cut:  # the model ran out of tokens in the middle of its answer
                 findings = [*findings, "the answer was cut off: the model ran out of tokens before it finished"]
             dur = round(time.monotonic() - t0, 1)

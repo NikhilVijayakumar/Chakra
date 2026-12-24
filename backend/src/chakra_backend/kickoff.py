@@ -250,6 +250,18 @@ def placement(tasks: list[dict], milestone_of: dict[str, int], last: int) -> dic
     return out
 
 
+def _drop(p, skip: set[str]) -> None:
+    """The steps this plot does not run: what waited for one waits for what it waited for, and it is closed without being done."""
+    for title in skip:
+        for t in [t for t in planning._tasks(p) if t.get("title") == title]:
+            before = _after(t)
+            for row in p.rows("Backlog"):
+                if t["id"] in _after(row):
+                    deps = dict.fromkeys([*(d for d in _after(row) if d != t["id"]), *before])
+                    p.put("Backlog", row | {"depends_on": ";".join(deps)})
+            p.put("Backlog", p.find("Backlog", t["id"]) | {"sprint_id": "", "status": "done", "review_status": "approved"})
+
+
 def _sprints(ctx, p, base: dict) -> None:
     """One sprint per milestone that has work, in stage order, each planned by its teams."""
     if any(s["name"].startswith("Sprint ") for s in p.rows("Sprints")):
@@ -264,9 +276,12 @@ def _sprints(ctx, p, base: dict) -> None:
     from . import plotv2
 
     first = True
+    skip = set((plotsettings.get(ctx, p.id) or {}).get("skipSteps") or [])
+    skip |= {f"QA: {title.lower().replace(':', '')}" for title in skip}  # a step that does not run is not checked either
+    _drop(p, skip)
     for sid, stage in _stages(ctx, p):
         milestones = [m for m in p.rows("Milestones") if m["name"].split(":", 1)[0] == stage]
-        tasks = [t for t in planning._tasks(p) if t.get("stage") == sid and t.get("kind", "") not in (*planning.KINDS, "consult_up")
+        tasks = [t for t in planning._tasks(p) if t.get("stage") == sid and t.get("title") not in skip and t.get("kind", "") not in (*planning.KINDS, "consult_up")
                  and ((plotsettings.get(ctx, p.id) or {}).get("qa", True) or not str(t.get("kind", "")).startswith("qa"))]  # a project that turned QA off has none of its tasks
         order = {m["id"]: i for i, m in enumerate(milestones)}
         of = {t["id"]: order[m] for t in tasks if (m := epics.get(items.get(t.get("item_id", ""), {}).get("epic_id", ""), {}).get("milestone_id")) in order}

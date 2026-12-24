@@ -139,7 +139,7 @@ def _take_notes(text: str) -> tuple[str, list[dict]]:
 
 
 def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
-    """The row data the document says, keeping what the document does not carry (app, product, stage, area, optional, enabled, refSyntax). Plus its problems, each with a line."""
+    """The row data the document says, keeping what the document does not carry (app, product, stage, area, optional, enabled, refSyntax, and where a section's or field's data sits). Plus its problems, each with a line."""
     errs: list[dict] = []
 
     def bad(line: int | str, msg: str) -> None:
@@ -181,8 +181,8 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
                 parts = [p.strip() for p in parts]
                 f = _field(parts[0], parts[1:], " ".join(h for h in hint if h).strip(), f"line {pend_meta[0]}", bad)
                 if f is not None:
-                    if full := sec_base.get(cur_s["heading"], {}).get("fields", {}).get(cur_name, {}).get("full"):
-                        f["full"] = full
+                    was = sec_base.get(cur_s["heading"], {}).get("fields", {}).get(cur_name, {})
+                    f.update({k: was[k] for k in ("full", "data") if was.get(k)})
                     if cur_group:
                         f["group"] = cur_group
                     if cur_name in cur_s["fields"]:
@@ -212,7 +212,7 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
             cur_group = ""
             old = sec_base.get(head, {})
             cur_s = {"id": old.get("id", head), "heading": head, "level": old.get("level", 2), "slot": old.get("slot", True), "kind": old.get("kind", head), "store": old.get("store", ""),
-                     "cardinality": old.get("cardinality", "0..n"), "hint": "", "fields": {}, **({"full": old["full"]} if old.get("full") else {})}
+                     "cardinality": old.get("cardinality", "0..n"), "hint": "", "fields": {}, **{k: old[k] for k in ("full", "partOf", "each", "data") if old.get(k)}}
             secs.append(cur_s)
             mode = "section"
         elif line.startswith("# "):

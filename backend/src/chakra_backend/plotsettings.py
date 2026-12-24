@@ -26,6 +26,10 @@ DEFAULTS = {
     "raters": {"always": ["Plot Section Head", "Plot Product Owner"], "perStage": ["stage lead", "Narada creative lead", "Narada marketing leads", "QA Lead", "Audit Lead"]},
     "limits": {"qaRounds": 2, "auditRounds": 1},
     "brainstorm": False,  # the Pitch stage makes the idea; True adds the scored brainstorm of the whole team before the first stage
+    "topicsOff": [],  # content topics this plot does not use (violence, sexual, ...): rules tagged with one are not given to any step
+    "topicsOn": {},  # by stage name, the topics of `topicsOff` that this stage uses all the same: {"Events": ["violence"]}
+    "ideaTags": [],  # what this story is (`pov=close`, `pressure=memory`, ...): rules tagged with one of these are given too
+    "skipSteps": [],  # workflow steps this plot does not run
     "carryLeftovers": True,  # after the last round the open gaps go into the stage output and the work goes on
     "auditPerStage": True,
     "qa": True,  # the quality checks of the stages (decision 61): a project turns them off in Settings. The default is on (a default Claude chose, for the owner to confirm)
@@ -50,6 +54,11 @@ def ensure(ctx, project_id: str) -> dict:
     made = {**DEFAULTS, "templateVersions": plottemplates.newest(ctx)}  # the project keeps the template versions of its start (decisions 72, 73, 75)
     vfs.write_json(ctx, path, made)
     return dict(made)
+
+
+def off_topics(cfg: dict, stage: str) -> list[str]:
+    """The content topics this stage leaves out."""
+    return [t for t in cfg.get("topicsOff") or [] if t not in (cfg.get("topicsOn") or {}).get(stage, [])]
 
 
 def get(ctx, project_id: str) -> dict | None:
