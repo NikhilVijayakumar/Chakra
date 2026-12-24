@@ -194,7 +194,7 @@ def _check(sec: dict, fields: dict, items: dict, where: dict, ref_syntax: dict[s
     """The problems of one entry (or one child) against its section: a missing required or conditional field, and a value of the wrong kind."""
     for fname, f in sec["fields"].items():
         have = _present(fields, fname) or bool(items.get(fname))
-        if _applies(f, fields) and not have:
+        if _applies(f, fields) and not have and not f.get("by"):
             if step and f.get("step") and f["step"] != step:
                 continue  # another step of the stage writes this field: it is not missing from this step's output
             errors.append({**where, "field": fname, "value": "", "message": f"{fname} is required" + (f" when {f['when']}" if f["state"] == "conditional" else "")})
@@ -259,6 +259,8 @@ def parse_stage(text: str, template: dict, ref_syntax: dict[str, str], step: str
             used.add((par["name"].lower(), csec["id"], cid.lower()))
             count[(par["name"].lower(), csec["id"])] = count.get((par["name"].lower(), csec["id"]), 0) + 1
             fields = dict(e["fields"])
+            if csec["fields"].get("order", {}).get("by") == "code":
+                fields["order"] = str(count[(par["name"].lower(), csec["id"])])
             _check(csec, fields, e["items"], where, ref_syntax, step, errors)
             entries.append({**e, "name": f"{par['name']}#{cid}", "heading": e["name"], "fields": fields, "store": csec["store"], "kind": csec["kind"], "section": csec["id"],
                             "parent": par["name"], "parentSection": par["section"], "childId": cid, **({"link": True} if csec.get("link") else {})})
@@ -427,7 +429,9 @@ def stage_template(ctx, stage: str, project_id: str | None = None) -> dict | Non
     for r in rows:
         ref |= r["data"].get("refSyntax") or {}
     sections = [s for r in rows for s in r["data"]["sections"]]
-    return {"template": {"sections": sections, "acceptance": [a for r in rows for a in r["data"].get("acceptance", [])]}, "refSyntax": ref,
+    full = [r["data"].get("reference") or r["data"] for r in rows]  # a lean version keeps its whole text under `reference`; the writer never sees it, analysis does
+    return {"template": {"sections": sections, "acceptance": [a for r in rows for a in r["data"].get("acceptance", [])], "fullAcceptance": [a for d in full for a in d.get("acceptance", [])],
+                         "notes": [n for d in full for n in d.get("notes") or []]}, "refSyntax": ref,
             "revision": _hash({"rows": [[r["id"], r["data"]] for r in rows]}), "bundle": "Samanvaya"}
 
 

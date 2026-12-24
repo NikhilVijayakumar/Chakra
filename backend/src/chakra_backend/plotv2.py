@@ -601,6 +601,7 @@ def _enrich(ctx, p, task: dict, me: dict) -> dict:
     folder = plotgraph.folder_of(ctx, p.id)
     g, _ = plotgraph.load_latest(folder)
     items = plotenrich.focus_of(g, stage)
+    wanted = plotenrich.spec(ctx, p.id, stage)
     system = plotskills.skill(ctx, "plot2.enrich", plotskills.ENRICH)
     added = known = rejected = 0
     failed: list[str] = []
@@ -608,13 +609,13 @@ def _enrich(ctx, p, task: dict, me: dict) -> dict:
         g, _ = plotgraph.load_latest(folder)  # the graph as it is now: links already added are seen by the next item
         if i not in g:
             continue
-        ask = plotenrich.brief(g, [i])["text"]
+        ask = plotenrich.brief(g, [i], wanted)["text"]
         try:
             answer = _ask(ctx, runtime, model, system, ask, "enrich")
-            res = plotenrich.apply(folder, stage, [i], answer, model, "plotv2")
+            res = plotenrich.apply(folder, stage, [i], answer, model, "plotv2", wanted)
             if res["rejected"]:  # one repair call, only the lines that failed
                 answer = _ask(ctx, runtime, model, system, f"{ask}\n\nYour answer was:\n{answer}\n\n{res['repair']}", "enrich")
-                again = plotenrich.apply(folder, stage, [i], answer, model, "plotv2")
+                again = plotenrich.apply(folder, stage, [i], answer, model, "plotv2", wanted)
                 res = {**again, "added": res["added"] + again["added"], "alreadyThere": res["alreadyThere"] + again["alreadyThere"]}
         except Exception as e:  # noqa: BLE001  no server, no answer: the item is listed, the stage goes on
             failed.append(f"{g.nodes[i]['title']}: {str(e)[:120]}")

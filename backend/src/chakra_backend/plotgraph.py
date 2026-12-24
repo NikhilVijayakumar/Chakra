@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS version (n INTEGER PRIMARY KEY, state TEXT NOT NULL, 
     quality TEXT NOT NULL DEFAULT '{}', changes TEXT NOT NULL DEFAULT '{}', warnings TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS pointer (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS link_model (edge_id TEXT PRIMARY KEY, src TEXT NOT NULL, rel TEXT NOT NULL, dst TEXT NOT NULL, reason TEXT NOT NULL, model TEXT NOT NULL, src_hash TEXT NOT NULL, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS score_model (node_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, reason TEXT NOT NULL, model TEXT NOT NULL, src_hash TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (node_id, name));
 CREATE TABLE IF NOT EXISTS failure (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, stage TEXT NOT NULL, reason TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, version INTEGER NOT NULL, target_type TEXT NOT NULL, target_id TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
     artifact TEXT NOT NULL, revision TEXT NOT NULL, artifact_hash TEXT NOT NULL, section_id TEXT NOT NULL, start_off INTEGER NOT NULL, end_off INTEGER NOT NULL, section_hash TEXT NOT NULL,
@@ -197,7 +198,7 @@ def problems(documents: list[dict]) -> list[dict]:
     for (stage, sec_id, _), slot in entities.items():
         sec = next(s for s in seen[stage]["sections"] if s["id"] == sec_id)
         for fname, f in sec["fields"].items():
-            if f["state"] != "required" or not f.get("step") or plottemplates._present(slot["fields"], fname):
+            if f["state"] != "required" or f.get("by") or not f.get("step") or plottemplates._present(slot["fields"], fname):
                 continue
             owner = by_step.get((stage, f["step"])) or slot["docs"][-1]
             if (owner.get("taskId", ""), sec_id, slot["name"].lower(), fname) not in said:
@@ -346,7 +347,7 @@ def build(ctx, req: dict) -> dict:
     return out
 
 
-def add_model_links(folder: Path, links: list[dict], stage: str, by: str) -> dict:
+def add_model_links(folder: Path, links: list[dict], stage: str, by: str, scores: list[dict] = ()) -> dict:
     """Publish links a model proposed and `plotenrich` checked as one new candidate version: `{src, rel, dst, reason, model, weight?}`. They are stored with the model, its reason and the hash of the text they were
     made from (`link_model`), so a rebuild keeps them only while that text is unchanged, and the ledger says `model_interpretation`. Nothing else in the graph changes."""
     db = open_db(folder)
@@ -365,7 +366,13 @@ def add_model_links(folder: Path, links: list[dict], stage: str, by: str) -> dic
             db.execute("INSERT OR REPLACE INTO link_model (edge_id, src, rel, dst, reason, model, src_hash, at) VALUES (?,?,?,?,?,?,?,?)", (eid, l["src"], l["rel"], l["dst"], l["reason"], l.get("model", ""), base["nodes"][l["src"]], _now()))
             edges.add(eid)
             new.append((eid, l))
-        if not new:
+        scored = 0
+        for s in scores:
+            if s["id"] not in base["nodes"]:
+                continue
+            scored += db.execute("INSERT INTO score_model (node_id, name, value, reason, model, src_hash, at) VALUES (?,?,?,?,?,?,?) ON CONFLICT (node_id, name) DO UPDATE SET value=excluded.value, reason=excluded.reason, "
+                                 "model=excluded.model, src_hash=excluded.src_hash, at=excluded.at WHERE value<>excluded.value OR src_hash<>excluded.src_hash", (s["id"], s["name"], str(s["value"]), s["reason"], s.get("model", ""), base["nodes"][s["id"]], _now())).rowcount
+        if not new and not scored:
             return {"changed": False, "version": head["n"], "added": 0}
         manifest = {**base, "edges": sorted(edges)}
         n = (db.execute("SELECT MAX(n) FROM version").fetchone()[0] or 0) + 1
@@ -626,10 +633,13 @@ def _ledger(db, n: int, entries: list[dict], ids: dict[tuple, str], edges: list[
 def _graph(db, manifest: dict) -> nx.MultiDiGraph:
     """Every relation between two nodes is kept (key = relation id); a removed node is not in the graph."""
     g = nx.MultiDiGraph()
+    scores: dict[tuple, dict] = {}
+    for r in db.execute("SELECT node_id, name, value, src_hash FROM score_model"):
+        scores.setdefault((r["node_id"], r["src_hash"]), {})[r["name"]] = r["value"]
     for nid, h in manifest["nodes"].items():
         r = db.execute("SELECT title, body, fields, stage, unresolved FROM node_rev WHERE node_id=? AND hash=?", (nid, h)).fetchone()
         k = db.execute("SELECT store, kind FROM node WHERE id=?", (nid,)).fetchone()
-        g.add_node(nid, title=r["title"], body=r["body"], fields=json.loads(r["fields"]), stage=r["stage"], store=k["store"], kind=k["kind"], unresolved=json.loads(r["unresolved"]))
+        g.add_node(nid, title=r["title"], body=r["body"], fields={**scores.get((nid, h), {}), **json.loads(r["fields"])}, stage=r["stage"], store=k["store"], kind=k["kind"], unresolved=json.loads(r["unresolved"]))
     for eid in manifest["edges"]:
         r = db.execute("SELECT * FROM edge WHERE id=?", (eid,)).fetchone()
         if r and r["src"] in g and r["dst"] in g:

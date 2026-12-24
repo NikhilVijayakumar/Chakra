@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from . import plotanalysis, plotask2, plotgraph, plotpack, plottemplates, plotv2, studio
+from . import planning, plotanalysis, plotask2, plotgraph, plotpack, plottemplates, plotv2, studio
 
 LAST: dict[str, list[list]] = {}  # task id -> [[part, characters]] of the last build, read by `briefs` for the run log
 NEED_KINDS = {"Core idea": (), "Bible": ("theme", "subgenre", "character"), "Plot structure": ("theme", "character", "setting", "sequence"), "Chapters": ("theme", "character", "sequence", "chapter"),
@@ -22,7 +22,31 @@ def _contract(ctx, p, stage: str) -> str:
         return ""
     t = c["template"]
     rows = [f"- {s['id']} ({s.get('cardinality', '0..n')}): " + ", ".join(f"{n}{'' if f['state'] == 'required' else ' (' + f['state'] + ')'}" for n, f in s["fields"].items()) for s in t["sections"]]
-    return f"Template {c['bundle']}, stage {stage}. Sections and fields:\n" + "\n".join(rows) + ("\nAccepted when: " + "; ".join(t.get("acceptance", [])) if t.get("acceptance") else "")
+    return f"Template {c['bundle']}, stage {stage}. Sections and fields:\n" + "\n".join(rows) + ("\nAccepted when: " + "; ".join(t["fullAcceptance"]) if t.get("fullAcceptance") else "") + "".join(f"\n\n{n['title']}\n{n['text']}" for n in t.get("notes", []))
+
+
+def _full_hints(ctx, p, task: dict, stage: str) -> str:
+    """For a QA check: every field of the templates the checked work followed, with its whole text (the writer got the short one)."""
+    tasks = {t["id"]: t for t in planning._tasks(p)}
+    deps = lambda t: [tasks[d] for d in t.get("depends_on", "").split(";") if d in tasks]  # noqa: E731
+    used, seen, todo = set(), set(), deps(task)
+    while todo:  # a fix, a patch or another check names no template: go on to the writing it waited for
+        t = todo.pop()
+        if t["id"] in seen:
+            continue
+        seen.add(t["id"])
+        if t.get("output_template"):
+            used.add(t["output_template"])
+        else:
+            todo += deps(t)
+    rows = [r for r in plottemplates._plot_rows(ctx, p.id) if r["data"].get("stage") == stage]
+    out = []
+    title = str(task.get("title", "")).lower()
+    area = title.removeprefix("qa:").strip() if title.startswith("qa:") else ""  # `QA: character` names its own template; its dependency is the whole stage's graph step
+    for r in [r for r in rows if area and r["name"].lower().endswith(area)] or [r for r in rows if r["name"] in used] or rows:
+        for s in r["data"]["sections"]:
+            out += [f"\n## {s['heading']}", s.get("full") or s.get("hint") or "", *(f"- {n}: {f.get('full') or f.get('hint') or ''}" for n, f in s["fields"].items())]
+    return "\n".join(out).strip()
 
 
 def _entities(g, stage: str, limit: int) -> str:
@@ -84,6 +108,9 @@ def build(ctx, p, task: dict, budget: int, local: bool = True) -> str:
         out.append(block)
         sizes.append([head, len(block)])
         left -= len(block) + 2
+    if (str(task.get("kind", "")).startswith("qa") or str(task.get("title", "")).startswith("QA:")) and (hints := _full_hints(ctx, p, task, stage)):
+        out.append(f"### What each field must hold\n{hints}")
+        sizes.append(["What each field must hold", len(out[-1])])
     LAST[str(task.get("id", ""))] = sizes
     if not out:
         return ""

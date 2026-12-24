@@ -728,7 +728,7 @@ def profile(ctx, project: str, g: nx.MultiDiGraph) -> dict:
             lo, _, hi = str(sec.get("cardinality", "0..n")).partition("..")
             low, high = int(lo or 0), (None if hi in ("n", "") else int(hi))
             ok = len(nodes) >= low and (high is None or len(nodes) <= high)
-            req = [n for n, f in sec["fields"].items() if f.get("state") == "required" and not f.get("included")]
+            req = [n for n, f in sec["fields"].items() if f.get("state") == "required" and not f.get("included") and not f.get("by")]
             empty = [(i, n) for i, a in nodes if a["stage"] == stage for n in req if not str(a["fields"].get(n, "")).strip() and n not in a["fields"]]  # a later stage that enriched the entry wrote its own fields: only this stage's own entries are held to this stage's template
             enums = []
             for n, f in sec["fields"].items():

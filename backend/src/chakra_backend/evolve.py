@@ -319,7 +319,7 @@ def _fill_of(f: dict) -> str:
     child = f.get("ref") in plottemplatedata.CHILD_KINDS  # a part of another entry is named by its owner and its identifier
     one = f"the exact reference of one {f.get('ref')} written elsewhere, as `Entry name#Identifier`" if child else f"the exact name of one {f.get('ref')} written elsewhere"
     many = f"the exact references of {f.get('ref')} items, as `Entry name#Identifier`, separated by ;" if child else f"the exact names of {f.get('ref')} items, separated by ;"
-    how = {"text": "plain text on one line", "number": f"a whole number from {f.get('min', 1)} to {f.get('max', 5)}", "ref": one, "reflist": many,
+    how = {"text": "plain text on one line", "number": f"a whole number from {f['min']} to {f['max']}" if "min" in f and "max" in f else "a whole number", "ref": one, "reflist": many,
            "importance": "one of primary, major, minor, contextual", "relation": "a relation name, in words, for example REALIZES", "registered": "a name from the project's list, in words", "weights": f"every {f.get('ref')} name with a number 0 to 3, like `Name 2; Other 3`",
            "enum": "one of " + ", ".join(f.get("values") or [])}.get(str(t), "text")
     return f"<fill: {hint} ({how}{'' if f.get('state') == 'required' else '; leave it out if nothing applies'})>"
@@ -345,9 +345,9 @@ def _plot_skeleton(row: dict, step: str) -> str:
         many = card.endswith("n")
         lines += [f"## {s['heading']}", s.get("hint", ""), "Write one entry." if not many else ("Write one `###` entry for each one, at least one." if card.startswith("1") else "Write one `###` entry for each one; none if none applies."), "",
                   f"### <short name of this {s['kind']}>"]
-        lines += [f"{n}: {_fill_of(f)}" for n, f in s["fields"].items() if not mine or f.get("step") in (None, mine)]
+        lines += [f"{n}: {_fill_of(f)}" for n, f in s["fields"].items() if not f.get("by") and (not mine or f.get("step") in (None, mine))]
         for c in kids.get(s["id"], []):
-            cf = [(n, f) for n, f in c["fields"].items() if not mine or f.get("step") in (None, mine)]
+            cf = [(n, f) for n, f in c["fields"].items() if not f.get("by") and (not mine or f.get("step") in (None, mine))]
             if not cf:
                 continue  # another step writes this child
             ccard = str(c.get("cardinality", "0..n"))
