@@ -284,7 +284,7 @@ def _layout_template(ctx, name: str, project_id: str | None = None):
     project is given, never from the base row alone (that ignored every saved version). Other templates, and a name no plot row has, are looked up as before."""
     from . import plottemplates
 
-    return next((r for r in plottemplates._plot_rows(ctx, project_id) if r["name"] == name), None) or _template(ctx, name)
+    return next((r for r in plottemplates._plot_rows(_sctx(ctx), project_id) if r["name"] == name), None) or _template(ctx, name)
 
 
 def retrieve(sctx, p, names: list[str], task: dict | None = None) -> str:

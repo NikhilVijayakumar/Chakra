@@ -644,6 +644,18 @@ def _graph(db, manifest: dict) -> nx.MultiDiGraph:
         r = db.execute("SELECT * FROM edge WHERE id=?", (eid,)).fetchone()
         if r and r["src"] in g and r["dst"] in g:
             g.add_edge(r["src"], r["dst"], key=eid, rel=r["rel"], qualifiers=json.loads(r["qualifiers"]), eff_from=r["eff_from"], eff_to=r["eff_to"])
+    # levels a model declared after the build: the pace node the build would have made from a written `intensity`, and the level on an emotion node
+    for nid, a in list(g.nodes(data=True)):
+        said = scores.get((nid, manifest["nodes"].get(nid)))
+        if not said:
+            continue
+        derived = {g.nodes[s]["store"]: s for s, _, e in g.in_edges(nid, data=True) if e["rel"] == "ABOUT"}
+        if said.get("emotion level") and "emotion" in derived:
+            g.nodes[derived["emotion"]]["fields"] = {"emotion level": said["emotion level"], **g.nodes[derived["emotion"]]["fields"]}
+        if a["kind"] in ("event", "chapter") and said.get("intensity") and "pacing" not in derived:
+            pace = {k: said[k] for k in ("intensity", "tension") if said.get(k)}
+            g.add_node(f"PACE-{nid}", title=f"Pace of {a['title']}"[:160], body="\n".join(f"{k}: {v}" for k, v in pace.items()), fields=pace, stage=a["stage"], store="pacing", kind="pacing", unresolved=[])
+            g.add_edge(f"PACE-{nid}", nid, key=f"PACE-{nid}", rel="ABOUT", qualifiers={}, eff_from="", eff_to="")
     return g
 
 
