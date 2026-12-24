@@ -5,6 +5,7 @@ and passes it on. Antigravity and OpenCode are run with their own settings and u
 """
 from __future__ import annotations
 
+from . import calllog
 import json
 import os
 import re
@@ -59,6 +60,7 @@ def local_model(url: str, wanted: str) -> str:
 def local_configuration(url: str, wanted: str) -> tuple[str, dict]:
     models = _served_details(url)
     mid = next(iter(models)) if len(models) == 1 else wanted
+    calllog.note(context=models.get(mid, {}).get("context"))
     return mid, models.get(mid, {})
 
 

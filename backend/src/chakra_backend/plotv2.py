@@ -563,6 +563,9 @@ def _repair_roster(ctx, me, roster_task: dict, kinds: list[str], problems: list[
     if runtime == lmstudio.RUNTIME:
         base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
         model, _ = modellist.local_configuration(base, model)
+        from . import calllog
+
+        calllog.note(purpose="roster-repair", attempt=1)
         reply = lmstudio._post(f"{base}/chat/completions", {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "temperature": 0}, 300.0)
         answer = ((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
     else:
@@ -575,8 +578,9 @@ def _ask(ctx, runtime: str, model: str, system: str, user: str, tag: str) -> str
     import tempfile
     from pathlib import Path
 
-    from . import harness, lmstudio, modellist
+    from . import calllog, harness, lmstudio, modellist
 
+    calllog.note(purpose=tag, attempt=1)
     runtime = runtime or lmstudio.RUNTIME
     if runtime == lmstudio.RUNTIME:
         base = str(ctx.settings.get("lmstudio_url") or lmstudio.DEFAULT_URL).rstrip("/")
@@ -592,7 +596,7 @@ def _enrich(ctx, p, task: dict, me: dict) -> dict:
     not stop the stage."""
     import json
 
-    from . import plotanalysis, plotenrich, plotgraph, plotissues, plotskills
+    from . import calllog, plotanalysis, plotenrich, plotgraph, plotissues, plotskills
 
     stage = _stage_line(task)
     inp = task.get("inputs", "")
@@ -610,11 +614,12 @@ def _enrich(ctx, p, task: dict, me: dict) -> dict:
         if i not in g:
             continue
         ask = plotenrich.brief(g, [i], wanted)["text"]
+        calllog.note(item=i)
         try:
             answer = _ask(ctx, runtime, model, system, ask, "enrich")
             res = plotenrich.apply(folder, stage, [i], answer, model, "plotv2", wanted)
             if res["rejected"]:  # one repair call, only the lines that failed
-                answer = _ask(ctx, runtime, model, system, f"{ask}\n\nYour answer was:\n{answer}\n\n{res['repair']}", "enrich")
+                answer = _ask(ctx, runtime, model, system, f"{ask}\n\nYour answer was:\n{answer}\n\n{res['repair']}", "enrich-repair")
                 again = plotenrich.apply(folder, stage, [i], answer, model, "plotv2", wanted)
                 res = {**again, "added": res["added"] + again["added"], "alreadyThere": res["alreadyThere"] + again["alreadyThere"]}
         except Exception as e:  # noqa: BLE001  no server, no answer: the item is listed, the stage goes on
