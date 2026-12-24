@@ -75,7 +75,7 @@ def render(name: str, d: dict) -> str:
             if f.get("group") and f["group"] != last:  # the owner grouped the fields of a section under `##` headings of their own: they come back as written
                 out += [f"## {f['group']}", ""]
             last = f.get("group") or last
-            meta = _state(f) + DOT + _type(f) + (f"{DOT}Step: {f['step']}" if f.get("step") else "")
+            meta = _state(f) + DOT + _type(f) + (f"{DOT}Step: {f['step']}" if f.get("step") else "") + (f"{DOT}By: {f['by']}" if f.get("by") else "")
             out += [f"### {fname}", meta, "", str(f.get("hint") or "").strip(), ""]
     if d.get("acceptance"):
         out += ["## Acceptance"]
@@ -92,6 +92,7 @@ def _field(state: str, rest: list[str], hint: str, at: str, bad) -> dict | None:
     f: dict = {"state": STATES.get(state.strip().lower(), state.strip().lower())}
     if (m := re.fullmatch(r"(?i)required when (.+?) is (.+)", state.strip())):  # a condition on another field of the same entry; the values are separated by commas
         f = {"state": "conditional", "when": m[1].strip().lower() + "=" + "|".join(v.strip().lower() for v in m[2].split(",") if v.strip())}
+    by = rest.pop().split(":", 1)[1].strip().lower() if rest and rest[-1].startswith("By:") else None
     step = None
     if rest and rest[-1].startswith("Step:"):
         step = rest.pop().split(":", 1)[1].strip()
@@ -118,6 +119,8 @@ def _field(state: str, rest: list[str], hint: str, at: str, bad) -> dict | None:
     f["hint"] = hint
     if step:
         f["step"] = step
+    if by:
+        f["by"] = by
     return f
 
 
@@ -178,6 +181,8 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
                 parts = [p.strip() for p in parts]
                 f = _field(parts[0], parts[1:], " ".join(h for h in hint if h).strip(), f"line {pend_meta[0]}", bad)
                 if f is not None:
+                    if full := sec_base.get(cur_s["heading"], {}).get("fields", {}).get(cur_name, {}).get("full"):
+                        f["full"] = full
                     if cur_group:
                         f["group"] = cur_group
                     if cur_name in cur_s["fields"]:
@@ -207,7 +212,7 @@ def parse(text: str, base: dict) -> tuple[dict, list[dict]]:
             cur_group = ""
             old = sec_base.get(head, {})
             cur_s = {"id": old.get("id", head), "heading": head, "level": old.get("level", 2), "slot": old.get("slot", True), "kind": old.get("kind", head), "store": old.get("store", ""),
-                     "cardinality": old.get("cardinality", "0..n"), "hint": "", "fields": {}}
+                     "cardinality": old.get("cardinality", "0..n"), "hint": "", "fields": {}, **({"full": old["full"]} if old.get("full") else {})}
             secs.append(cur_s)
             mode = "section"
         elif line.startswith("# "):

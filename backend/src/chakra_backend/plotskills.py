@@ -54,7 +54,7 @@ def _stage_name(ctx, task: dict) -> str:
 
 
 ENRICH = ("Link the graph", """You are given items of a story that code has already read into a graph, with their text, what each is linked to, and the things they may link to. Your only job is to add the links that need a reader's understanding.
-Answer with link lines only, one per line: `<id> -RELATION-> <id> | reason`, or `<id> -CARRIES 0..3-> <intent id> | reason` for how much an item shows a genre, subgenre or theme (0 absent, 1 present, 2 strong, 3 central).
+Answer with link lines only, one per line: `<id> -RELATION-> <id> | reason`, or `<id> -CARRIES 0..3-> <intent id> | reason` for how much an item shows a genre, subgenre or theme (0 absent, 1 present, 2 strong, 3 central). When the brief asks for levels, add one `<id> SCORE <level name> <number> | reason` line for each.
 Rules:
 1. Use the ids exactly as given. Never invent an id, a relation or a name. Use only the relations listed.
 2. Every link has one of the items you were given at one end, and a reason that points at the text. If the text does not support a link, do not give it.
@@ -76,6 +76,8 @@ def layered(ctx, p, stage: str) -> str:
     lines = []
     for sec in (c or {}).get("template", {}).get("sections", []):
         for f, d in sec.get("fields", {}).items():
+            if d.get("by"):
+                continue
             if d.get("type") == "weights":
                 lines.append(LAYERED["weights"].format(f=f, sec=sec["id"]))
             elif d.get("type") == "number" and "max" in d:

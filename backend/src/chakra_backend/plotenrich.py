@@ -35,7 +35,28 @@ def _near(g: nx.MultiDiGraph, i: str) -> list[tuple[str, str, str]]:
     return [("->", e["rel"], d) for _, d, e in g.out_edges(i, data=True)] + [("<-", e["rel"], s) for s, _, e in g.in_edges(i, data=True)]
 
 
-def brief(g: nx.MultiDiGraph, focus: list[str]) -> dict:
+SCORE = re.compile(r"^\s*([A-Z]+-\d+)\s+SCORE\s+([a-z][a-z ]*?)\s*=?\s+(\d+)\s*(?:\|\s*(.*\S))?\s*$")
+
+
+def spec(ctx, project: str, stage: str) -> dict:
+    """The fields of the stage's template the writer is not asked for (`by: analysis`), by (store, kind): `scores` {name: (lo, hi, what it means)} and `look` [(name, what it means)] for the links."""
+    from . import plottemplates
+
+    out: dict = {}
+    for sec in ((plottemplates.contract_for(ctx, project, stage) or {}).get("template") or {}).get("sections", []):
+        for name, f in sec["fields"].items():
+            if f.get("by") != "analysis":
+                continue
+            k = out.setdefault((sec["store"], sec["kind"]), {"scores": {}, "look": []})
+            what = f.get("full") or f.get("hint") or ""
+            if f["type"] == "number":
+                k["scores"][name] = (int(f.get("min", 1)), int(f.get("max", 5)), what)
+            else:
+                k["look"].append((name, what))
+    return out
+
+
+def brief(g: nx.MultiDiGraph, focus: list[str], wanted: dict | None = None) -> dict:
     """`{text, shown}`: the brief for one call and the ids it may use. Nothing is cut: the model gets the whole passage of each item."""
     shown = set(focus)
     lines = ["Relations you may use (name, then what it means):", *(f"- {k}: {v}" for k, v in plotgraph.RELATIONS.items()), "", "Items to link (id, kind, title, passage, and what it is linked to already):"]
@@ -44,11 +65,21 @@ def brief(g: nx.MultiDiGraph, focus: list[str]) -> dict:
         near = _near(g, i)
         shown.update(n for _, _, n in near)
         lines += [f"\n[{i}] {a['kind']}: {a['title']}", a["body"] or "(no text)", "linked: " + ("; ".join(f"{d} {r} {n} ({g.nodes[n]['title']})" for d, r, n in near) or "nothing yet")]
+    levels = []
+    for i in focus:
+        w = (wanted or {}).get((g.nodes[i]["store"], g.nodes[i]["kind"]))
+        if not w:
+            continue
+        if w["look"]:
+            lines += [f"\nLook for these links of [{i}]:", *(f"- {n}: {what}" for n, what in w["look"])]
+        levels += [f"{i} SCORE {n} <{lo} to {hi}> | reason   ({what})" for n, (lo, hi, what) in w["scores"].items()]
     context = [i for i, a in g.nodes(data=True) if a["store"] in CONTEXT and i not in focus]
     shown.update(context)
     lines += ["", "Things you may link to, besides the above (id, kind, title):", *(f"- {i} {g.nodes[i]['kind']}: {g.nodes[i]['title']}" for i in sorted(context))]
     lines += ["", "Answer with link lines only, one per line, in this form, and nothing else:", "<id> -RELATION-> <id> | reason", "<id> -CARRIES 0..3-> <intent id> | reason   (how much the item shows a genre, subgenre or theme; 0 absent, 3 central)",
               "Every link needs one of the items above at one end and a reason. Give no link you cannot justify from the text."]
+    if levels:
+        lines += ["", "Also declare every level below, one line each, in exactly this form:", *levels]
     return {"text": "\n".join(lines), "shown": sorted(shown)}
 
 
@@ -57,7 +88,7 @@ def parse_links(text: str) -> tuple[list[dict], list[dict]]:
     links, bad = [], []
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith(("#", "```", "//")):
+        if not line or line.startswith(("#", "```", "//")) or SCORE.match(line):
             continue
         m = LINE.match(line)
         if not m:
@@ -118,11 +149,25 @@ def brief_cmd(ctx, req: dict) -> dict:
     stage = records.text(req, "stage", required=True)
     focus = [i for i in (req.get("ids") or focus_of(g, stage)) if i in g]
     size = max(1, int(req.get("size") or 1))
-    calls = [{"focus": focus[k:k + size], **brief(g, focus[k:k + size])} for k in range(0, len(focus), size)]
+    wanted = spec(ctx, req.get("projectId"), stage)
+    calls = [{"focus": focus[k:k + size], **brief(g, focus[k:k + size], wanted)} for k in range(0, len(focus), size)]
     return {"version": n, "stage": stage, "calls": calls}
 
 
-def apply(folder: Path, stage: str, focus: list[str], answer: str, model: str = "", by: str = "enrichment") -> dict:
+def check_scores(g: nx.MultiDiGraph, answer: str, focus: list[str], wanted: dict) -> tuple[list[dict], list[dict]]:
+    """(accepted, rejected) SCORE lines of an answer."""
+    ok, bad = [], []
+    for raw in answer.splitlines():
+        if not (m := SCORE.match(raw.strip())):
+            continue
+        i, name, value, reason = m[1], m[2], int(m[3]), (m[4] or "").strip()
+        rng = (wanted.get((g.nodes[i]["store"], g.nodes[i]["kind"])) or {}).get("scores", {}).get(name) if i in focus else None
+        why = f"{name} is not a level asked of {i}" if not rng else f"{name} is from {rng[0]} to {rng[1]}" if not rng[0] <= value <= rng[1] else "give a reason after `|`" if len(reason) < 3 else ""
+        (bad if why else ok).append({"id": i, "name": name, "value": value, "reason": reason, "line": raw.strip()[:200], **({"message": why} if why else {})})
+    return ok, bad
+
+
+def apply(folder: Path, stage: str, focus: list[str], answer: str, model: str = "", by: str = "enrichment", wanted: dict | None = None) -> dict:
     """Parse and check one answer for `focus` against the newest version, and publish the accepted links as a candidate version. Rejected lines come back with a ready repair request."""
     g, n = plotgraph.load_latest(folder)
     focus = [i for i in focus if i in g]
@@ -130,15 +175,16 @@ def apply(folder: Path, stage: str, focus: list[str], answer: str, model: str = 
         raise ChakraError("validation_failed", "name the items the answer was for: focus [ids]")
     links, bad = parse_links(answer)
     got = check(g, links, focus, brief(g, focus)["shown"])
-    rejected = [*bad, *got["rejected"]]
-    done = plotgraph.add_model_links(folder, [{**l, "model": model} for l in got["accepted"]], stage, by) if got["accepted"] else {"changed": False, "version": n, "added": 0}
+    scores, odd = check_scores(g, answer, focus, wanted or {})
+    rejected = [*bad, *got["rejected"], *odd]
+    done = plotgraph.add_model_links(folder, [{**l, "model": model} for l in got["accepted"]], stage, by, [{**s, "model": model} for s in scores]) if got["accepted"] or scores else {"changed": False, "version": n, "added": 0}
     return {"version": done["version"], "changed": bool(done.get("changed")), "added": done["added"], "alreadyThere": got["known"], "rejected": rejected, "repair": repair_request(rejected) if rejected else ""}
 
 
 def apply_cmd(ctx, req: dict) -> dict:
     """`{projectId, stage, focus: [ids], answer, model?, accept?}`: one answer checked and published; see `apply`."""
     folder = plotgraph._folder(ctx, req)
-    out = apply(folder, records.text(req, "stage", required=True), list(req.get("focus") or []), str(req.get("answer") or ""), str(req.get("model") or ""), str(req.get("by") or "enrichment"))
+    out = apply(folder, records.text(req, "stage", required=True), list(req.get("focus") or []), str(req.get("answer") or ""), str(req.get("model") or ""), str(req.get("by") or "enrichment"), spec(ctx, req.get("projectId"), records.text(req, "stage", required=True)))
     if req.get("accept") and out["changed"]:
         out |= plotgraph.accept(ctx, {"projectId": req.get("projectId"), "version": out["version"], "into": str(folder) if req.get("into") else ""})
     return out
